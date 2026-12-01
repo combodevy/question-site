@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
   BookOpenCheck,
@@ -20,6 +20,12 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { useSyncStore } from '@/store/useSyncStore';
 import { resolveIsDark, useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
+import {
+  formatCompactCount,
+  isEditableEventTarget,
+  markLabNewBadgeClicked,
+  shouldShowLabNewBadge,
+} from '@/lib/sidebar';
 import { ReauthModal } from '@/features/auth/AuthGate';
 import { Button } from '@/components/ui/Button';
 import { BackToTop } from '@/components/ui/BackToTop';
@@ -31,59 +37,185 @@ interface ShellLayoutProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   focusMode?: boolean;
+  totalQuestions?: number;
+  dueCount?: number;
+  todayAttempts?: number;
   pendingWrongCount?: number;
   children: React.ReactNode;
+}
+
+interface NavBadgeConfig {
+  count?: number;
+  text?: string;
+  tone: 'neutral' | 'accent' | 'danger';
+  tooltip: string;
+}
+
+interface SidebarNavItem {
+  key: NavTab | 'science_lab';
+  label: string;
+  shortLabel?: string;
+  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+  href?: string;
+  testId?: string;
+  badge?: NavBadgeConfig;
+  tagText?: string;
+  onLinkClick?: () => void;
 }
 
 export const ShellLayout: React.FC<ShellLayoutProps> = ({
   activeTab,
   onSelectTab,
   focusMode = false,
-  pendingWrongCount = 0,
+  totalQuestions = 0,
+  dueCount = 0,
+  todayAttempts = 0,
   children,
 }) => {
   const { bi, lang } = useBi();
   const { user, sessionExpired } = useAuthStore();
   const sync = useSyncStore();
-  const { theme, setTheme, setLang, sidebarCollapsed, toggleSidebarCollapsed } = useUiStore();
+  const {
+    theme,
+    setTheme,
+    setLang,
+    sidebarCollapsed,
+    toggleSidebarCollapsed,
+    dailyGoal,
+    defaultLimit,
+  } = useUiStore();
   const [reauthOpen, setReauthOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [showLabNewBadge, setShowLabNewBadge] = useState<boolean>(() => shouldShowLabNewBadge());
 
-  const studyNavItems: Array<{
-    key: NavTab;
-    label: string;
-    shortLabel: string;
-    icon: React.ReactNode;
-    badge?: number;
-  }> = [
-    { key: 'dashboard', label: bi('概览', 'Overview'), shortLabel: bi('概览', 'Home'), icon: <LayoutDashboard className="w-4 h-4" /> },
-    { key: 'setup', label: bi('练习配置', 'Practice'), shortLabel: bi('练习', 'Practice'), icon: <SlidersHorizontal className="w-4 h-4" /> },
+  // Keyboard shortcut `[` to collapse/expand desktop sidebar
+  useEffect(() => {
+    if (focusMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '[' || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableEventTarget(e.target)) return;
+      e.preventDefault();
+      toggleSidebarCollapsed();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [focusMode, toggleSidebarCollapsed]);
+
+  const handleLabLinkClick = () => {
+    markLabNewBadgeClicked();
+    setShowLabNewBadge(false);
+  };
+
+  const hasSyncAlert = sync.status === 'error' || sessionExpired;
+  const syncAlertTooltip = sessionExpired
+    ? bi('登录已过期，点击重新登录', 'Session expired, click to sign in')
+    : bi('同步失败，点击查看详情', 'Sync failed, click to inspect');
+
+  const studyNavItems: SidebarNavItem[] = [
+    {
+      key: 'dashboard',
+      label: bi('概览', 'Overview'),
+      shortLabel: bi('概览', 'Home'),
+      icon: LayoutDashboard,
+    },
     {
       key: 'library',
       label: bi('题库管理', 'Library'),
       shortLabel: bi('题库', 'Bank'),
-      icon: <Library className="w-4 h-4" />,
-      badge: pendingWrongCount > 0 ? pendingWrongCount : undefined,
+      icon: Library,
+      badge:
+        totalQuestions > 0
+          ? {
+              count: totalQuestions,
+              tone: 'neutral',
+              tooltip: bi(`共 ${totalQuestions} 道题目`, `${totalQuestions} questions in bank`),
+            }
+          : undefined,
     },
-    { key: 'analytics', label: bi('学习分析', 'Analytics'), shortLabel: bi('分析', 'Stats'), icon: <BarChart3 className="w-4 h-4" /> },
-    { key: 'english', label: bi('英语真题', 'English'), shortLabel: bi('真题', 'English'), icon: <FileText className="w-4 h-4" /> },
+    {
+      key: 'setup',
+      label: bi('练习配置', 'Practice'),
+      shortLabel: bi('练习', 'Practice'),
+      icon: SlidersHorizontal,
+      badge:
+        dueCount > 0
+          ? {
+              count: dueCount,
+              tone: 'accent',
+              tooltip: bi(`${dueCount} 道待复习`, `${dueCount} due for review`),
+            }
+          : undefined,
+    },
+    {
+      key: 'science_lab',
+      label: bi('科学精练', 'Science Lab'),
+      icon: FlaskConical,
+      href: '/lab.html',
+      testId: 'enter-science-lab-link',
+      tagText: showLabNewBadge ? bi('新模式', 'New') : undefined,
+      onLinkClick: handleLabLinkClick,
+    },
+    {
+      key: 'analytics',
+      label: bi('学习分析', 'Analytics'),
+      shortLabel: bi('分析', 'Stats'),
+      icon: BarChart3,
+    },
+    {
+      key: 'english',
+      label: bi('英语真题', 'English'),
+      shortLabel: bi('真题', 'English'),
+      icon: FileText,
+    },
   ];
 
-  const workspaceNavItems: Array<{
+  const accountItem: SidebarNavItem = {
+    key: 'profile',
+    label: bi('账户与同步', 'Account & Sync'),
+    shortLabel: bi('我的', 'Account'),
+    icon: UserCircle2,
+    badge: hasSyncAlert
+      ? {
+          text: sessionExpired ? bi('已过期', 'Expired') : bi('同步失败', 'Error'),
+          tone: 'danger',
+          tooltip: syncAlertTooltip,
+        }
+      : undefined,
+  };
+
+  const mobileNavItems: Array<{
     key: NavTab;
-    label: string;
     shortLabel: string;
-    icon: React.ReactNode;
+    label: string;
+    icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+    alert?: boolean;
   }> = [
-    { key: 'profile', label: bi('账户与同步', 'Account'), shortLabel: bi('我的', 'Account'), icon: <UserCircle2 className="w-4 h-4" /> },
+    { key: 'dashboard', shortLabel: bi('概览', 'Home'), label: bi('概览', 'Overview'), icon: LayoutDashboard },
+    { key: 'library', shortLabel: bi('题库', 'Bank'), label: bi('题库管理', 'Library'), icon: Library },
+    { key: 'setup', shortLabel: bi('练习', 'Practice'), label: bi('练习配置', 'Practice'), icon: SlidersHorizontal },
+    { key: 'analytics', shortLabel: bi('分析', 'Stats'), label: bi('学习分析', 'Analytics'), icon: BarChart3 },
+    { key: 'english', shortLabel: bi('真题', 'English'), label: bi('英语真题', 'English'), icon: FileText },
+    { key: 'profile', shortLabel: bi('我的', 'Account'), label: bi('账户与同步', 'Account & Sync'), icon: UserCircle2, alert: hasSyncAlert },
   ];
-
-  const mobileNavItems = [...studyNavItems, ...workspaceNavItems];
 
   const isDarkActive = resolveIsDark(theme);
   const toggleDark = () => {
     setTheme(isDarkActive ? 'light' : 'dark');
   };
+
+  const fallbackTarget = Math.max(1, Number(defaultLimit) || 20);
+  const progressDenominator = dailyGoal > 0 ? dailyGoal : fallbackTarget;
+  const progressPct = Math.min(100, Math.round((todayAttempts / progressDenominator) * 100));
+  const goalReached = dailyGoal > 0 && todayAttempts >= dailyGoal;
+  const progressTooltip =
+    dailyGoal > 0
+      ? goalReached
+        ? bi(`今日进度 ${todayAttempts} / ${dailyGoal}，目标已达成，点击继续练习`, `Today ${todayAttempts} / ${dailyGoal} - goal met, click to continue`)
+        : bi(`今日进度 ${todayAttempts} / ${dailyGoal}，点击前往练习`, `Today ${todayAttempts} / ${dailyGoal} - click to practice`)
+      : bi(
+          `今日已练 ${todayAttempts} 题，点击前往练习（可在账户与同步设置每日目标）`,
+          `${todayAttempts} practiced today - click to practice (set a daily goal in Account)`,
+        );
 
   if (focusMode) {
     return (
@@ -103,56 +235,162 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
     );
   }
 
-  const renderNavButton = (item: {
-    key: NavTab;
-    label: string;
-    icon: React.ReactNode;
-    badge?: number;
-  }) => {
-    const active = activeTab === item.key;
+  const renderBadge = (badge: NavBadgeConfig | undefined, collapsed: boolean) => {
+    if (!badge) return null;
+    const formatted = badge.text ?? (badge.count !== undefined ? formatCompactCount(badge.count) : '');
+    if (!formatted) return null;
+
+    if (collapsed) {
+      if (badge.tone === 'neutral') return null;
+      return (
+        <span
+          aria-hidden="true"
+          className={`absolute top-2 right-2 w-2 h-2 rounded-full ring-2 ring-surface ${
+            badge.tone === 'danger' ? 'bg-red-600 dark:bg-red-400' : 'bg-accent'
+          }`}
+        />
+      );
+    }
+
+    if (badge.tone === 'neutral') {
+      return (
+        <span
+          title={badge.tooltip}
+          className="text-[12px] font-medium text-[#52525B] dark:text-[#94A3B8] tabular-nums text-right flex-shrink-0"
+        >
+          {formatted}
+        </span>
+      );
+    }
+
+    if (badge.tone === 'accent') {
+      return (
+        <span
+          title={badge.tooltip}
+          className="px-1.5 py-0.5 rounded-md bg-accent-soft text-accent text-[12px] font-medium tabular-nums whitespace-nowrap flex-shrink-0"
+        >
+          {formatted}
+        </span>
+      );
+    }
+
+    return (
+      <span
+        title={badge.tooltip}
+        className="px-1.5 py-0.5 rounded-md bg-red-500/12 text-red-700 dark:text-red-400 text-[11px] font-medium whitespace-nowrap flex-shrink-0"
+      >
+        {formatted}
+      </span>
+    );
+  };
+
+  const renderNavItem = (item: SidebarNavItem) => {
+    const active = item.key !== 'science_lab' && activeTab === item.key;
+    const Icon = item.icon;
+    const collapsedTooltip = item.badge
+      ? `${item.label} (${item.badge.tooltip})`
+      : item.tagText
+        ? `${item.label} (${item.tagText})`
+        : item.label;
+
+    const baseClasses = `sidebar-focus group relative w-full h-10 flex items-center ${
+      sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3'
+    } rounded-[10px] text-[14px] font-medium transition-[background-color,color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985] ${
+      active
+        ? 'bg-accent-soft text-accent'
+        : 'text-[#374151] dark:text-[#CBD5E1] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80'
+    }`;
+
+    const iconClass = `w-5 h-5 flex-shrink-0 transition-colors duration-[120ms] ${
+      active
+        ? 'text-accent'
+        : 'text-[#6B7280] dark:text-[#94A3B8] group-hover:text-ink'
+    }`;
+
+    const inner = (
+      <>
+        <span className={`flex items-center min-w-0 ${sidebarCollapsed ? '' : 'gap-3'}`}>
+          <Icon className={iconClass} strokeWidth={1.75} />
+          {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+        </span>
+        {renderBadge(item.badge, sidebarCollapsed)}
+        {!item.badge && item.tagText && !sidebarCollapsed && (
+          <span
+            data-testid="lab-new-mode-badge"
+            className="px-1.5 py-0.5 rounded-md bg-accent-soft text-accent text-[11px] font-medium whitespace-nowrap flex-shrink-0"
+          >
+            {item.tagText}
+          </span>
+        )}
+        {!item.badge && item.tagText && sidebarCollapsed && (
+          <span
+            aria-hidden="true"
+            className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-accent ring-2 ring-surface"
+          />
+        )}
+      </>
+    );
+
+    if (item.href) {
+      return (
+        <a
+          key={item.key}
+          href={item.href}
+          data-testid={item.testId}
+          title={sidebarCollapsed ? collapsedTooltip : undefined}
+          aria-label={sidebarCollapsed ? collapsedTooltip : undefined}
+          onClick={item.onLinkClick}
+          className={baseClasses}
+        >
+          {inner}
+        </a>
+      );
+    }
+
     return (
       <button
         key={item.key}
         type="button"
-        title={sidebarCollapsed ? item.label : undefined}
-        onClick={() => onSelectTab(item.key)}
-        className={`group relative w-full h-9 flex items-center gap-2 ${
-          sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-2.5'
-        } rounded-lg text-[13.5px] transition-all duration-150 ${
-          active
-            ? 'bg-accent-soft text-accent font-semibold'
-            : 'text-ink-muted font-medium hover:text-ink hover:bg-surface-muted/75'
-        }`}
+        data-testid={`nav-item-${item.key}`}
+        aria-current={active ? 'page' : undefined}
+        title={sidebarCollapsed ? collapsedTooltip : undefined}
+        aria-label={sidebarCollapsed ? collapsedTooltip : undefined}
+        onClick={() => onSelectTab(item.key as NavTab)}
+        className={baseClasses}
       >
-        {active && !sidebarCollapsed && (
-          <span className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-r-full bg-accent" />
-        )}
-        <span className="flex items-center gap-2.5 min-w-0">
-          <span className="inline-flex transition-transform duration-150 group-hover:scale-105">{item.icon}</span>
-          {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
-        </span>
-        {item.badge !== undefined && !sidebarCollapsed && (
-          <span className="px-1.5 py-0.5 rounded-md bg-red-500/10 text-red-600 dark:text-red-400 text-[11px] font-semibold tabular-nums">
-            {item.badge}
-          </span>
-        )}
-        {item.badge !== undefined && sidebarCollapsed && (
-          <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-red-500" />
-        )}
+        {inner}
       </button>
     );
   };
+
+  const collapseLabel = sidebarCollapsed
+    ? bi('展开侧边栏', 'Expand sidebar')
+    : bi('收起侧边栏', 'Collapse sidebar');
+  const collapseTitle = `${collapseLabel} ([)`;
+
+  const langTooltip =
+    lang === 'zh'
+      ? '当前语言：中文（点击切换为 English）'
+      : 'Language: English (click to switch to Chinese)';
+  const themeTooltip = isDarkActive
+    ? bi('切换浅色模式', 'Switch to light mode')
+    : bi('切换深色模式', 'Switch to dark mode');
+
+  const ringRadius = 8;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - progressPct / 100);
 
   return (
     <div className="min-h-screen bg-canvas flex flex-col md:flex-row">
       {/* Desktop Left Navigation Rail */}
       <aside
         data-collapsed={sidebarCollapsed ? 'true' : 'false'}
+        aria-label={bi('侧边导航栏', 'Sidebar navigation')}
         className={`hidden md:flex md:flex-col md:fixed md:inset-y-0 bg-surface border-r border-line/90 z-30 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          sidebarCollapsed ? 'md:w-[68px]' : 'md:w-[232px] lg:w-[244px]'
+          sidebarCollapsed ? 'md:w-[68px]' : 'md:w-[240px] lg:w-[248px]'
         }`}
       >
-        {/* User Profile Header */}
+        {/* User Profile Header & Collapse Control */}
         <div
           className={`flex ${
             sidebarCollapsed
@@ -164,27 +402,33 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
             type="button"
             data-testid="sidebar-account-btn"
             onClick={() => setSwitcherOpen(true)}
-            title={bi('切换或添加账号', 'Switch account')}
-            className={`group flex items-center gap-2.5 min-w-0 rounded-lg p-1.5 hover:bg-surface-muted/80 transition-colors ${
-              sidebarCollapsed ? 'justify-center' : 'flex-1 text-left'
+            title={bi('切换账号', 'Switch account')}
+            aria-label={bi('切换账号', 'Switch account')}
+            className={`sidebar-focus group flex items-center gap-2.5 min-w-0 rounded-[10px] p-1.5 hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 transition-[background-color,color] duration-[120ms] cursor-pointer ${
+              sidebarCollapsed ? 'justify-center w-10 h-10 p-0' : 'flex-1 text-left'
             }`}
           >
-            <div className="w-8 h-8 rounded-lg bg-accent text-accent-fg flex items-center justify-center shadow-sm flex-shrink-0 font-semibold text-sm transition-transform duration-150 group-hover:scale-105">
-              {user?.username ? user.username[0].toUpperCase() : <BookOpenCheck className="w-4 h-4" />}
+            <div className="w-8 h-8 rounded-lg bg-accent text-accent-fg flex items-center justify-center shadow-sm flex-shrink-0 font-semibold text-sm transition-transform duration-[120ms] group-hover:scale-[1.03]">
+              {user?.username ? user.username[0].toUpperCase() : <BookOpenCheck className="w-4 h-4" strokeWidth={1.75} />}
             </div>
             {!sidebarCollapsed && (
               <>
                 <div className="min-w-0 flex-1">
-                  <div className="text-sm font-semibold text-ink truncate" data-testid="sidebar-username">
+                  <div className="text-[14px] font-semibold text-ink truncate leading-tight" data-testid="sidebar-username">
                     {user?.username || '—'}
                   </div>
                   {user?.isAdmin && (
-                    <div className="text-[10px] text-accent font-medium truncate">
+                    <div className="text-[11px] text-accent font-medium truncate mt-0.5">
                       {bi('管理员', 'Admin')}
                     </div>
                   )}
                 </div>
-                <ChevronsUpDown className="w-3.5 h-3.5 text-ink-muted opacity-60 group-hover:opacity-100 group-hover:text-accent transition-all flex-shrink-0" />
+                <span
+                  title={bi('切换账号', 'Switch account')}
+                  className="inline-flex items-center justify-center flex-shrink-0 text-[#6B7280] dark:text-[#94A3B8] group-hover:text-ink transition-colors duration-[120ms]"
+                >
+                  <ChevronsUpDown className="w-4 h-4" strokeWidth={1.75} />
+                </span>
               </>
             )}
           </button>
@@ -192,109 +436,189 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
             type="button"
             data-testid="sidebar-collapse-btn"
             onClick={toggleSidebarCollapsed}
-            title={sidebarCollapsed ? bi('展开侧边栏', 'Expand sidebar') : bi('收起侧边栏', 'Collapse sidebar')}
-            aria-label={sidebarCollapsed ? bi('展开侧边栏', 'Expand sidebar') : bi('收起侧边栏', 'Collapse sidebar')}
-            className="w-7 h-7 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted/80 flex items-center justify-center transition-colors flex-shrink-0"
+            title={collapseTitle}
+            aria-label={collapseLabel}
+            aria-expanded={!sidebarCollapsed}
+            className="sidebar-focus w-8 h-8 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 flex items-center justify-center transition-[background-color,color] duration-[120ms] flex-shrink-0 cursor-pointer"
           >
-            {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="w-5 h-5" strokeWidth={1.75} />
+            ) : (
+              <PanelLeftClose className="w-5 h-5" strokeWidth={1.75} />
+            )}
           </button>
         </div>
 
-        {/* Grouped Navigation */}
-        <nav className={`flex-1 py-3 overflow-y-auto custom-scroll ${sidebarCollapsed ? 'px-2 space-y-4' : 'px-2.5 space-y-5'}`}>
-          <div className="space-y-0.5">
-            {!sidebarCollapsed && (
-              <div className="px-2.5 pb-1 text-[11px] font-medium text-ink-muted/75 tracking-wide">
-                {bi('学习空间', 'Study')}
-              </div>
-            )}
-            {studyNavItems.map(renderNavButton)}
-          </div>
+        {/* Main Navigation (Study Space) */}
+        <nav
+          aria-label={bi('学习空间', 'Study Space')}
+          className={`flex-1 overflow-y-auto custom-scroll ${sidebarCollapsed ? 'px-2 pt-3 pb-3' : 'px-3 pt-0 pb-3'}`}
+        >
+          {!sidebarCollapsed && (
+            <div className="mt-5 mb-2 px-3 text-[12px] font-medium tracking-[0.02em] text-[#6B7280] dark:text-[#94A3B8]">
+              {bi('学习空间', 'Study Space')}
+            </div>
+          )}
+          <div className="space-y-1">{studyNavItems.map(renderNavItem)}</div>
+        </nav>
 
-          <div className={`space-y-0.5 ${sidebarCollapsed ? 'pt-3 border-t border-line/70' : ''}`}>
-            {!sidebarCollapsed && (
-              <div className="px-2.5 pb-1 text-[11px] font-medium text-ink-muted/75 tracking-wide">
-                {bi('账户与管理', 'Workspace')}
-              </div>
-            )}
-            {workspaceNavItems.map(renderNavButton)}
-            <a
-              href="/lab.html"
-              data-testid="enter-science-lab-link"
-              title={sidebarCollapsed ? bi('科学精练', 'Science Lab') : undefined}
-              className={`group w-full h-9 flex items-center ${
-                sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-2.5'
-              } rounded-lg text-[13.5px] font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 transition-colors`}
+        {/* Bottom Pinned Area: Daily Progress Card + Account + Utility Controls */}
+        <div className={`mt-auto flex-shrink-0 ${sidebarCollapsed ? 'px-2 pb-3 pt-2' : 'px-3 pb-3 pt-2'} space-y-2`}>
+          {/* Daily Progress Mini Card */}
+          {sidebarCollapsed ? (
+            <button
+              type="button"
+              data-testid="sidebar-daily-progress"
+              onClick={() => onSelectTab('setup')}
+              title={progressTooltip}
+              aria-label={progressTooltip}
+              className="sidebar-focus w-10 h-10 mx-auto rounded-[10px] bg-canvas hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 border border-line/80 flex items-center justify-center transition-[background-color,border-color] duration-[120ms] cursor-pointer"
             >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <FlaskConical className="w-4 h-4 flex-shrink-0 transition-transform duration-150 group-hover:scale-105" />
-                {!sidebarCollapsed && <span className="truncate">{bi('科学精练', 'Science Lab')}</span>}
-              </span>
-              {!sidebarCollapsed && (
-                <span className="px-1.5 py-0.5 rounded-md bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold">
-                  {bi('新模式', 'Lab')}
+              <svg className="w-5 h-5 -rotate-90" viewBox="0 0 20 20" aria-hidden="true">
+                <circle
+                  cx="10"
+                  cy="10"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  className="text-line"
+                />
+                <circle
+                  cx="10"
+                  cy="10"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeDasharray={ringCircumference}
+                  strokeDashoffset={ringOffset}
+                  className="text-accent transition-[stroke-dashoffset] duration-300 ease-out"
+                />
+              </svg>
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="sidebar-daily-progress"
+              onClick={() => onSelectTab('setup')}
+              title={progressTooltip}
+              aria-label={progressTooltip}
+              className="sidebar-focus group w-full rounded-[10px] bg-canvas hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 border border-line/80 px-3 py-2.5 text-left transition-[background-color,border-color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985]"
+            >
+              <div className="flex items-center justify-between gap-2 text-[12px] font-medium">
+                <span className="text-[#52525B] dark:text-[#94A3B8] group-hover:text-ink transition-colors duration-[120ms]">
+                  {dailyGoal > 0 ? bi('今日进度', 'Today Progress') : bi('今日已练', 'Practiced Today')}
                 </span>
-              )}
-            </a>
+                <span className={`tabular-nums ${goalReached ? 'text-accent' : 'text-ink'}`}>
+                  {dailyGoal > 0 ? `${todayAttempts} / ${dailyGoal}` : bi(`${todayAttempts} 题`, `${todayAttempts} Qs`)}
+                </span>
+              </div>
+              <div
+                className="mt-2 h-1.5 w-full rounded-full bg-surface-muted overflow-hidden"
+                role="progressbar"
+                aria-valuenow={todayAttempts}
+                aria-valuemin={0}
+                aria-valuemax={progressDenominator}
+              >
+                <div
+                  className="h-full rounded-full bg-accent transition-[width] duration-300 ease-out"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            </button>
+          )}
+
+          {/* Account & Sync (pinned at bottom, no extra group header) */}
+          <div className="space-y-1 pt-1">
+            {renderNavItem(accountItem)}
             {user?.isAdmin && (
               <a
                 href="/admin.html"
                 title={sidebarCollapsed ? bi('管理控制台', 'Admin Console') : undefined}
-                className={`w-full h-9 flex items-center ${
-                  sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-2.5'
-                } rounded-lg text-[13.5px] font-medium text-ink-muted hover:text-ink hover:bg-surface-muted/75 transition-colors`}
+                aria-label={sidebarCollapsed ? bi('管理控制台', 'Admin Console') : undefined}
+                className={`sidebar-focus group w-full h-10 flex items-center ${
+                  sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3'
+                } rounded-[10px] text-[14px] font-medium text-[#374151] dark:text-[#CBD5E1] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 transition-[background-color,color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985]`}
               >
-                <Shield className="w-4 h-4 text-accent" />
-                {!sidebarCollapsed && <span>{bi('管理控制台', 'Admin Console')}</span>}
+                <Shield
+                  className="w-5 h-5 flex-shrink-0 text-[#6B7280] dark:text-[#94A3B8] group-hover:text-ink transition-colors duration-[120ms]"
+                  strokeWidth={1.75}
+                />
+                {!sidebarCollapsed && <span className="truncate">{bi('管理控制台', 'Admin Console')}</span>}
               </a>
             )}
           </div>
-        </nav>
 
-        {/* Bottom Utility Dock (No sync status / version clutter) */}
-        <div className="p-2.5 border-t border-line/70">
-          {sidebarCollapsed ? (
-            <div className="flex flex-col items-center gap-1.5">
-              <button
-                type="button"
-                title={lang === 'zh' ? 'Switch to English' : '切换为简体中文'}
-                onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-                className="w-9 h-8 rounded-lg bg-canvas border border-line/80 text-ink-muted hover:text-ink hover:bg-surface-muted inline-flex items-center justify-center transition-colors"
-              >
-                <Globe className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={toggleDark}
-                className="w-9 h-8 rounded-lg bg-canvas border border-line/80 text-ink-muted hover:text-ink hover:bg-surface-muted inline-flex items-center justify-center transition-colors"
-                aria-label="Toggle theme"
-                title={isDarkActive ? bi('切换浅色模式', 'Switch to light') : bi('切换深色模式', 'Switch to dark')}
-              >
-                {isDarkActive ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-              </button>
-            </div>
-          ) : (
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-canvas border border-line/80">
-              <button
-                type="button"
-                title={lang === 'zh' ? 'Switch to English' : '切换为简体中文'}
-                onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-                className="flex-1 h-7 rounded-lg text-xs font-medium text-ink-muted hover:text-ink hover:bg-surface inline-flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <Globe className="w-3.5 h-3.5" />
-                <span>{lang === 'zh' ? 'English' : '简体中文'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={toggleDark}
-                className="w-8 h-7 rounded-lg text-ink-muted hover:text-ink hover:bg-surface inline-flex items-center justify-center transition-colors"
-                aria-label="Toggle theme"
-                title={isDarkActive ? bi('切换浅色模式', 'Switch to light') : bi('切换深色模式', 'Switch to dark')}
-              >
-                {isDarkActive ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-              </button>
-            </div>
-          )}
+          {/* Bottom Utility Controls: Language & Dark Mode separated cleanly */}
+          <div className="pt-2 border-t border-line/70">
+            {sidebarCollapsed ? (
+              <div className="flex flex-col items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="sidebar-lang-btn"
+                  title={langTooltip}
+                  aria-label={langTooltip}
+                  onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
+                  className="sidebar-focus w-10 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
+                >
+                  <Globe className="w-5 h-5" strokeWidth={1.75} />
+                </button>
+                <button
+                  type="button"
+                  data-testid="sidebar-theme-btn"
+                  onClick={toggleDark}
+                  title={themeTooltip}
+                  aria-label={themeTooltip}
+                  className="sidebar-focus w-10 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
+                >
+                  {isDarkActive ? (
+                    <Sun className="w-5 h-5" strokeWidth={1.75} />
+                  ) : (
+                    <Moon className="w-5 h-5" strokeWidth={1.75} />
+                  )}
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="sidebar-lang-btn"
+                  title={langTooltip}
+                  aria-label={langTooltip}
+                  onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
+                  className="sidebar-focus flex-1 h-9 px-2.5 rounded-[10px] text-[13px] font-medium text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 inline-flex items-center justify-center gap-2 transition-[background-color,color] duration-[120ms] cursor-pointer"
+                >
+                  <Globe className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} />
+                  <span className="inline-flex items-center gap-1">
+                    <span className={lang === 'zh' ? 'text-ink font-semibold' : 'text-[#6B7280] dark:text-[#94A3B8]'}>
+                      中
+                    </span>
+                    <span aria-hidden="true" className="text-line">/</span>
+                    <span className={lang === 'en' ? 'text-ink font-semibold' : 'text-[#6B7280] dark:text-[#94A3B8]'}>
+                      EN
+                    </span>
+                  </span>
+                </button>
+                <span aria-hidden="true" className="w-px h-4 bg-line flex-shrink-0" />
+                <button
+                  type="button"
+                  data-testid="sidebar-theme-btn"
+                  onClick={toggleDark}
+                  title={themeTooltip}
+                  aria-label={themeTooltip}
+                  className="sidebar-focus w-9 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer flex-shrink-0"
+                >
+                  {isDarkActive ? (
+                    <Sun className="w-5 h-5" strokeWidth={1.75} />
+                  ) : (
+                    <Moon className="w-5 h-5" strokeWidth={1.75} />
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </aside>
 
@@ -303,39 +627,50 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
         <button
           type="button"
           onClick={() => setSwitcherOpen(true)}
-          className="flex items-center gap-2 min-w-0 rounded-lg px-1 py-0.5 hover:bg-surface-muted transition-colors"
-          title={bi('切换或添加账号', 'Switch account')}
+          className="sidebar-focus flex items-center gap-2 min-w-0 rounded-lg px-1.5 py-1 hover:bg-[#F3F4F6] dark:hover:bg-surface-muted transition-colors cursor-pointer"
+          title={bi('切换账号', 'Switch account')}
+          aria-label={bi('切换账号', 'Switch account')}
         >
           <div className="w-7 h-7 rounded-lg bg-accent text-accent-fg flex items-center justify-center font-semibold text-xs">
-            {user?.username ? user.username[0].toUpperCase() : <BookOpenCheck className="w-4 h-4" />}
+            {user?.username ? user.username[0].toUpperCase() : <BookOpenCheck className="w-4 h-4" strokeWidth={1.75} />}
           </div>
           <span className="text-sm font-semibold text-ink truncate">{user?.username || '—'}</span>
-          <ChevronsUpDown className="w-3 h-3 text-ink-muted flex-shrink-0" />
+          <ChevronsUpDown className="w-3.5 h-3.5 text-[#6B7280] dark:text-[#94A3B8] flex-shrink-0" strokeWidth={1.75} />
         </button>
         <div className="flex items-center gap-1.5">
           <a
             href="/lab.html"
             data-testid="mobile-enter-science-lab-link"
+            onClick={handleLabLinkClick}
             title={bi('进入科学精练', 'Enter Science Lab')}
-            className="h-8 px-2.5 rounded-lg border border-indigo-500/35 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-xs font-medium inline-flex items-center gap-1"
+            className="sidebar-focus h-8 px-2.5 rounded-lg border border-accent/25 bg-accent-soft text-accent text-xs font-medium inline-flex items-center gap-1"
           >
-            <FlaskConical className="w-3.5 h-3.5" />
+            <FlaskConical className="w-4 h-4" strokeWidth={1.75} />
             <span>{bi('精练', 'Lab')}</span>
           </a>
           <button
             type="button"
             onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-            className="h-8 px-2.5 rounded-lg border border-line text-xs font-medium text-ink-muted hover:text-ink flex items-center justify-center"
+            title={langTooltip}
+            aria-label={langTooltip}
+            className="sidebar-focus h-8 px-2 rounded-lg border border-line text-xs font-medium text-[#6B7280] dark:text-[#94A3B8] hover:text-ink inline-flex items-center justify-center gap-0.5"
           >
-            {lang === 'zh' ? 'EN' : '中文'}
+            <span className={lang === 'zh' ? 'text-ink font-semibold' : ''}>中</span>
+            <span aria-hidden="true" className="text-line">/</span>
+            <span className={lang === 'en' ? 'text-ink font-semibold' : ''}>EN</span>
           </button>
           <button
             type="button"
             onClick={toggleDark}
-            className="w-8 h-8 rounded-lg border border-line text-ink-muted hover:text-ink flex items-center justify-center"
-            aria-label="Toggle theme"
+            className="sidebar-focus w-8 h-8 rounded-lg border border-line text-[#6B7280] dark:text-[#94A3B8] hover:text-ink flex items-center justify-center"
+            title={themeTooltip}
+            aria-label={themeTooltip}
           >
-            {isDarkActive ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            {isDarkActive ? (
+              <Sun className="w-4 h-4" strokeWidth={1.75} />
+            ) : (
+              <Moon className="w-4 h-4" strokeWidth={1.75} />
+            )}
           </button>
         </div>
       </header>
@@ -343,7 +678,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
       {/* Main Content Area */}
       <div
         className={`flex-1 flex flex-col min-w-0 pb-20 md:pb-8 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          sidebarCollapsed ? 'md:pl-[68px]' : 'md:pl-[232px] lg:pl-[244px]'
+          sidebarCollapsed ? 'md:pl-[68px]' : 'md:pl-[240px] lg:pl-[248px]'
         }`}
       >
         {sessionExpired && (
@@ -366,20 +701,32 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
       </div>
 
       {/* Mobile Bottom Dock */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface border-t border-line shadow-[0_-2px_10px_rgba(0,0,0,0.06)] grid grid-cols-6 px-1 py-1.5">
+      <nav
+        aria-label={bi('底部导航', 'Bottom navigation')}
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface border-t border-line shadow-[0_-2px_10px_rgba(0,0,0,0.06)] grid grid-cols-6 px-1 py-1.5"
+      >
         {mobileNavItems.map((item) => {
           const active = activeTab === item.key;
+          const Icon = item.icon;
           return (
             <button
               key={item.key}
               type="button"
+              aria-current={active ? 'page' : undefined}
+              aria-label={item.label}
               onClick={() => onSelectTab(item.key)}
-              className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-medium transition-transform duration-150 active:scale-95 ${
-                active ? 'text-accent scale-[1.03]' : 'text-ink-muted'
+              className={`sidebar-focus relative flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-medium transition-transform duration-[120ms] active:scale-95 ${
+                active ? 'text-accent' : 'text-[#6B7280] dark:text-[#94A3B8]'
               }`}
             >
-              {item.icon}
+              <Icon className="w-5 h-5" strokeWidth={1.75} />
               <span className="mt-0.5 truncate max-w-full px-0.5">{item.shortLabel}</span>
+              {item.alert && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1 right-3 w-2 h-2 rounded-full bg-red-600 dark:bg-red-400"
+                />
+              )}
             </button>
           );
         })}

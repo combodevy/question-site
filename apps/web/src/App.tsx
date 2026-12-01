@@ -88,6 +88,9 @@ const AuthenticatedApp: React.FC = () => {
       activeTab={activeTab}
       onSelectTab={selectTab}
       focusMode={quizActive}
+      totalQuestions={stats.totalQuestions}
+      dueCount={stats.dueCount}
+      todayAttempts={stats.todayAttempts}
       pendingWrongCount={stats.visibleMistakeIds.size}
     >
       {quizActive ? (
