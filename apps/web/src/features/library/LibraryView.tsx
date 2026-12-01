@@ -1435,9 +1435,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             <div className="flex flex-wrap items-center gap-2 text-xs">
                               <span
                                 data-testid={`lib-answer-chip-${q.id}`}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-surface-muted border border-line text-ink font-semibold text-[13px]"
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border font-semibold text-[13px] ${
+                                  q.type === 'tf'
+                                    ? q.a === 'T'
+                                      ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
+                                      : 'bg-red-500/10 border-red-500/35 text-red-700 dark:text-red-300'
+                                    : 'bg-surface-muted border-line text-ink'
+                                }`}
                               >
-                                <span className="text-[11px] font-medium text-[#52525B] dark:text-[#94A3B8]">
+                                <span
+                                  className={`text-[11px] font-medium ${
+                                    q.type === 'tf'
+                                      ? q.a === 'T'
+                                        ? 'text-emerald-700/80 dark:text-emerald-300/80'
+                                        : 'text-red-700/80 dark:text-red-300/80'
+                                      : 'text-[#52525B] dark:text-[#94A3B8]'
+                                  }`}
+                                >
                                   {bi('答案', 'Ans')}
                                 </span>
                                 <span>{inlineAnswerText}</span>
