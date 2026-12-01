@@ -188,7 +188,8 @@ html {
   align-items: center;
   gap: 0.3rem;
   margin: 0 0.2rem;
-  padding: 0.08rem 0.5rem;
+  padding: 0.14rem 0.55rem;
+  min-height: 1.65em;
   border-radius: 0.45rem;
   border: 1px dashed var(--accent);
   background: var(--accent-soft);

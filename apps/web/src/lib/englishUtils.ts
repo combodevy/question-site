@@ -193,45 +193,151 @@ export function findNextTargetQuestion(
   return currentNo;
 }
 
+const WORD_CHAR_RE = /[A-Za-z'-]/;
+
+/**
+ * Extract the English word around a character offset inside a text node.
+ */
+export function extractEnglishWordFromTextAtOffset(text: string, offset: number): string | null {
+  if (!text) return null;
+  let pos = Math.max(0, Math.min(offset, text.length - 1));
+  if (!WORD_CHAR_RE.test(text[pos])) {
+    if (pos > 0 && WORD_CHAR_RE.test(text[pos - 1])) {
+      pos -= 1;
+    } else if (pos + 1 < text.length && WORD_CHAR_RE.test(text[pos + 1])) {
+      pos += 1;
+    } else {
+      return null;
+    }
+  }
+
+  let start = pos;
+  while (start > 0 && WORD_CHAR_RE.test(text[start - 1])) start -= 1;
+  let end = pos;
+  while (end < text.length - 1 && WORD_CHAR_RE.test(text[end + 1])) end += 1;
+
+  const raw = text.slice(start, end + 1).replace(/^['-]+|['-]+$/g, '');
+  if (!/^[A-Za-z][A-Za-z'-]{1,28}$/.test(raw)) return null;
+  return raw;
+}
+
+/**
+ * Cross-browser touch/click point -> English word extractor (zero extra DOM spans).
+ */
+export function extractWordAtClientPoint(clientX: number, clientY: number): string | null {
+  if (typeof document === 'undefined') return null;
+  const doc = document as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node | null; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+
+  let node: Node | null = null;
+  let offset = 0;
+
+  if (typeof doc.caretRangeFromPoint === 'function') {
+    const range = doc.caretRangeFromPoint(clientX, clientY);
+    if (range) {
+      node = range.startContainer;
+      offset = range.startOffset;
+    }
+  } else if (typeof doc.caretPositionFromPoint === 'function') {
+    const pos = doc.caretPositionFromPoint(clientX, clientY);
+    if (pos) {
+      node = pos.offsetNode;
+      offset = pos.offset;
+    }
+  }
+
+  if (!node || node.nodeType !== Node.TEXT_NODE) return null;
+  return extractEnglishWordFromTextAtOffset(node.textContent || '', offset);
+}
+
+/**
+ * Generate base-form fallback candidates for inflected English words (e.g. hampered -> hamper, studies -> study).
+ */
+export function getWordCandidatesForLookup(rawWord: string): string[] {
+  const cleaned = rawWord.trim().toLowerCase().replace(/^[^a-z]+|[^a-z'-]+$/gi, '');
+  if (!cleaned) return [];
+  const out = [cleaned];
+  const push = (w: string) => {
+    if (w.length >= 2 && !out.includes(w)) out.push(w);
+  };
+
+  if (cleaned.endsWith('ies') && cleaned.length > 4) {
+    push(cleaned.slice(0, -3) + 'y');
+  }
+  if (cleaned.endsWith('ied') && cleaned.length > 4) {
+    push(cleaned.slice(0, -3) + 'y');
+  }
+  if (cleaned.endsWith('es') && cleaned.length > 4) {
+    push(cleaned.slice(0, -2));
+    push(cleaned.slice(0, -1));
+  } else if (cleaned.endsWith('s') && !cleaned.endsWith('ss') && cleaned.length > 3) {
+    push(cleaned.slice(0, -1));
+  }
+  if (cleaned.endsWith('ing') && cleaned.length > 5) {
+    const stem = cleaned.slice(0, -3);
+    push(stem);
+    push(stem + 'e');
+    if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) {
+      push(stem.slice(0, -1));
+    }
+  }
+  if (cleaned.endsWith('ed') && cleaned.length > 4) {
+    const stem = cleaned.slice(0, -2);
+    push(stem);
+    push(stem + 'e');
+    if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) {
+      push(stem.slice(0, -1));
+    }
+  }
+  if (cleaned.endsWith('ly') && cleaned.length > 4) {
+    push(cleaned.slice(0, -2));
+  }
+  return out.slice(0, 4);
+}
+
 export interface WordLookupResult {
   word: string;
+  matchedLemma?: string;
   phonetic?: string;
+  audioUrl?: string;
+  zhMeaning?: string;
   meanings: Array<{ partOfSpeech: string; definition: string; example?: string }>;
   error?: boolean;
 }
 
 const wordLookupCache = new Map<string, WordLookupResult>();
 
-export async function lookupEnglishWord(rawWord: string): Promise<WordLookupResult> {
-  const cleaned = rawWord.trim().toLowerCase().replace(/^[^a-z]+|[^a-z'-]+$/gi, '');
-  if (!cleaned) {
-    return { word: rawWord, meanings: [], error: true };
-  }
-  const cached = wordLookupCache.get(cleaned);
-  if (cached) return cached;
-
+async function fetchDictionaryEntry(word: string): Promise<{
+  matchedWord: string;
+  phonetic?: string;
+  audioUrl?: string;
+  meanings: WordLookupResult['meanings'];
+} | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
     const res = await fetch(
-      `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleaned)}`,
+      `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`,
       { signal: controller.signal },
     );
-    clearTimeout(timer);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) return null;
     const data = (await res.json()) as Array<{
       phonetic?: string;
-      phonetics?: Array<{ text?: string }>;
+      phonetics?: Array<{ text?: string; audio?: string }>;
       meanings?: Array<{
         partOfSpeech?: string;
         definitions?: Array<{ definition?: string; example?: string }>;
       }>;
     }>;
     const first = data[0];
+    if (!first) return null;
     const phonetic =
-      first?.phonetic || first?.phonetics?.find((p) => p.text)?.text || undefined;
+      first.phonetic || first.phonetics?.find((p) => p.text)?.text || undefined;
+    const audioUrl = first.phonetics?.find((p) => p.audio && p.audio.startsWith('http'))?.audio;
     const meanings: WordLookupResult['meanings'] = [];
-    for (const m of first?.meanings || []) {
+    for (const m of first.meanings || []) {
       const def = m.definitions?.[0];
       if (def?.definition) {
         meanings.push({
@@ -242,10 +348,120 @@ export async function lookupEnglishWord(rawWord: string): Promise<WordLookupResu
       }
       if (meanings.length >= 3) break;
     }
-    const out: WordLookupResult = { word: cleaned, phonetic, meanings };
-    wordLookupCache.set(cleaned, out);
-    return out;
+    return { matchedWord: word, phonetic, audioUrl, meanings };
   } catch {
-    return { word: cleaned, meanings: [], error: true };
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchChineseGloss(text: string): Promise<string | undefined> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch(
+      `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=en|zh-CN`,
+      { signal: controller.signal },
+    );
+    if (!res.ok) return undefined;
+    const data = (await res.json()) as {
+      responseData?: { translatedText?: string };
+      matches?: Array<{ translation?: string; quality?: number | string }>;
+    };
+    const main = String(data?.responseData?.translatedText || '').trim();
+    if (!main || main.toLowerCase() === text.toLowerCase()) return undefined;
+    // Filter out API quota warning strings
+    if (/MYMEMORY WARNING|QUERY LENGTH LIMIT/i.test(main)) return undefined;
+    return main;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function lookupEnglishWord(rawWord: string): Promise<WordLookupResult> {
+  const trimmed = rawWord.trim();
+  const isPhrase = /\s+/.test(trimmed);
+  const key = trimmed.toLowerCase();
+  if (!key) {
+    return { word: rawWord, meanings: [], error: true };
+  }
+  const cached = wordLookupCache.get(key);
+  if (cached) return cached;
+
+  if (isPhrase) {
+    const zhMeaning = await fetchChineseGloss(trimmed);
+    const out: WordLookupResult = {
+      word: trimmed,
+      zhMeaning,
+      meanings: [],
+      error: !zhMeaning,
+    };
+    if (zhMeaning) wordLookupCache.set(key, out);
+    return out;
+  }
+
+  const candidates = getWordCandidatesForLookup(trimmed);
+  const primary = candidates[0] || key;
+
+  const [dictPrimary, zhMeaning] = await Promise.all([
+    fetchDictionaryEntry(primary),
+    fetchChineseGloss(primary),
+  ]);
+
+  let dictEntry = dictPrimary;
+  if (!dictEntry && candidates.length > 1) {
+    for (let i = 1; i < candidates.length; i++) {
+      const attempt = await fetchDictionaryEntry(candidates[i]);
+      if (attempt) {
+        dictEntry = attempt;
+        break;
+      }
+    }
+  }
+
+  const out: WordLookupResult = {
+    word: primary,
+    matchedLemma: dictEntry && dictEntry.matchedWord !== primary ? dictEntry.matchedWord : undefined,
+    phonetic: dictEntry?.phonetic,
+    audioUrl: dictEntry?.audioUrl,
+    zhMeaning,
+    meanings: dictEntry?.meanings || [],
+    error: !dictEntry && !zhMeaning,
+  };
+
+  if (!out.error) {
+    wordLookupCache.set(key, out);
+  }
+  return out;
+}
+
+export function speakEnglishWord(word: string, audioUrl?: string): void {
+  if (typeof window === 'undefined' || !word) return;
+  if (audioUrl) {
+    try {
+      const audio = new Audio(audioUrl);
+      void audio.play().catch(() => speakViaWebSpeech(word));
+      return;
+    } catch {
+      // fall through
+    }
+  }
+  speakViaWebSpeech(word);
+}
+
+function speakViaWebSpeech(word: string): void {
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(word);
+      utter.lang = 'en-US';
+      utter.rate = 0.92;
+      window.speechSynthesis.speak(utter);
+    }
+  } catch {
+    // ignore
   }
 }

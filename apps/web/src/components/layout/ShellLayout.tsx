@@ -651,7 +651,8 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
         </div>
       </aside>
 
-      {/* Mobile Top Header */}
+      {/* Mobile Top Header (hidden in immersive wideMode exam on phones for maximum reading space) */}
+      {!wideMode && (
       <header className="md:hidden sticky top-0 z-30 bg-surface/90 backdrop-blur-md border-b border-line px-3 sm:px-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 flex items-center justify-between gap-2">
         <button
           type="button"
@@ -703,10 +704,13 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
           </button>
         </div>
       </header>
+      )}
 
       {/* Main Content Area */}
       <div
-        className={`flex-1 flex flex-col min-w-0 pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-8 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`flex-1 flex flex-col min-w-0 ${
+          wideMode ? 'pb-0' : 'pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-8'
+        } transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           sidebarCollapsed ? 'md:pl-[68px]' : 'md:pl-[200px] lg:pl-[244px]'
         }`}
       >
@@ -727,7 +731,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
         <main
           className={`flex-1 w-full mx-auto ${
             wideMode
-              ? 'max-w-[1440px] px-2.5 sm:px-5 py-2.5 sm:py-3'
+              ? 'max-w-[1440px] px-2 sm:px-4 md:px-5 py-1.5 sm:py-2.5 md:py-3'
               : 'max-w-6xl px-3 sm:px-6 lg:px-8 py-4 sm:py-7'
           }`}
         >
@@ -735,7 +739,8 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
         </main>
       </div>
 
-      {/* Mobile Bottom Dock */}
+      {/* Mobile Bottom Dock (hidden during immersive mobile English exam) */}
+      {!wideMode && (
       <nav
         aria-label={bi('底部导航', 'Bottom navigation')}
         className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur border-t border-line shadow-[0_-2px_10px_rgba(0,0,0,0.06)] grid grid-cols-6 px-1 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
@@ -766,8 +771,9 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
           );
         })}
       </nav>
+      )}
 
-      <BackToTop />
+      {!wideMode && <BackToTop />}
       <AccountSwitcherModal open={switcherOpen} onClose={() => setSwitcherOpen(false)} />
       <ReauthModal open={reauthOpen} onClose={() => setReauthOpen(false)} />
     </div>

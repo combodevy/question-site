@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildWordUsageMap,
+  extractEnglishWordFromTextAtOffset,
   findNextTargetQuestion,
   formatTimerSeconds,
+  getWordCandidatesForLookup,
 } from '../src/lib/englishUtils';
 import {
   matchesMasteryFilter,
@@ -32,6 +34,21 @@ describe('english past paper UX helpers', () => {
     expect(formatTimerSeconds(0)).toBe('00:00');
     expect(formatTimerSeconds(65)).toBe('01:05');
     expect(formatTimerSeconds(3661)).toBe('1:01:01');
+  });
+
+  it('extracts English word cleanly around a tap offset', () => {
+    const sentence = 'Children learn about emotions and well-being quickly.';
+    expect(extractEnglishWordFromTextAtOffset(sentence, 2)).toBe('Children');
+    expect(extractEnglishWordFromTextAtOffset(sentence, 24)).toBe('emotions');
+    expect(extractEnglishWordFromTextAtOffset(sentence, 38)).toBe('well-being');
+    expect(extractEnglishWordFromTextAtOffset('12345 678', 2)).toBeNull();
+  });
+
+  it('generates lemmatized lookup fallback candidates for inflected words', () => {
+    expect(getWordCandidatesForLookup('hampered')).toContain('hamper');
+    expect(getWordCandidatesForLookup('studies')).toContain('study');
+    expect(getWordCandidatesForLookup('running')).toContain('run');
+    expect(getWordCandidatesForLookup('quickly')).toContain('quick');
   });
 });
 

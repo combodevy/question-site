@@ -3,20 +3,28 @@ import {
   ArrowLeft,
   BookOpen,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Eraser,
   ExternalLink,
   Flag,
+  GripHorizontal,
   Highlighter,
   History as HistoryIcon,
+  LayoutList,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   RotateCcw,
   Search,
   Send,
+  Strikethrough,
   Timer,
   TrendingUp,
   Underline,
+  Volume2,
   X,
 } from 'lucide-react';
 import type { LiveStudySnapshot } from '@/sync/hooks';
@@ -27,6 +35,7 @@ import { isEditableEventTarget } from '@/lib/sidebar';
 import {
   appendPaperAttemptHistory,
   buildWordUsageMap,
+  extractWordAtClientPoint,
   findNextTargetQuestion,
   formatTimerSeconds,
   lookupEnglishWord,
@@ -37,6 +46,7 @@ import {
   saveEnglishFontSize,
   savePaperFlags,
   savePaperHighlights,
+  speakEnglishWord,
   type EnglishAttemptRecord,
   type EnglishSectionScore,
   type PassageHighlight,
@@ -204,7 +214,18 @@ export const EnglishView: React.FC<{
 
   // Reading preferences & helpers
   const [psgFont, setPsgFont] = useState<number>(() => readEnglishFontSize(15));
-  const [mobilePane, setMobilePane] = useState<'passage' | 'questions'>('passage');
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false,
+  );
+  const [mobileSplitPct, setMobileSplitPct] = useState<number>(52);
+  const [mobileSplitMode, setMobileSplitMode] = useState<'split' | 'passage' | 'questions'>('split');
+  const [mobileQuestionView, setMobileQuestionView] = useState<'single' | 'list'>('single');
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const [tapLookupMode, setTapLookupMode] = useState(false);
+  const [manualLookupInput, setManualLookupInput] = useState('');
+  const [eliminatedOpts, setEliminatedOpts] = useState<Record<string, string[]>>({});
+  const [mobileTimerPopover, setMobileTimerPopover] = useState(false);
+
   const [highlightsMap, setHighlightsMap] = useState<Record<string, PassageHighlight[]>>({});
   const [selectionPopup, setSelectionPopup] = useState<{
     text: string;
@@ -219,9 +240,22 @@ export const EnglishView: React.FC<{
   // Passage scroll fade & flash linkage
   const passageScrollRef = useRef<HTMLDivElement | null>(null);
   const rightPaneRef = useRef<HTMLDivElement | null>(null);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const navStripRef = useRef<HTMLDivElement | null>(null);
+  const swipeTouchRef = useRef<{ x: number; y: number } | null>(null);
   const [passageHasMoreBelow, setPassageHasMoreBelow] = useState(false);
   const [flashedPara, setFlashedPara] = useState<string | null>(null);
   const flashTimerRef = useRef<number | null>(null);
+
+  // Track responsive mobile viewport (< 768px)
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = () => setIsMobileViewport(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   // Timer state
   const [timerMode, setTimerMode] = useState<TimerMode>('off');
@@ -473,7 +507,12 @@ export const EnglishView: React.FC<{
       setShowResultReport(Boolean(saved?.graded && saved?.result));
       setSelectionPopup(null);
       setWordLookup(null);
-      setMobilePane('passage');
+      setTapLookupMode(false);
+      setEliminatedOpts({});
+      setMobileSplitMode('split');
+      setMobileSplitPct(clozeSecs.includes(firstSec) ? 55 : 50);
+      setMobileQuestionView('single');
+      setMobileTimerPopover(false);
       setTimerMode('off');
       setTimerRunning(false);
       setElapsedSec(0);
@@ -808,16 +847,40 @@ export const EnglishView: React.FC<{
     pushToast(bi(`已进入错题重做模式（共 ${wrongQs.length} 题）`, `Retrying ${wrongQs.length} missed items`), 'info');
   };
 
-  // Reading helper: text selection in passage
-  const handlePassageMouseUp = () => {
+  // Reading helper: touch + desktop text selection via document selectionchange (works on iOS/Android/iPad!)
+  const inspectPassageSelection = useCallback(() => {
     const sel = window.getSelection?.();
     const text = sel?.toString().trim() || '';
     if (!text || text.length < 2 || text.length > 260) {
       setSelectionPopup(null);
       return;
     }
+    const anchor = sel?.anchorNode;
+    if (anchor && passageScrollRef.current && !passageScrollRef.current.contains(anchor)) {
+      return;
+    }
     const isSingleWord = /^[A-Za-z][A-Za-z'-]{1,28}$/.test(text);
     setSelectionPopup({ text, isSingleWord });
+  }, []);
+
+  useEffect(() => {
+    if (!sess || showResultReport) return;
+    let timer: number | null = null;
+    const onSelChange = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        inspectPassageSelection();
+      }, 180);
+    };
+    document.addEventListener('selectionchange', onSelChange);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener('selectionchange', onSelChange);
+    };
+  }, [sess, showResultReport, inspectPassageSelection]);
+
+  const handlePassageMouseUp = () => {
+    inspectPassageSelection();
   };
 
   const handlePassageDoubleClick = () => {
@@ -827,12 +890,83 @@ export const EnglishView: React.FC<{
     }
   };
 
-  const triggerWordLookup = async (word: string) => {
+  const triggerWordLookup = useCallback(async (word: string) => {
+    const clean = word.trim();
+    if (!clean) return;
     setSelectionPopup(null);
-    setWordLookup({ word, loading: true, data: null });
-    const res = await lookupEnglishWord(word);
-    setWordLookup({ word: res.word || word, loading: false, data: res });
+    setManualLookupInput(clean);
+    setWordLookup({ word: clean, loading: true, data: null });
+    const res = await lookupEnglishWord(clean);
+    setWordLookup({ word: res.word || clean, loading: false, data: res });
+  }, []);
+
+  const handleTapLookupClick = useCallback(
+    (e: React.MouseEvent) => {
+      if (!tapLookupMode) return;
+      // Let explicit blank buttons or interactive controls handle themselves unless normal text
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, input')) return;
+      const word = extractWordAtClientPoint(e.clientX, e.clientY);
+      if (word) {
+        e.preventDefault();
+        e.stopPropagation();
+        void triggerWordLookup(word);
+      }
+    },
+    [tapLookupMode, triggerWordLookup],
+  );
+
+  const toggleEliminateOption = (qNo: number, letter: string) => {
+    const key = String(qNo);
+    setEliminatedOpts((prev) => {
+      const list = prev[key] || [];
+      const exists = list.includes(letter);
+      return {
+        ...prev,
+        [key]: exists ? list.filter((x) => x !== letter) : [...list, letter],
+      };
+    });
   };
+
+  // Smooth draggable vertical split handle on mobile (< md)
+  const handleSplitPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button')) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsDraggingSplit(true);
+    setMobileSplitMode('split');
+  };
+
+  const handleSplitPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDraggingSplit || !splitContainerRef.current) return;
+    const rect = splitContainerRef.current.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const relY = e.clientY - rect.top;
+    const pct = Math.max(20, Math.min(78, Math.round((relY / rect.height) * 100)));
+    setMobileSplitPct(pct);
+  };
+
+  const handleSplitPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDraggingSplit) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    setIsDraggingSplit(false);
+  };
+
+  // Auto-scroll active question pill in horizontal navigator
+  useEffect(() => {
+    if (activeQNo === null || !navStripRef.current) return;
+    const btn = navStripRef.current.querySelector(
+      `[data-testid="eng-nav-q-${activeQNo}"]`,
+    ) as HTMLElement | null;
+    if (btn) {
+      btn.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+    }
+  }, [activeQNo, sess?.curSec]);
 
   const addPassageAnnotation = (style: 'highlight' | 'underline') => {
     if (!sess || !selectionPopup) return;
@@ -925,9 +1059,13 @@ export const EnglishView: React.FC<{
             type="button"
             data-eng-blank={no}
             onClick={() => {
-              selectQuestion(no, { scrollPassage: false });
-              if (typeof window !== 'undefined' && window.innerWidth < 768) {
-                setMobilePane('questions');
+              if (tapLookupMode && word) {
+                void triggerWordLookup(word);
+                return;
+              }
+              selectQuestion(no, { scrollPassage: true });
+              if (isMobileViewport && mobileSplitMode === 'passage') {
+                setMobileSplitMode('split');
               }
             }}
             className={`eng-blank-slot${letter ? ' filled' : ''}${gradeCls}${activeCls}`}
@@ -1022,6 +1160,8 @@ export const EnglishView: React.FC<{
       const targetQ = sess.questions.find((q) => q.no === no);
       if (!targetQ) return;
       setShowResultReport(false);
+      setMobileSplitMode('split');
+      setMobileSplitPct(sess.clozeSecs.includes(targetQ.sec) ? 55 : 50);
       setSess((prev) => (prev ? { ...prev, curSec: targetQ.sec } : prev));
       setActiveQNo(no);
       window.setTimeout(() => {
@@ -1274,39 +1414,84 @@ export const EnglishView: React.FC<{
       );
     }
 
-    // Main Split-Pane Exam Workspace (fixed desktop height, dual independent scroll)
+    // Detect paragraph letters [A]..[O] for Section B quick jump strip
+    const paraLetters = curPsg
+      ? Array.from(
+          new Set(
+            curPsg
+              .split(/\n{2,}/)
+              .map((p) => p.match(/^\[?([A-O])\]?[.)]\s+/)?.[1]?.toUpperCase() || '')
+              .filter(Boolean),
+          ),
+        )
+      : [];
+
+    const curSecIndex = sess.secOrder.indexOf(sess.curSec);
+    const nextSecKey = curSecIndex >= 0 && curSecIndex + 1 < sess.secOrder.length ? sess.secOrder[curSecIndex + 1] : null;
+    const curSecDoneCount = secQs.filter((q) => Boolean(sess.answers[String(q.no)])).length;
+    const curSecAllDone = secQs.length > 0 && curSecDoneCount === secQs.length;
+
+    const currentActiveIdx = Math.max(
+      0,
+      secQs.findIndex((q) => q.no === currentActiveNo),
+    );
+    const activeQuestionObj = secQs[currentActiveIdx] || secQs[0] || null;
+
+    const goPrevQuestion = () => {
+      if (!secQs.length) return;
+      const prevIdx = (currentActiveIdx - 1 + secQs.length) % secQs.length;
+      selectQuestion(secQs[prevIdx].no);
+    };
+
+    const goNextQuestion = () => {
+      if (!secQs.length) return;
+      const nextIdx = (currentActiveIdx + 1) % secQs.length;
+      selectQuestion(secQs[nextIdx].no);
+    };
+
+    const switchToSection = (sec: string) => {
+      const firstInSec = sess.questions.find((q) => q.sec === sec)?.no ?? null;
+      setSess({ ...sess, curSec: sec });
+      setActiveQNo(firstInSec);
+      setSelectionPopup(null);
+      setMobileSplitMode('split');
+      setMobileSplitPct(sess.clozeSecs.includes(sec) ? 55 : 50);
+    };
+
+    // Main Split-Pane Exam Workspace (100dvh immersive split on mobile + side-by-side on iPad/desktop)
     return (
       <div
         data-testid="eng-exam-workspace"
-        className="flex flex-col gap-3 md:h-[calc(100dvh-2.25rem)] md:overflow-hidden anim-page-in"
+        className="flex flex-col gap-2 md:gap-3 h-[calc(100dvh-0.75rem)] md:h-[calc(100dvh-1.5rem)] overflow-hidden anim-page-in pt-[env(safe-area-inset-top)]"
       >
         {/* Top Exam Header Bar */}
-        <div className="flex-shrink-0 flex flex-wrap items-center justify-between gap-2 pb-1">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="flex-shrink-0 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
             <Button
               variant="outline"
               size="sm"
               onClick={() => void handleExitPaper()}
               title={bi('返回真题列表', 'Back to list')}
               data-testid="eng-back-btn"
+              className="flex-shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />
             </Button>
-            <span className="text-sm font-semibold text-ink truncate">{sess.title}</span>
-            {sess.retryWrongOnly && <Badge tone="warning">{bi('错题重做', 'Retry Missed')}</Badge>}
+            <span className="text-xs sm:text-sm font-semibold text-ink truncate">{sess.title}</span>
+            {sess.retryWrongOnly && <Badge tone="warning">{bi('错题重做', 'Retry')}</Badge>}
             {lastSavedAt && !sess.graded && (
-              <span className="hidden lg:inline text-[11px] text-ink-muted">
+              <span className="hidden lg:inline text-[11px] text-ink-muted flex-shrink-0">
                 {bi('已自动保存', 'Auto-saved')}
               </span>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Optional Timer Control */}
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+            {/* Desktop/iPad Full Timer Bar */}
             {!sess.graded && (
               <div
                 data-testid="eng-timer-bar"
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-xl border text-xs ${
+                className={`hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-xl border text-xs ${
                   timerDanger
                     ? 'border-red-500/50 bg-red-500/10 text-red-700 dark:text-red-300'
                     : 'border-line bg-surface text-ink'
@@ -1389,8 +1574,27 @@ export const EnglishView: React.FC<{
               </div>
             )}
 
-            <span className="text-xs text-ink-muted tabular-nums inline-flex items-baseline gap-0.5">
-              {bi('已答 ', '')}
+            {/* Mobile Compact Timer Toggle */}
+            {!sess.graded && (
+              <button
+                type="button"
+                onClick={() => setMobileTimerPopover((v) => !v)}
+                className={`md:hidden h-8 px-2 rounded-lg border text-xs inline-flex items-center gap-1 cursor-pointer tabular-nums ${
+                  timerDanger
+                    ? 'border-red-500/50 bg-red-500/10 text-red-700 dark:text-red-300'
+                    : timerMode !== 'off'
+                      ? 'border-accent/40 bg-accent-soft text-accent font-mono font-semibold'
+                      : 'border-line bg-surface text-ink-muted'
+                }`}
+                title={bi('计时器', 'Timer')}
+              >
+                <Timer className="w-3.5 h-3.5" />
+                {timerMode !== 'off' && <span>{timerDisplay}</span>}
+              </button>
+            )}
+
+            <span className="text-[11px] sm:text-xs text-ink-muted tabular-nums inline-flex items-baseline gap-0.5">
+              <span className="hidden sm:inline">{bi('已答 ', '')}</span>
               <RollingNumber value={answeredTotal} speed="fast" />
               <span>/</span>
               <RollingNumber value={sess.questions.length} />
@@ -1399,16 +1603,16 @@ export const EnglishView: React.FC<{
             {sess.graded ? (
               <>
                 <Button size="sm" variant="primary" onClick={() => setShowResultReport(true)}>
-                  {bi('成绩报告', 'Score Report')}
+                  {bi('成绩', 'Report')}
                 </Button>
                 {wrongCountInPaper > 0 && (
-                  <Button size="sm" variant="outline" onClick={startRedoWrongOnly}>
+                  <Button size="sm" variant="outline" onClick={startRedoWrongOnly} className="hidden sm:inline-flex">
                     {bi(`重做错题 (${wrongCountInPaper})`, `Retry (${wrongCountInPaper})`)}
                   </Button>
                 )}
                 <Button size="sm" variant="outline" onClick={() => void redoPaper()}>
                   <RotateCcw className="w-3.5 h-3.5" />
-                  {bi('重做', 'Reset')}
+                  <span className="hidden sm:inline">{bi('重做', 'Reset')}</span>
                 </Button>
               </>
             ) : (
@@ -1425,11 +1629,91 @@ export const EnglishView: React.FC<{
           </div>
         </div>
 
-        {/* Unified Section Tabs (same pill-in-tray style as LibraryView!) + Question Navigator Strip */}
-        <div className="flex-shrink-0 flex flex-wrap items-center justify-between gap-2.5">
+        {/* Mobile Expandable Timer Controls */}
+        {!sess.graded && mobileTimerPopover && (
+          <div className="md:hidden flex-shrink-0 px-2.5 py-1.5 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-2 text-xs anim-slide-down">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setTimerMode('up');
+                  setElapsedSec(0);
+                  setTimerRunning(true);
+                  setMobileTimerPopover(false);
+                }}
+                className={`px-2 py-1 rounded-lg border text-xs ${
+                  timerMode === 'up' ? 'border-accent bg-accent-soft text-accent font-medium' : 'border-line bg-canvas text-ink'
+                }`}
+              >
+                {bi('正计时', 'Stopwatch')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTimerMode('down');
+                  setElapsedSec(0);
+                  setCountdownAlerted(false);
+                  setTimerRunning(true);
+                  setMobileTimerPopover(false);
+                }}
+                className={`px-2 py-1 rounded-lg border text-xs ${
+                  timerMode === 'down' ? 'border-accent bg-accent-soft text-accent font-medium' : 'border-line bg-canvas text-ink'
+                }`}
+              >
+                {bi(`倒计时 ${Math.round(countdownLimitSec / 60)}分`, `${Math.round(countdownLimitSec / 60)}m`)}
+              </button>
+              {timerMode === 'down' && (
+                <CustomSelect
+                  size="xs"
+                  ariaLabel={bi('倒计时长', 'Countdown duration')}
+                  value={String(Math.round(countdownLimitSec / 60))}
+                  onChange={(v) => {
+                    writeSelectMemory('english_countdown_min', v);
+                    setCountdownLimitSec(Number(v) * 60);
+                    setElapsedSec(0);
+                    setCountdownAlerted(false);
+                  }}
+                  options={[
+                    { value: '30', label: '30m' },
+                    { value: '40', label: '40m' },
+                    { value: '60', label: '60m' },
+                    { value: '120', label: '120m' },
+                  ]}
+                />
+              )}
+            </div>
+            {timerMode !== 'off' && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setTimerRunning((r) => !r)}
+                  className="px-2 py-1 rounded-lg border border-line bg-canvas text-ink inline-flex items-center gap-1"
+                >
+                  {timerRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  {timerRunning ? bi('暂停', 'Pause') : bi('继续', 'Resume')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTimerMode('off');
+                    setTimerRunning(false);
+                    setElapsedSec(0);
+                    setMobileTimerPopover(false);
+                  }}
+                  className="px-2 py-1 rounded-lg border border-line bg-canvas text-ink-muted"
+                >
+                  {bi('关闭', 'Off')}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Section Tabs + Desktop/iPad Padded Question Navigator (p-1 fixes ring clipping!) */}
+        <div className="flex-shrink-0 flex flex-wrap items-center justify-between gap-2">
           <div
             data-testid="eng-section-tabs"
-            className="w-full sm:w-auto inline-flex flex-nowrap sm:flex-wrap items-center gap-1 overflow-x-auto max-w-full custom-scroll p-1 rounded-xl bg-surface-muted/85 border border-line"
+            className="w-full md:w-auto inline-flex flex-nowrap md:flex-wrap items-center gap-1 overflow-x-auto max-w-full custom-scroll p-1 rounded-xl bg-surface-muted/85 border border-line"
           >
             {sess.secOrder.map((sec) => {
               const totalS = sess.questions.filter((q) => q.sec === sec).length;
@@ -1440,13 +1724,8 @@ export const EnglishView: React.FC<{
                   key={sec}
                   type="button"
                   data-testid={`eng-sec-tab-${sec}`}
-                  onClick={() => {
-                    const firstInSec = sess.questions.find((q) => q.sec === sec)?.no ?? null;
-                    setSess({ ...sess, curSec: sec });
-                    setActiveQNo(firstInSec);
-                    setSelectionPopup(null);
-                  }}
-                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium transition-all inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap flex-shrink-0 ${
+                  onClick={() => switchToSection(sec)}
+                  className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-medium transition-all inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap flex-shrink-0 ${
                     on ? 'bg-surface text-ink shadow-sm' : 'text-[#52525B] dark:text-[#94A3B8] hover:text-ink'
                   }`}
                 >
@@ -1459,10 +1738,11 @@ export const EnglishView: React.FC<{
             })}
           </div>
 
-          {/* Question Number Navigator Strip (scrollable on phone, wraps cleanly on iPad/Desktop) */}
+          {/* Desktop/iPad Question Number Navigator Strip (p-1 ensures zero ring clipping on left/top/bottom!) */}
           <div
+            ref={navStripRef}
             data-testid="eng-q-navigator"
-            className="flex flex-nowrap md:flex-wrap items-center gap-1 overflow-x-auto max-w-full pb-1 md:pb-0 custom-scroll"
+            className="hidden md:flex flex-wrap items-center gap-1.5 overflow-x-auto max-w-full p-1 custom-scroll"
             aria-label={bi('题号导航条', 'Question navigator')}
           >
             {secQs.map((q) => {
@@ -1496,8 +1776,8 @@ export const EnglishView: React.FC<{
                         ? bi(`Q${q.no}：已选 ${ans}`, `Q${q.no}: ${ans}`)
                         : bi(`Q${q.no}：未答`, `Q${q.no}: Unanswered`)
                   }
-                  className={`relative h-7 min-w-[28px] px-1.5 rounded-lg border text-[11px] font-mono tabular-nums transition-all cursor-pointer ${cls} ${
-                    isCur ? 'ring-2 ring-accent ring-offset-1 ring-offset-canvas' : ''
+                  className={`relative h-7 min-w-[30px] px-2 rounded-lg border text-[11px] font-mono tabular-nums transition-all cursor-pointer flex-shrink-0 ${cls} ${
+                    isCur ? 'border-accent ring-2 ring-accent/40 font-bold shadow-xs' : ''
                   }`}
                 >
                   {q.no}
@@ -1507,536 +1787,1104 @@ export const EnglishView: React.FC<{
           </div>
         </div>
 
-        {/* Mobile-only Passage / Questions Switcher */}
-        {curPsg && (
-          <div className="md:hidden grid grid-cols-2 p-1 rounded-xl bg-surface-muted/85 border border-line">
-            <button
-              type="button"
-              onClick={() => setMobilePane('passage')}
-              className={`py-1.5 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                mobilePane === 'passage' ? 'bg-surface text-ink shadow-sm' : 'text-[#52525B] dark:text-[#94A3B8]'
-              }`}
+        {/* Floating Dictionary Overlay Card (Works on Mobile, iPad & Desktop with Chinese + English + Audio + Manual Search!) */}
+        {wordLookup && (
+          <div
+            data-testid="eng-word-lookup-card"
+            className="flex-shrink-0 p-3 rounded-2xl ios-glass-bar border border-accent/35 space-y-2 text-xs anim-slide-down max-h-56 overflow-y-auto custom-scroll"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-sm font-bold text-ink truncate">{wordLookup.word}</span>
+                {wordLookup.data?.matchedLemma && (
+                  <span className="text-[11px] text-ink-muted">
+                    ({wordLookup.data.matchedLemma})
+                  </span>
+                )}
+                {wordLookup.data?.phonetic && (
+                  <span className="font-mono text-ink-muted text-[11px]">{wordLookup.data.phonetic}</span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => speakEnglishWord(wordLookup.word, wordLookup.data?.audioUrl)}
+                  title={bi('朗读发音', 'Pronounce')}
+                  aria-label={bi('朗读发音', 'Pronounce')}
+                  className="p-1 rounded-lg bg-accent-soft text-accent hover:bg-accent hover:text-accent-fg transition-colors cursor-pointer flex-shrink-0"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                <a
+                  href={`https://dict.youdao.com/result?word=${encodeURIComponent(wordLookup.word)}&lang=en`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-0.5 text-accent hover:underline font-medium"
+                >
+                  {bi('有道', 'Youdao')}
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                <a
+                  href={`https://www.collinsdictionary.com/dictionary/english/${encodeURIComponent(wordLookup.word)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-0.5 text-ink-muted hover:text-ink hover:underline"
+                >
+                  Collins
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                <a
+                  href={`https://dictionary.cambridge.org/dictionary/english-chinese-simplified/${encodeURIComponent(wordLookup.word)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="hidden sm:inline-flex items-center gap-0.5 text-ink-muted hover:text-ink hover:underline"
+                >
+                  {bi('剑桥', 'Cambridge')}
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setWordLookup(null)}
+                  className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
+                  aria-label="Close lookup"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {wordLookup.loading ? (
+              <div className="text-ink-muted">{bi('正在查询中英释义…', 'Looking up definition…')}</div>
+            ) : (
+              <div className="space-y-1.5">
+                {wordLookup.data?.zhMeaning && (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-accent-soft/65 text-ink font-medium text-[13px]">
+                    {wordLookup.data.zhMeaning}
+                  </div>
+                )}
+                {wordLookup.data && wordLookup.data.meanings.length > 0 ? (
+                  <div className="space-y-1">
+                    {wordLookup.data.meanings.map((m, i) => (
+                      <div key={i} className="leading-relaxed text-ink/90">
+                        {m.partOfSpeech && (
+                          <span className="italic text-accent mr-1.5">{m.partOfSpeech}</span>
+                        )}
+                        <span>{m.definition}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : !wordLookup.data?.zhMeaning ? (
+                  <div className="text-ink-muted">
+                    {bi('未能拉取在线释义，可点击上方有道或 Collins 查看完整词条。', 'Entry unavailable offline; use Youdao or Collins above.')}
+                  </div>
+                ) : null}
+              </div>
+            )}
+
+            {/* Quick Manual Lookup Bar inside Dictionary Card */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (manualLookupInput.trim()) void triggerWordLookup(manualLookupInput.trim());
+              }}
+              className="flex items-center gap-1.5 pt-1 border-t border-line/60"
             >
-              <BookOpen className="w-3.5 h-3.5" />
-              {bi('文章 Passage', 'Passage')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobilePane('questions')}
-              className={`py-1.5 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                mobilePane === 'questions' ? 'bg-surface text-ink shadow-sm' : 'text-[#52525B] dark:text-[#94A3B8]'
-              }`}
-            >
-              {bi(`答题区 (${secQs.length} 题)`, `Questions (${secQs.length})`)}
-            </button>
+              <input
+                type="text"
+                value={manualLookupInput}
+                onChange={(e) => setManualLookupInput(e.target.value)}
+                placeholder={bi('输入其他英文单词或短语直接查词…', 'Type another word or phrase…')}
+                className="flex-1 h-7 px-2.5 rounded-lg bg-canvas border border-line text-xs text-ink outline-none focus:border-accent"
+              />
+              <button
+                type="submit"
+                className="h-7 px-2.5 rounded-lg bg-accent text-accent-fg text-xs font-medium cursor-pointer"
+              >
+                {bi('查词', 'Search')}
+              </button>
+            </form>
           </div>
         )}
 
-        {/* Fixed-Height Split-Pane Workspace (Side-by-side on iPad & Desktop, Tab-switched on Phone) */}
+        {/* Tap-to-Lookup Active Hint Banner */}
+        {tapLookupMode && (
+          <div
+            data-testid="eng-tap-lookup-banner"
+            className="flex-shrink-0 px-3 py-1.5 rounded-xl bg-accent-soft border border-accent/35 text-accent text-xs flex items-center justify-between gap-2 anim-slide-down"
+          >
+            <span className="truncate font-medium">
+              {bi('点词查词已开启：轻点文章、题目或词库中任意英文单词即可查词', 'Tap Lookup ON: tap any English word to look it up')}
+            </span>
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              <button
+                type="button"
+                onClick={() => setWordLookup({ word: manualLookupInput || '', loading: false, data: null })}
+                className="px-2 py-0.5 rounded-md bg-surface border border-accent/30 text-accent text-[11px] font-medium cursor-pointer"
+              >
+                {bi('手动输入', 'Type')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTapLookupMode(false)}
+                className="px-2 py-0.5 rounded-md bg-accent text-accent-fg text-[11px] font-medium cursor-pointer"
+              >
+                {bi('退出', 'Done')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Split-Pane Workspace: Mobile = Vertical Draggable Split, iPad/Desktop = Side-by-Side 12-Col */}
         <div
-          className={`flex-1 min-h-0 ${
-            curPsg ? 'grid grid-cols-1 md:grid-cols-12 gap-4' : 'flex flex-col'
+          ref={splitContainerRef}
+          className={`flex-1 min-h-0 flex flex-col ${
+            curPsg ? 'md:grid md:grid-cols-12 md:gap-4' : ''
           }`}
         >
-          {/* Left Column: Full-Height Passage Only */}
+          {/* Passage Pane (Top on Mobile, Left on iPad/Desktop) */}
           {curPsg && (
             <Card
-              padding="md"
-              className={`${
-                mobilePane === 'passage' ? 'flex' : 'hidden'
-              } md:flex md:col-span-6 flex-col h-[62dvh] md:h-full min-h-0 relative overflow-hidden`}
+              padding="none"
+              style={
+                isMobileViewport
+                  ? {
+                      height:
+                        mobileSplitMode === 'passage'
+                          ? 'calc(100% - 36px)'
+                          : mobileSplitMode === 'questions'
+                            ? '0px'
+                            : `${mobileSplitPct}%`,
+                    }
+                  : undefined
+              }
+              className={`flex flex-col md:col-span-6 md:h-full min-h-0 relative overflow-hidden ${
+                isMobileViewport && mobileSplitMode === 'questions'
+                  ? 'border-0 opacity-0 pointer-events-none'
+                  : 'p-2.5 sm:p-3.5 md:p-4'
+              } ${isDraggingSplit ? '' : 'transition-[height] duration-150 ease-out'}`}
             >
-                <div className="flex-shrink-0 flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-line">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-ink-muted">
-                      {bi('文章 Passage', 'Passage')}
-                    </span>
-                    <span className="text-[11px] text-ink-muted hidden xl:inline">
-                      {bi('划词可高亮/下划线，双击单词查释义', 'Select to highlight, double-click word for lookup')}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    {curSecHighlightsCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={clearSectionAnnotations}
-                        title={bi('清除本篇划线标注', 'Clear annotations')}
-                        className="px-2 py-0.5 rounded border border-line text-[11px] text-ink-muted hover:text-ink inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Eraser className="w-3 h-3" />
-                        {bi('清标注', 'Clear')}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      data-testid="eng-font-dec"
-                      onClick={() => changeFontSize(-1)}
-                      title={bi('缩小字号（自动记忆）', 'Decrease font size')}
-                      className="px-2 py-0.5 rounded border border-line text-xs text-ink-muted hover:text-ink cursor-pointer"
-                    >
-                      A-
-                    </button>
-                    <span className="text-[11px] text-ink-muted tabular-nums w-6 text-center">{psgFont}</span>
-                    <button
-                      type="button"
-                      data-testid="eng-font-inc"
-                      onClick={() => changeFontSize(1)}
-                      title={bi('放大字号（自动记忆）', 'Increase font size')}
-                      className="px-2 py-0.5 rounded border border-line text-xs text-ink-muted hover:text-ink cursor-pointer"
-                    >
-                      A+
-                    </button>
-                  </div>
-                </div>
-
-                {/* Selection Floating Bar (Highlight / Underline / Dictionary) */}
-                {selectionPopup && (
-                  <div
-                    data-testid="eng-selection-toolbar"
-                    className="flex-shrink-0 mb-2 px-2.5 py-1.5 rounded-xl bg-canvas border border-accent/35 flex flex-wrap items-center justify-between gap-2 text-xs anim-slide-down"
-                  >
-                    <span className="truncate max-w-[180px] text-ink-muted">
-                      "{selectionPopup.text}"
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => addPassageAnnotation('highlight')}
-                        className="px-2 py-1 rounded-lg bg-amber-400/20 text-amber-800 dark:text-amber-300 hover:bg-amber-400/30 inline-flex items-center gap-1 font-medium cursor-pointer"
-                      >
-                        <Highlighter className="w-3 h-3" />
-                        {bi('高亮', 'Highlight')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => addPassageAnnotation('underline')}
-                        className="px-2 py-1 rounded-lg bg-accent-soft text-accent hover:bg-accent hover:text-accent-fg inline-flex items-center gap-1 font-medium cursor-pointer"
-                      >
-                        <Underline className="w-3 h-3" />
-                        {bi('划线', 'Underline')}
-                      </button>
-                      {selectionPopup.isSingleWord && (
-                        <button
-                          type="button"
-                          onClick={() => void triggerWordLookup(selectionPopup.text)}
-                          className="px-2 py-1 rounded-lg border border-line bg-surface text-ink hover:border-accent inline-flex items-center gap-1 font-medium cursor-pointer"
-                        >
-                          <Search className="w-3 h-3" />
-                          {bi('查词', 'Define')}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setSelectionPopup(null)}
-                        className="p-1 text-ink-muted hover:text-ink cursor-pointer"
-                        aria-label="Close"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Inline Word Lookup Popover (with Collins & Youdao links) */}
-                {wordLookup && (
-                  <div
-                    data-testid="eng-word-lookup-card"
-                    className="flex-shrink-0 mb-2.5 p-3 rounded-xl bg-canvas border border-accent/40 shadow-sm space-y-2 text-xs anim-slide-down"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-baseline gap-2">
-                        <span className="text-sm font-bold text-ink">{wordLookup.word}</span>
-                        {wordLookup.data?.phonetic && (
-                          <span className="font-mono text-ink-muted">{wordLookup.data.phonetic}</span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <a
-                          href={`https://www.collinsdictionary.com/dictionary/english/${encodeURIComponent(wordLookup.word)}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-accent hover:underline font-medium"
-                        >
-                          Collins
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                        <a
-                          href={`https://dict.youdao.com/result?word=${encodeURIComponent(wordLookup.word)}&lang=en`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-ink-muted hover:text-ink hover:underline"
-                        >
-                          {bi('有道', 'Youdao')}
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                        <button
-                          type="button"
-                          onClick={() => setWordLookup(null)}
-                          className="p-0.5 text-ink-muted hover:text-ink cursor-pointer"
-                          aria-label="Close lookup"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                    {wordLookup.loading ? (
-                      <div className="text-ink-muted">{bi('正在查询释义…', 'Looking up definition…')}</div>
-                    ) : wordLookup.data && wordLookup.data.meanings.length > 0 ? (
-                      <div className="space-y-1">
-                        {wordLookup.data.meanings.map((m, i) => (
-                          <div key={i} className="leading-relaxed text-ink">
-                            {m.partOfSpeech && (
-                              <span className="italic text-accent mr-1.5">{m.partOfSpeech}</span>
-                            )}
-                            <span>{m.definition}</span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="text-ink-muted">
-                        {bi('未能拉取在线词典释义，可直接点击右侧 Collins 或有道查看详尽释义。', 'Offline or entry not found; open Collins or Youdao above.')}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Passage Body (Internal Scroll) */}
-                <div className="relative flex-1 min-h-0">
-                  <div
-                    ref={passageScrollRef}
-                    onScroll={updatePassageOverflow}
-                    onMouseUp={handlePassageMouseUp}
-                    onDoubleClick={handlePassageDoubleClick}
-                    className="h-full overflow-y-auto custom-scroll font-serif leading-relaxed whitespace-pre-line text-ink pr-2 pb-8"
-                    style={{ fontSize: `${psgFont}px` }}
-                  >
-                    {renderPassageContent()}
-                  </div>
-                  {/* Bottom Gradient Fade Mask indicating more text below */}
-                  <div
-                    aria-hidden="true"
-                    data-testid="eng-passage-fade"
-                    className={`pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface via-surface/85 to-transparent transition-opacity duration-200 ${
-                      passageHasMoreBelow ? 'opacity-100' : 'opacity-0'
+              <div className="flex-shrink-0 flex items-center justify-between gap-2 pb-2 mb-2 border-b border-line">
+                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                  <span className="text-xs font-semibold text-ink-muted flex-shrink-0">
+                    {bi('文章', 'Passage')}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="eng-tap-lookup-toggle"
+                    onClick={() => setTapLookupMode((v) => !v)}
+                    title={bi('开启点词查词模式（轻点任意英文单词查释义）', 'Toggle Tap-to-Lookup mode')}
+                    className={`h-7 px-2 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer flex-shrink-0 ${
+                      tapLookupMode
+                        ? 'border-accent bg-accent text-accent-fg shadow-xs'
+                        : 'border-line bg-canvas text-ink-muted hover:text-ink hover:border-accent/50'
                     }`}
-                  />
+                  >
+                    <Search className="w-3 h-3" />
+                    <span>{tapLookupMode ? bi('查词中', 'Lookup ON') : bi('点词查词', 'Lookup')}</span>
+                  </button>
+                  <span className="text-[11px] text-ink-muted hidden xl:inline truncate">
+                    {bi('划词可高亮/下划线，双击或点查词看中英释义', 'Select to highlight, double-click or Tap Lookup for dictionary')}
+                  </span>
                 </div>
-              </Card>
+                <div className="flex items-center gap-1 flex-shrink-0">
+                  {curSecHighlightsCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearSectionAnnotations}
+                      title={bi('清除本篇划线标注', 'Clear annotations')}
+                      className="h-7 px-2 rounded-lg border border-line text-[11px] text-ink-muted hover:text-ink inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Eraser className="w-3 h-3" />
+                      <span className="hidden sm:inline">{bi('清标注', 'Clear')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="eng-font-dec"
+                    onClick={() => changeFontSize(-1)}
+                    title={bi('缩小字号（自动记忆）', 'Decrease font size')}
+                    className="h-7 px-2 rounded-lg border border-line text-xs text-ink-muted hover:text-ink cursor-pointer"
+                  >
+                    A-
+                  </button>
+                  <span className="text-[11px] text-ink-muted tabular-nums w-5 text-center">{psgFont}</span>
+                  <button
+                    type="button"
+                    data-testid="eng-font-inc"
+                    onClick={() => changeFontSize(1)}
+                    title={bi('放大字号（自动记忆）', 'Increase font size')}
+                    className="h-7 px-2 rounded-lg border border-line text-xs text-ink-muted hover:text-ink cursor-pointer"
+                  >
+                    A+
+                  </button>
+                </div>
+              </div>
+
+              {/* Section B Paragraph Quick-Jump Bar */}
+              {!isCloze && paraLetters.length >= 4 && (
+                <div className="flex-shrink-0 flex items-center gap-1 overflow-x-auto pb-1.5 mb-1.5 border-b border-line/60 custom-scroll">
+                  <span className="text-[10px] text-ink-muted flex-shrink-0 mr-0.5">
+                    {bi('定位段', 'Para')}
+                  </span>
+                  {paraLetters.map((ltr) => (
+                    <button
+                      key={ltr}
+                      type="button"
+                      onClick={() => flashParagraph(ltr)}
+                      className={`h-6 min-w-[24px] px-1.5 rounded-md border text-[11px] font-mono font-medium transition-colors cursor-pointer flex-shrink-0 ${
+                        flashedPara === ltr
+                          ? 'border-accent bg-accent text-accent-fg'
+                          : 'border-line bg-canvas text-ink-muted hover:text-ink hover:border-accent/50'
+                      }`}
+                    >
+                      {ltr}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Selection Floating Bar (Highlight / Underline / Dictionary - works on touch via selectionchange!) */}
+              {selectionPopup && (
+                <div
+                  data-testid="eng-selection-toolbar"
+                  className="flex-shrink-0 mb-2 px-2.5 py-1.5 rounded-xl bg-canvas border border-accent/35 flex flex-wrap items-center justify-between gap-2 text-xs anim-slide-down"
+                >
+                  <span className="truncate max-w-[140px] sm:max-w-[180px] text-ink-muted">
+                    "{selectionPopup.text}"
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => addPassageAnnotation('highlight')}
+                      className="px-2 py-1 rounded-lg bg-amber-400/20 text-amber-800 dark:text-amber-300 hover:bg-amber-400/30 inline-flex items-center gap-1 font-medium cursor-pointer"
+                    >
+                      <Highlighter className="w-3 h-3" />
+                      {bi('高亮', 'Highlight')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => addPassageAnnotation('underline')}
+                      className="px-2 py-1 rounded-lg bg-accent-soft text-accent hover:bg-accent hover:text-accent-fg inline-flex items-center gap-1 font-medium cursor-pointer"
+                    >
+                      <Underline className="w-3 h-3" />
+                      {bi('划线', 'Underline')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void triggerWordLookup(selectionPopup.text)}
+                      className="px-2 py-1 rounded-lg border border-line bg-surface text-ink hover:border-accent inline-flex items-center gap-1 font-medium cursor-pointer"
+                    >
+                      <Search className="w-3 h-3" />
+                      {selectionPopup.isSingleWord ? bi('查词', 'Define') : bi('翻译', 'Translate')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectionPopup(null)}
+                      className="p-1 text-ink-muted hover:text-ink cursor-pointer"
+                      aria-label="Close"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Passage Body (Internal Scroll + Tap-to-Lookup) */}
+              <div className="relative flex-1 min-h-0">
+                <div
+                  ref={passageScrollRef}
+                  onScroll={updatePassageOverflow}
+                  onMouseUp={handlePassageMouseUp}
+                  onDoubleClick={handlePassageDoubleClick}
+                  onClick={handleTapLookupClick}
+                  className={`h-full overflow-y-auto custom-scroll font-serif leading-relaxed whitespace-pre-line text-ink pr-1.5 sm:pr-2 pb-8 ${
+                    tapLookupMode ? 'cursor-help' : ''
+                  }`}
+                  style={{ fontSize: `${psgFont}px` }}
+                >
+                  {renderPassageContent()}
+                </div>
+                {/* Bottom Gradient Fade Mask indicating more text below */}
+                <div
+                  aria-hidden="true"
+                  data-testid="eng-passage-fade"
+                  className={`pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface via-surface/85 to-transparent transition-opacity duration-200 ${
+                    passageHasMoreBelow ? 'opacity-100' : 'opacity-0'
+                  }`}
+                />
+              </div>
+            </Card>
           )}
 
-          {/* Right Column: Independent Internal Scroll */}
+          {/* Mobile Draggable Split Divider Handle (Vertical Resize + Quick Snap Presets!) */}
+          {curPsg && isMobileViewport && (
+            <div
+              data-testid="eng-mobile-split-handle"
+              onPointerDown={handleSplitPointerDown}
+              onPointerMove={handleSplitPointerMove}
+              onPointerUp={handleSplitPointerUp}
+              onPointerCancel={handleSplitPointerUp}
+              className="md:hidden flex-shrink-0 h-9 my-0.5 px-2.5 rounded-xl bg-surface-muted/90 border border-line flex items-center justify-between gap-2 touch-none select-none cursor-row-resize"
+            >
+              <span className="text-[11px] font-semibold text-ink-muted tabular-nums truncate">
+                {currentActiveNo !== null
+                  ? isCloze
+                    ? bi(`当前空位 Q${currentActiveNo}`, `Blank Q${currentActiveNo}`)
+                    : bi(`Q${currentActiveNo} (${currentActiveIdx + 1}/${secQs.length})`, `Q${currentActiveNo} (${currentActiveIdx + 1}/${secQs.length})`)
+                  : bi('拖动调节分屏', 'Drag to resize')}
+              </span>
+              <span className="inline-flex items-center gap-1 text-ink-muted" aria-hidden="true">
+                <GripHorizontal className="w-4 h-4" />
+              </span>
+              <div className="flex items-center gap-1 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileSplitMode((m) => (m === 'passage' ? 'split' : 'passage'))}
+                  title={mobileSplitMode === 'passage' ? bi('恢复分屏', 'Split view') : bi('全屏看文章', 'Full passage')}
+                  className={`h-6 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                    mobileSplitMode === 'passage'
+                      ? 'bg-accent text-accent-fg'
+                      : 'bg-surface border border-line text-ink-muted'
+                  }`}
+                >
+                  {mobileSplitMode === 'passage' ? <Minimize2 className="w-3 h-3" /> : <BookOpen className="w-3 h-3" />}
+                  <span>{mobileSplitMode === 'passage' ? bi('分屏', 'Split') : bi('全文', 'Read')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileSplitMode((m) => (m === 'questions' ? 'split' : 'questions'))}
+                  title={mobileSplitMode === 'questions' ? bi('恢复分屏', 'Split view') : bi('展开答题区', 'Expand questions')}
+                  className={`h-6 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                    mobileSplitMode === 'questions'
+                      ? 'bg-accent text-accent-fg'
+                      : 'bg-surface border border-line text-ink-muted'
+                  }`}
+                >
+                  {mobileSplitMode === 'questions' ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+                  <span>{mobileSplitMode === 'questions' ? bi('分屏', 'Split') : bi('答题', 'Quiz')}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Bottom Pane on Mobile / Right Pane on iPad & Desktop */}
           <div
             ref={rightPaneRef}
             className={`${
               curPsg
-                ? `${mobilePane === 'questions' ? 'block' : 'hidden'} md:block md:col-span-6`
-                : 'block'
-            } md:h-full min-h-0 md:overflow-y-auto custom-scroll md:pr-1 space-y-3`}
+                ? `${
+                    isMobileViewport && mobileSplitMode === 'passage' ? 'hidden' : 'flex'
+                  } md:flex md:col-span-6`
+                : 'flex'
+            } flex-1 md:flex-none flex-col md:h-full min-h-0 overflow-hidden md:overflow-y-auto custom-scroll md:pr-1 pb-[env(safe-area-inset-bottom)] md:pb-0`}
           >
             {isCloze ? (
-              /* Cloze Right Pane: Q26-Q35 Slots on Top + Word Bank Directly Below! */
-              <div className="space-y-3">
-                <Card padding="sm" className="space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
-                    <span>
-                      {currentActiveNo !== null
-                        ? bi(`当前空位：Q${currentActiveNo}（点选下方词库或按键盘 A–O 填入）`, `Active: Q${currentActiveNo} (click word or press A-O)`)
-                        : bi('点击题号选择空位', 'Select a blank')}
-                    </span>
-                    <span className="text-[11px] hidden sm:inline">
-                      {bi('方向键/Tab 切题，Backspace 清空', 'Arrows/Tab move, Backspace clear')}
-                    </span>
-                  </div>
+              isMobileViewport ? (
+                /* Mobile Cloze Dock: Live Blank Switcher + Mini Q26-Q35 Strip + 3-Col Word Bank directly under Passage! */
+                <Card
+                  padding="none"
+                  className="flex-1 min-h-0 flex flex-col overflow-hidden p-2.5 gap-2"
+                  data-testid="eng-mobile-cloze-dock"
+                >
+                  {/* Active Blank Controls */}
+                  {activeQuestionObj && (() => {
+                    const q = activeQuestionObj;
+                    const letter = sess.answers[String(q.no)] || '';
+                    const keyAns = (keyMap[String(q.no)] || '').toUpperCase();
+                    const word = letter ? q.o[letter.charCodeAt(0) - 65] || '' : '';
+                    const flagged = flaggedNos.has(q.no);
+                    return (
+                      <div className="flex-shrink-0 flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1 min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={goPrevQuestion}
+                            aria-label={bi('上一空', 'Previous blank')}
+                            className="w-7 h-7 rounded-lg border border-line bg-canvas text-ink-muted hover:text-ink inline-flex items-center justify-center flex-shrink-0 cursor-pointer"
+                          >
+                            <ChevronLeft className="w-4 h-4" />
+                          </button>
+                          <div className="min-w-0 flex-1 px-2 py-1 rounded-lg bg-accent-soft/60 border border-accent/30 flex items-center justify-between gap-1.5 text-xs">
+                            <span className="font-mono font-bold text-accent flex-shrink-0">Q{q.no}</span>
+                            <span className="truncate font-medium text-ink">
+                              {letter ? `${letter}. ${word}` : bi('点下方单词填入', 'Tap a word below')}
+                            </span>
+                            {sess.graded && keyAns && letter !== keyAns && (
+                              <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400 flex-shrink-0">
+                                {bi('解', 'Key')} {keyAns}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={goNextQuestion}
+                            aria-label={bi('下一空', 'Next blank')}
+                            className="w-7 h-7 rounded-lg border border-line bg-canvas text-ink-muted hover:text-ink inline-flex items-center justify-center flex-shrink-0 cursor-pointer"
+                          >
+                            <ChevronRight className="w-4 h-4" />
+                          </button>
+                        </div>
+                        {!sess.graded && (
+                          <div className="flex items-center gap-1 flex-shrink-0">
+                            {letter && (
+                              <button
+                                type="button"
+                                onClick={() => clearBlank(q.no)}
+                                title={bi('清空此空', 'Clear blank')}
+                                className="h-7 px-2 rounded-lg border border-line bg-canvas text-[11px] text-ink-muted hover:text-ink cursor-pointer"
+                              >
+                                {bi('清空', 'Clear')}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              data-testid={`eng-flag-${q.no}`}
+                              onClick={() => toggleFlag(q.no)}
+                              title={flagged ? bi('取消待定', 'Unflag') : bi('标记待定', 'Flag')}
+                              className={`w-7 h-7 rounded-lg border inline-flex items-center justify-center cursor-pointer ${
+                                flagged
+                                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                  : 'border-line bg-canvas text-ink-muted'
+                              }`}
+                            >
+                              <Flag className={`w-3.5 h-3.5 ${flagged ? 'fill-current' : ''}`} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
-                  <div className="grid grid-cols-2 gap-1.5" data-testid="eng-cloze-qgrid">
+                  {/* Mini Horizontal Q26-Q35 Blank Strip (p-1 prevents ring clipping!) */}
+                  <div
+                    data-testid="eng-cloze-qgrid"
+                    className="flex-shrink-0 flex items-center gap-1 overflow-x-auto p-1 -m-1 custom-scroll"
+                  >
                     {secQs.map((q) => {
                       const letter = sess.answers[String(q.no)] || '';
                       const keyAns = (keyMap[String(q.no)] || '').toUpperCase();
-                      const word = letter ? q.o[letter.charCodeAt(0) - 65] || '' : '';
                       const isCur = currentActiveNo === q.no;
                       const flagged = flaggedNos.has(q.no);
 
-                      let cls = 'border-line bg-canvas text-ink hover:border-accent/50';
+                      let pillCls = 'border-line bg-canvas text-ink-muted';
                       if (sess.graded && keyAns) {
-                        cls =
+                        pillCls =
                           letter === keyAns
-                            ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
-                            : 'border-red-500/50 bg-red-500/10 text-red-800 dark:text-red-300';
-                      } else if (isCur) {
-                        cls = 'border-accent bg-accent-soft/70 text-ink ring-1 ring-accent';
+                            ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'border-red-500/50 bg-red-500/15 text-red-700 dark:text-red-300';
+                      } else if (flagged) {
+                        pillCls = 'border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold';
                       } else if (letter) {
-                        cls = 'border-accent/35 bg-surface text-ink';
+                        pillCls = 'border-accent/40 bg-accent-soft text-accent font-semibold';
                       }
 
                       return (
-                        <div
+                        <button
                           key={q.no}
+                          type="button"
                           data-eng-qcard={q.no}
                           data-testid={`eng-cloze-slot-${q.no}`}
-                          onClick={() => selectQuestion(q.no)}
-                          role="button"
-                          tabIndex={0}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              selectQuestion(q.no);
-                            }
-                          }}
-                          className={`flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border text-xs transition-all cursor-pointer ${cls}`}
+                          onClick={() => selectQuestion(q.no, { scrollPassage: true })}
+                          className={`h-7 px-2 rounded-lg border text-[11px] font-mono tabular-nums inline-flex items-center gap-1 flex-shrink-0 transition-all cursor-pointer ${pillCls} ${
+                            isCur ? 'border-accent ring-2 ring-accent/40 font-bold' : ''
+                          }`}
                         >
-                          <span className="font-mono font-semibold text-[11px] text-ink-muted flex-shrink-0">
-                            Q{q.no}
-                          </span>
-                          <span className="truncate flex-1 text-left font-medium">
-                            {letter ? (
-                              <>
-                                <span className="font-mono text-accent mr-1">{letter}</span>
-                                {word}
-                              </>
-                            ) : (
-                              <span className="text-ink-muted/70">{bi('未填', 'Empty')}</span>
-                            )}
-                          </span>
-                          {sess.graded && keyAns && letter !== keyAns && (
-                            <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 flex-shrink-0">
-                              {keyAns}
-                            </span>
-                          )}
-                          {!sess.graded && (
-                            <div className="flex items-center gap-0.5 flex-shrink-0">
-                              {letter && (
-                                <button
-                                  type="button"
-                                  title={bi('清空此空', 'Clear blank')}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    clearBlank(q.no);
-                                  }}
-                                  className="p-0.5 rounded hover:bg-surface-muted text-ink-muted hover:text-ink cursor-pointer"
-                                >
-                                  <X className="w-3 h-3" />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                title={flagged ? bi('取消待定', 'Unflag') : bi('标记待定', 'Flag unsure')}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleFlag(q.no);
-                                }}
-                                className={`p-0.5 rounded hover:bg-surface-muted cursor-pointer ${
-                                  flagged ? 'text-amber-500' : 'text-ink-muted/60 hover:text-ink'
-                                }`}
-                              >
-                                <Flag className={`w-3 h-3 ${flagged ? 'fill-current' : ''}`} />
-                              </button>
-                            </div>
-                          )}
-                        </div>
+                          <span>{q.no}</span>
+                          {letter && <span className="text-[10px] opacity-85">{letter}</span>}
+                        </button>
                       );
                     })}
                   </div>
-                </Card>
 
-                {/* Word Bank Directly Below Q-Slots (Reusable, Shows Used Q Numbers) */}
-                {curSecMeta.words && curSecMeta.words.length > 0 && (
-                  <Card padding="sm" className="space-y-2" data-testid="eng-word-bank">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-ink">
-                        {bi('备选词库', 'Word Bank')}
-                      </span>
-                      <span className="text-[11px] text-ink-muted">
-                        {bi('允许重复选用，右侧数字表示已选用于哪些题', 'Reusable; badges show assigned questions')}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-2 xl:grid-cols-3 gap-1.5">
-                      {curSecMeta.words.map((word, idx) => {
-                        const letter = String.fromCharCode(65 + idx);
-                        const usedNos = wordUsageMap.get(letter) || [];
-                        const isPickedByActive =
-                          currentActiveNo !== null && sess.answers[String(currentActiveNo)] === letter;
-                        return (
-                          <button
-                            key={letter}
-                            type="button"
-                            disabled={sess.graded}
-                            data-testid={`eng-word-${letter}`}
-                            onClick={() => {
-                              if (currentActiveNo !== null) {
-                                assignAnswer(currentActiveNo, letter, {
-                                  autoAdvance: true,
-                                  toggleIfSame: false,
-                                });
-                              }
-                            }}
-                            className={`flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border text-left text-xs transition-all cursor-pointer ${
-                              isPickedByActive
-                                ? 'border-accent bg-accent text-accent-fg font-semibold shadow-sm'
-                                : usedNos.length > 0
-                                  ? 'border-accent/35 bg-accent-soft/45 text-ink hover:border-accent'
-                                  : 'border-line bg-canvas text-ink hover:border-accent/60 hover:bg-surface-muted/60'
-                            }`}
-                          >
-                            <span className="truncate flex items-center gap-1.5 min-w-0">
-                              <span
-                                className={`font-mono font-semibold flex-shrink-0 ${
-                                  isPickedByActive ? 'text-accent-fg' : 'text-accent'
-                                }`}
-                              >
-                                {letter}
-                              </span>
-                              <span className="truncate">{word}</span>
-                            </span>
-                            {usedNos.length > 0 && (
-                              <span
-                                data-testid={`eng-word-used-${letter}`}
-                                title={bi(`已用于 ${usedNos.map((n) => `Q${n}`).join(', ')}`, `Used in ${usedNos.map((n) => `Q${n}`).join(', ')}`)}
-                                className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums flex-shrink-0 ${
-                                  isPickedByActive
-                                    ? 'bg-white/20 text-accent-fg'
-                                    : 'bg-surface border border-line text-ink-muted'
-                                }`}
-                              >
-                                {usedNos.join(',')}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </Card>
-                )}
-              </div>
-            ) : (
-              /* Section B (Compact 2-Row Matching Cards) & Section C (Careful Reading) */
-              <div className="space-y-2 pb-4">
-                {!sess.graded && (
-                  <div className="hidden md:flex items-center justify-between px-1 text-[11px] text-ink-muted">
-                    <span>
-                      {bi('键盘快捷键：按选项字母直接作答，方向键 / Tab 切题', 'Keyboard: press option letter to answer, Arrows/Tab to navigate')}
-                    </span>
-                  </div>
-                )}
-                {secQs.map((q) => {
-                  const picked = sess.answers[String(q.no)] || '';
-                  const keyAns = (keyMap[String(q.no)] || '').toUpperCase();
-                  const letterOnly = q.o.length > 4 && q.o.every((x) => x.length <= 2);
-                  const isCur = currentActiveNo === q.no;
-                  const flagged = flaggedNos.has(q.no);
-
-                  return (
-                    <Card
-                      key={q.no}
-                      padding={letterOnly ? 'sm' : 'md'}
-                      data-eng-qcard={q.no}
-                      data-testid={`eng-qcard-${q.no}`}
-                      onClick={() => setActiveQNo(q.no)}
-                      className={`transition-all ${letterOnly ? 'space-y-2' : 'space-y-2.5'} ${
-                        isCur && !sess.graded ? 'border-accent ring-1 ring-accent/35' : ''
-                      }`}
+                  {/* Compact 3-Column Word Bank Grid (fits all 15 words comfortably!) */}
+                  {curSecMeta.words && curSecMeta.words.length > 0 && (
+                    <div
+                      data-testid="eng-word-bank"
+                      className="flex-1 min-h-0 overflow-y-auto custom-scroll pr-0.5"
                     >
-                      {/* Row 1: Q Number + Compact Stem + Flag Toggle */}
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-start gap-2 min-w-0 flex-1">
-                          <span className="mt-0.5 px-1.5 py-0.5 rounded-md bg-surface-muted text-ink font-mono font-semibold text-[11px] flex-shrink-0 tabular-nums">
-                            Q{q.no}
-                          </span>
-                          <div
-                            className={`text-ink leading-snug ${
-                              letterOnly ? 'text-[13px] font-medium' : 'text-[13.5px] font-semibold'
-                            }`}
-                          >
-                            {q.stem}
-                          </div>
-                        </div>
-                        {!sess.graded && (
-                          <button
-                            type="button"
-                            data-testid={`eng-flag-${q.no}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleFlag(q.no);
-                            }}
-                            title={flagged ? bi('取消待定标记', 'Remove flag') : bi('标记为待定', 'Flag as unsure')}
-                            className={`px-1.5 py-0.5 rounded-lg text-[11px] inline-flex items-center gap-1 flex-shrink-0 transition-colors cursor-pointer ${
-                              flagged
-                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium'
-                                : 'text-ink-muted hover:text-ink hover:bg-surface-muted'
-                            }`}
-                          >
-                            <Flag className={`w-3 h-3 ${flagged ? 'fill-current' : ''}`} />
-                            <span className="hidden sm:inline">{bi('待定', 'Flag')}</span>
-                          </button>
-                        )}
-                      </div>
-
-                      {/* Row 2: Compact Letter Row (Section B) OR Standard Options (Section C) */}
-                      <div className={letterOnly ? 'flex flex-wrap items-center gap-1' : 'space-y-1.5'}>
-                        {q.o.map((opt, idx) => {
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {curSecMeta.words.map((word, idx) => {
                           const letter = String.fromCharCode(65 + idx);
-                          const sel = picked === letter;
-                          let cls = 'border-line bg-canvas text-ink hover:border-accent/60 hover:bg-surface-muted/60';
-                          if (sess.graded && keyAns) {
-                            if (letter === keyAns) {
-                              cls = 'border-emerald-500 bg-emerald-500 text-white font-bold';
-                            } else if (sel) {
-                              cls = 'border-red-500 bg-red-500/15 text-red-700 dark:text-red-300 font-semibold';
-                            }
-                          } else if (sel) {
-                            // Unmistakable high-contrast solid accent selection state!
-                            cls = 'border-accent bg-accent text-accent-fg font-bold shadow-sm';
-                          }
-
+                          const usedNos = wordUsageMap.get(letter) || [];
+                          const isPickedByActive =
+                            currentActiveNo !== null && sess.answers[String(currentActiveNo)] === letter;
                           return (
                             <button
                               key={letter}
                               type="button"
-                              disabled={sess.graded}
-                              data-testid={`eng-opt-${q.no}-${letter}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setActiveQNo(q.no);
-                                assignAnswer(q.no, letter, {
-                                  autoAdvance: false,
-                                  toggleIfSame: true,
-                                });
+                              disabled={sess.graded && !tapLookupMode}
+                              data-testid={`eng-word-${letter}`}
+                              onClick={() => {
+                                if (tapLookupMode) {
+                                  void triggerWordLookup(word);
+                                  return;
+                                }
+                                if (currentActiveNo !== null && !sess.graded) {
+                                  assignAnswer(currentActiveNo, letter, {
+                                    autoAdvance: true,
+                                    toggleIfSame: false,
+                                  });
+                                }
                               }}
-                              className={`${
-                                letterOnly
-                                  ? 'h-8 min-w-[32px] sm:h-7 sm:min-w-[28px] px-2 rounded-lg border text-xs font-mono inline-flex items-center justify-center'
-                                  : 'w-full text-left px-3 py-2.5 sm:py-2 rounded-xl border text-xs flex items-start gap-2'
-                              } transition-all cursor-pointer ${cls}`}
+                              className={`flex items-center justify-between gap-1 px-2 py-2 rounded-xl border text-left text-[11.5px] transition-all cursor-pointer active:scale-[0.98] ${
+                                isPickedByActive
+                                  ? 'border-accent bg-accent text-accent-fg font-semibold shadow-sm'
+                                  : usedNos.length > 0
+                                    ? 'border-accent/35 bg-accent-soft/45 text-ink'
+                                    : 'border-line bg-canvas text-ink'
+                              }`}
                             >
-                              <span className="font-mono font-semibold">{letter}</span>
-                              {opt !== letter && <span>{opt}</span>}
+                              <span className="truncate flex items-center gap-1 min-w-0">
+                                <span
+                                  className={`font-mono font-bold flex-shrink-0 ${
+                                    isPickedByActive ? 'text-accent-fg' : 'text-accent'
+                                  }`}
+                                >
+                                  {letter}
+                                </span>
+                                <span className="truncate">{word}</span>
+                              </span>
+                              {usedNos.length > 0 && (
+                                <span
+                                  data-testid={`eng-word-used-${letter}`}
+                                  className={`px-1 py-0.5 rounded text-[9px] font-mono tabular-nums flex-shrink-0 ${
+                                    isPickedByActive
+                                      ? 'bg-white/20 text-accent-fg'
+                                      : 'bg-surface border border-line text-ink-muted'
+                                  }`}
+                                >
+                                  {usedNos.join(',')}
+                                </span>
+                              )}
                             </button>
                           );
                         })}
                       </div>
 
-                      {sess.graded && keyAns && picked !== keyAns && (
-                        <div className="flex items-center justify-between text-xs text-emerald-700 dark:text-emerald-400">
-                          <span>
-                            {bi('正确答案：', 'Answer: ')}
-                            <b>{keyAns}</b>
-                          </span>
-                          {letterOnly && (
+                      {curSecAllDone && nextSecKey && !sess.graded && (
+                        <div className="pt-2.5 flex justify-center">
+                          <Button size="sm" variant="primary" onClick={() => switchToSection(nextSecKey)}>
+                            {bi('本部分已完成，前往下一部分', 'Section Done, Next Section')}
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </Card>
+              ) : (
+                /* Desktop & iPad Cloze Right Pane: Q26-Q35 Slots on Top + Word Bank Directly Below! */
+                <div className="space-y-3 pb-4">
+                  <Card padding="sm" className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+                      <span>
+                        {currentActiveNo !== null
+                          ? bi(`当前空位：Q${currentActiveNo}（点选下方词库或按键盘 A–O 填入）`, `Active: Q${currentActiveNo} (click word or press A-O)`)
+                          : bi('点击题号选择空位', 'Select a blank')}
+                      </span>
+                      <span className="text-[11px] hidden lg:inline">
+                        {bi('方向键/Tab 切题，Backspace 清空', 'Arrows/Tab move, Backspace clear')}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5" data-testid="eng-cloze-qgrid">
+                      {secQs.map((q) => {
+                        const letter = sess.answers[String(q.no)] || '';
+                        const keyAns = (keyMap[String(q.no)] || '').toUpperCase();
+                        const word = letter ? q.o[letter.charCodeAt(0) - 65] || '' : '';
+                        const isCur = currentActiveNo === q.no;
+                        const flagged = flaggedNos.has(q.no);
+
+                        let cls = 'border-line bg-canvas text-ink hover:border-accent/50';
+                        if (sess.graded && keyAns) {
+                          cls =
+                            letter === keyAns
+                              ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                              : 'border-red-500/50 bg-red-500/10 text-red-800 dark:text-red-300';
+                        } else if (isCur) {
+                          cls = 'border-accent bg-accent-soft/70 text-ink ring-1 ring-accent';
+                        } else if (letter) {
+                          cls = 'border-accent/35 bg-surface text-ink';
+                        }
+
+                        return (
+                          <div
+                            key={q.no}
+                            data-eng-qcard={q.no}
+                            data-testid={`eng-cloze-slot-${q.no}`}
+                            onClick={() => selectQuestion(q.no)}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                selectQuestion(q.no);
+                              }
+                            }}
+                            className={`flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border text-xs transition-all cursor-pointer ${cls}`}
+                          >
+                            <span className="font-mono font-semibold text-[11px] text-ink-muted flex-shrink-0">
+                              Q{q.no}
+                            </span>
+                            <span className="truncate flex-1 text-left font-medium">
+                              {letter ? (
+                                <>
+                                  <span className="font-mono text-accent mr-1">{letter}</span>
+                                  {word}
+                                </>
+                              ) : (
+                                <span className="text-ink-muted/70">{bi('未填', 'Empty')}</span>
+                              )}
+                            </span>
+                            {sess.graded && keyAns && letter !== keyAns && (
+                              <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 flex-shrink-0">
+                                {keyAns}
+                              </span>
+                            )}
+                            {!sess.graded && (
+                              <div className="flex items-center gap-0.5 flex-shrink-0">
+                                {letter && (
+                                  <button
+                                    type="button"
+                                    title={bi('清空此空', 'Clear blank')}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      clearBlank(q.no);
+                                    }}
+                                    className="p-0.5 rounded hover:bg-surface-muted text-ink-muted hover:text-ink cursor-pointer"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  title={flagged ? bi('取消待定', 'Unflag') : bi('标记待定', 'Flag unsure')}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleFlag(q.no);
+                                  }}
+                                  className={`p-0.5 rounded hover:bg-surface-muted cursor-pointer ${
+                                    flagged ? 'text-amber-500' : 'text-ink-muted/60 hover:text-ink'
+                                  }`}
+                                >
+                                  <Flag className={`w-3 h-3 ${flagged ? 'fill-current' : ''}`} />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </Card>
+
+                  {/* Word Bank Directly Below Q-Slots (Reusable, Shows Used Q Numbers + Tap Lookup!) */}
+                  {curSecMeta.words && curSecMeta.words.length > 0 && (
+                    <Card padding="sm" className="space-y-2" data-testid="eng-word-bank">
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span className="font-semibold text-ink">
+                          {bi('备选词库', 'Word Bank')}
+                        </span>
+                        <span className="text-[11px] text-ink-muted">
+                          {tapLookupMode
+                            ? bi('点词查词中：点击单词查看释义', 'Tap any word to look up')
+                            : bi('允许重复选用，右侧数字表示已选用于哪些题', 'Reusable; badges show assigned questions')}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 xl:grid-cols-3 gap-1.5">
+                        {curSecMeta.words.map((word, idx) => {
+                          const letter = String.fromCharCode(65 + idx);
+                          const usedNos = wordUsageMap.get(letter) || [];
+                          const isPickedByActive =
+                            currentActiveNo !== null && sess.answers[String(currentActiveNo)] === letter;
+                          return (
+                            <button
+                              key={letter}
+                              type="button"
+                              disabled={sess.graded && !tapLookupMode}
+                              data-testid={`eng-word-${letter}`}
+                              onClick={() => {
+                                if (tapLookupMode) {
+                                  void triggerWordLookup(word);
+                                  return;
+                                }
+                                if (currentActiveNo !== null && !sess.graded) {
+                                  assignAnswer(currentActiveNo, letter, {
+                                    autoAdvance: true,
+                                    toggleIfSame: false,
+                                  });
+                                }
+                              }}
+                              className={`flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border text-left text-xs transition-all cursor-pointer ${
+                                isPickedByActive
+                                  ? 'border-accent bg-accent text-accent-fg font-semibold shadow-sm'
+                                  : usedNos.length > 0
+                                    ? 'border-accent/35 bg-accent-soft/45 text-ink hover:border-accent'
+                                    : 'border-line bg-canvas text-ink hover:border-accent/60 hover:bg-surface-muted/60'
+                              }`}
+                            >
+                              <span className="truncate flex items-center gap-1.5 min-w-0">
+                                <span
+                                  className={`font-mono font-semibold flex-shrink-0 ${
+                                    isPickedByActive ? 'text-accent-fg' : 'text-accent'
+                                  }`}
+                                >
+                                  {letter}
+                                </span>
+                                <span className="truncate">{word}</span>
+                              </span>
+                              {usedNos.length > 0 && (
+                                <span
+                                  data-testid={`eng-word-used-${letter}`}
+                                  title={bi(`已用于 ${usedNos.map((n) => `Q${n}`).join(', ')}`, `Used in ${usedNos.map((n) => `Q${n}`).join(', ')}`)}
+                                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums flex-shrink-0 ${
+                                    isPickedByActive
+                                      ? 'bg-white/20 text-accent-fg'
+                                      : 'bg-surface border border-line text-ink-muted'
+                                  }`}
+                                >
+                                  {usedNos.join(',')}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </Card>
+                  )}
+
+                  {curSecAllDone && nextSecKey && !sess.graded && (
+                    <div className="flex justify-end">
+                      <Button size="sm" variant="primary" onClick={() => switchToSection(nextSecKey)}>
+                        {bi('本部分已答完，前往下一部分', 'Next Section')}
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )
+            ) : (
+              /* Section B (Matching) & Section C (Careful Reading) */
+              <div className="flex-1 min-h-0 flex flex-col gap-2">
+                {/* Mobile Bottom Sheet Question Strip + Single/List Toggle */}
+                {isMobileViewport && (
+                  <div className="flex-shrink-0 flex items-center justify-between gap-1.5 px-0.5">
+                    <div className="flex items-center gap-1 overflow-x-auto p-1 -m-1 custom-scroll flex-1">
+                      {secQs.map((q) => {
+                        const ans = sess.answers[String(q.no)];
+                        const target = (keyMap[String(q.no)] || '').toUpperCase();
+                        const flagged = flaggedNos.has(q.no);
+                        const isCur = currentActiveNo === q.no;
+
+                        let pillCls = 'border-line bg-surface text-ink-muted';
+                        if (sess.graded && target) {
+                          pillCls =
+                            ans === target
+                              ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : 'border-red-500/50 bg-red-500/15 text-red-700 dark:text-red-300';
+                        } else if (flagged) {
+                          pillCls = 'border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold';
+                        } else if (ans) {
+                          pillCls = 'border-accent/40 bg-accent-soft text-accent font-semibold';
+                        }
+
+                        return (
+                          <button
+                            key={q.no}
+                            type="button"
+                            onClick={() => selectQuestion(q.no)}
+                            className={`h-7 min-w-[30px] px-1.5 rounded-lg border text-[11px] font-mono tabular-nums flex-shrink-0 cursor-pointer ${pillCls} ${
+                              isCur ? 'border-accent ring-2 ring-accent/40 font-bold' : ''
+                            }`}
+                          >
+                            {q.no}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMobileQuestionView((v) => (v === 'single' ? 'list' : 'single'))}
+                      title={mobileQuestionView === 'single' ? bi('切换列表浏览全部题目', 'Show all questions') : bi('切换聚焦单题模式', 'Focus single question')}
+                      className="h-7 px-2 rounded-lg border border-line bg-surface text-[11px] text-ink-muted hover:text-ink inline-flex items-center gap-1 flex-shrink-0 cursor-pointer"
+                    >
+                      <LayoutList className="w-3 h-3" />
+                      <span>{mobileQuestionView === 'single' ? bi('列表', 'List') : bi('单题', 'Single')}</span>
+                    </button>
+                  </div>
+                )}
+
+                {!isMobileViewport && !sess.graded && (
+                  <div className="hidden md:flex items-center justify-between px-1 text-[11px] text-ink-muted flex-shrink-0">
+                    <span>
+                      {bi('键盘快捷键：按选项字母直接作答，方向键 / Tab 切题；可点右侧横线划掉排除项', 'Keyboard: press option letter, Arrows/Tab move; strike icon crosses out distractors')}
+                    </span>
+                  </div>
+                )}
+
+                {/* Questions Scrollable Container (Single-Question Swipe on Mobile OR Full List) */}
+                <div
+                  className="flex-1 min-h-0 overflow-y-auto custom-scroll space-y-2 pb-2"
+                  onTouchStart={(e) => {
+                    if (!isMobileViewport || mobileQuestionView !== 'single' || e.touches.length !== 1) return;
+                    swipeTouchRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+                  }}
+                  onTouchEnd={(e) => {
+                    if (!isMobileViewport || mobileQuestionView !== 'single' || !swipeTouchRef.current) return;
+                    const touch = e.changedTouches[0];
+                    const dx = touch.clientX - swipeTouchRef.current.x;
+                    const dy = touch.clientY - swipeTouchRef.current.y;
+                    swipeTouchRef.current = null;
+                    if (Math.abs(dx) > 54 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                      if (dx < 0) goNextQuestion();
+                      else goPrevQuestion();
+                    }
+                  }}
+                >
+                  {(isMobileViewport && mobileQuestionView === 'single' && activeQuestionObj
+                    ? [activeQuestionObj]
+                    : secQs
+                  ).map((q) => {
+                    const picked = sess.answers[String(q.no)] || '';
+                    const keyAns = (keyMap[String(q.no)] || '').toUpperCase();
+                    const letterOnly = q.o.length > 4 && q.o.every((x) => x.length <= 2);
+                    const isCur = currentActiveNo === q.no;
+                    const flagged = flaggedNos.has(q.no);
+                    const qEliminated = eliminatedOpts[String(q.no)] || [];
+
+                    return (
+                      <Card
+                        key={q.no}
+                        padding={letterOnly || isMobileViewport ? 'sm' : 'md'}
+                        data-eng-qcard={q.no}
+                        data-testid={`eng-qcard-${q.no}`}
+                        onClick={() => setActiveQNo(q.no)}
+                        className={`transition-all ${letterOnly ? 'space-y-2' : 'space-y-2.5'} ${
+                          isCur && !sess.graded && (!isMobileViewport || mobileQuestionView === 'list')
+                            ? 'border-accent ring-1 ring-accent/35'
+                            : ''
+                        }`}
+                      >
+                        {/* Row 1: Q Number + Stem (Tap-to-Lookup enabled!) + Flag Toggle */}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2 min-w-0 flex-1">
+                            <span className="mt-0.5 px-1.5 py-0.5 rounded-md bg-surface-muted text-ink font-mono font-semibold text-[11px] flex-shrink-0 tabular-nums">
+                              Q{q.no}
+                            </span>
+                            <div
+                              onClick={(e) => {
+                                if (!tapLookupMode) return;
+                                const word = extractWordAtClientPoint(e.clientX, e.clientY);
+                                if (word) {
+                                  e.stopPropagation();
+                                  void triggerWordLookup(word);
+                                }
+                              }}
+                              className={`text-ink leading-snug ${
+                                letterOnly ? 'text-[13px] font-medium' : 'text-[13.5px] font-semibold'
+                              } ${tapLookupMode ? 'cursor-help' : ''}`}
+                            >
+                              {q.stem}
+                            </div>
+                          </div>
+                          {!sess.graded && (
                             <button
                               type="button"
+                              data-testid={`eng-flag-${q.no}`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                flashParagraph(keyAns);
+                                toggleFlag(q.no);
                               }}
-                              className="text-accent hover:underline cursor-pointer"
+                              title={flagged ? bi('取消待定标记', 'Remove flag') : bi('标记为待定', 'Flag as unsure')}
+                              className={`px-1.5 py-0.5 rounded-lg text-[11px] inline-flex items-center gap-1 flex-shrink-0 transition-colors cursor-pointer ${
+                                flagged
+                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium'
+                                  : 'text-ink-muted hover:text-ink hover:bg-surface-muted'
+                              }`}
                             >
-                              {bi(`定位段落 ${keyAns}`, `Jump to ${keyAns}`)}
+                              <Flag className={`w-3 h-3 ${flagged ? 'fill-current' : ''}`} />
+                              <span className="hidden sm:inline">{bi('待定', 'Flag')}</span>
                             </button>
                           )}
                         </div>
-                      )}
-                    </Card>
-                  );
-                })}
+
+                        {/* Row 2: Compact Letter Grid (Section B) OR Standard Options with Elimination (Section C) */}
+                        <div
+                          className={
+                            letterOnly
+                              ? 'grid grid-cols-6 sm:flex sm:flex-wrap items-center gap-1.5 sm:gap-1'
+                              : 'space-y-1.5'
+                          }
+                        >
+                          {q.o.map((opt, idx) => {
+                            const letter = String.fromCharCode(65 + idx);
+                            const sel = picked === letter;
+                            const eliminated = !letterOnly && qEliminated.includes(letter);
+                            let cls = 'border-line bg-canvas text-ink hover:border-accent/60 hover:bg-surface-muted/60';
+                            if (sess.graded && keyAns) {
+                              if (letter === keyAns) {
+                                cls = 'border-emerald-500 bg-emerald-500 text-white font-bold';
+                              } else if (sel) {
+                                cls = 'border-red-500 bg-red-500/15 text-red-700 dark:text-red-300 font-semibold';
+                              }
+                            } else if (sel) {
+                              cls = 'border-accent bg-accent text-accent-fg font-bold shadow-sm';
+                            } else if (eliminated) {
+                              cls = 'border-line/60 bg-canvas/40 text-ink-muted/60 line-through opacity-60';
+                            }
+
+                            if (letterOnly) {
+                              return (
+                                <button
+                                  key={letter}
+                                  type="button"
+                                  disabled={sess.graded}
+                                  data-testid={`eng-opt-${q.no}-${letter}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setActiveQNo(q.no);
+                                    assignAnswer(q.no, letter, {
+                                      autoAdvance: false,
+                                      toggleIfSame: true,
+                                    });
+                                  }}
+                                  className={`h-8 sm:h-7 sm:min-w-[28px] px-2 rounded-lg border text-xs font-mono inline-flex items-center justify-center transition-all cursor-pointer active:scale-95 ${cls}`}
+                                >
+                                  <span className="font-mono font-semibold">{letter}</span>
+                                </button>
+                              );
+                            }
+
+                            return (
+                              <div key={letter} className="flex items-stretch gap-1">
+                                <button
+                                  type="button"
+                                  disabled={sess.graded && !tapLookupMode}
+                                  data-testid={`eng-opt-${q.no}-${letter}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (tapLookupMode) {
+                                      const word = extractWordAtClientPoint(e.clientX, e.clientY);
+                                      if (word) void triggerWordLookup(word);
+                                      return;
+                                    }
+                                    if (sess.graded) return;
+                                    setActiveQNo(q.no);
+                                    assignAnswer(q.no, letter, {
+                                      autoAdvance: false,
+                                      toggleIfSame: true,
+                                    });
+                                  }}
+                                  className={`flex-1 text-left px-3 py-2 rounded-xl border text-xs flex items-start gap-2 transition-all cursor-pointer ${
+                                    tapLookupMode ? 'cursor-help' : ''
+                                  } ${cls}`}
+                                >
+                                  <span className="font-mono font-semibold flex-shrink-0">{letter}</span>
+                                  {opt !== letter && <span className="leading-snug">{opt}</span>}
+                                </button>
+                                {!sess.graded && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleEliminateOption(q.no, letter);
+                                    }}
+                                    title={eliminated ? bi('取消排除', 'Restore option') : bi('划掉排除此项', 'Eliminate distractor')}
+                                    aria-label={eliminated ? bi('取消排除', 'Restore option') : bi('排除选项', 'Eliminate option')}
+                                    className={`w-7 rounded-xl border inline-flex items-center justify-center flex-shrink-0 transition-colors cursor-pointer ${
+                                      eliminated
+                                        ? 'border-accent/40 bg-accent-soft text-accent'
+                                        : 'border-line/70 bg-canvas text-ink-muted/60 hover:text-ink hover:border-line'
+                                    }`}
+                                  >
+                                    <Strikethrough className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {sess.graded && keyAns && picked !== keyAns && (
+                          <div className="flex items-center justify-between text-xs text-emerald-700 dark:text-emerald-400">
+                            <span>
+                              {bi('正确答案：', 'Answer: ')}
+                              <b>{keyAns}</b>
+                            </span>
+                            {letterOnly && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  flashParagraph(keyAns);
+                                }}
+                                className="text-accent hover:underline cursor-pointer"
+                              >
+                                {bi(`定位段落 ${keyAns}`, `Jump to ${keyAns}`)}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </Card>
+                    );
+                  })}
+
+                  {!isMobileViewport && curSecAllDone && nextSecKey && !sess.graded && (
+                    <div className="pt-1 flex justify-end">
+                      <Button size="sm" variant="primary" onClick={() => switchToSection(nextSecKey)}>
+                        {bi('本部分已答完，前往下一部分', 'Next Section')}
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Mobile Single-Question Bottom Navigation Bar (Swipe or Tap Prev/Next!) */}
+                {isMobileViewport && mobileQuestionView === 'single' && secQs.length > 0 && (
+                  <div className="flex-shrink-0 flex items-center justify-between gap-2 pt-1 border-t border-line/70">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={currentActiveIdx <= 0}
+                      onClick={goPrevQuestion}
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      {bi('上一题', 'Prev')}
+                    </Button>
+
+                    {curSecAllDone && nextSecKey && !sess.graded ? (
+                      <Button size="sm" variant="primary" onClick={() => switchToSection(nextSecKey)}>
+                        {bi('下一部分', 'Next Sec')}
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </Button>
+                    ) : (
+                      <span className="text-[11px] text-ink-muted tabular-nums">
+                        {currentActiveIdx + 1} / {secQs.length}
+                      </span>
+                    )}
+
+                    {currentActiveIdx < secQs.length - 1 ? (
+                      <Button size="sm" variant="primary" onClick={goNextQuestion}>
+                        {bi('下一题', 'Next')}
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </Button>
+                    ) : nextSecKey ? (
+                      <Button size="sm" variant="primary" onClick={() => switchToSection(nextSecKey)}>
+                        {bi('下一部分', 'Next Sec')}
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={sess.graded}
+                        onClick={() => void submitPaper()}
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        {bi('交卷', 'Submit')}
+                      </Button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
