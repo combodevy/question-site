@@ -30,6 +30,7 @@ import {
 import { ReauthModal } from '@/features/auth/AuthGate';
 import { Button } from '@/components/ui/Button';
 import { BackToTop } from '@/components/ui/BackToTop';
+import { RollingNumber } from '@/components/ui/RollingNumber';
 import { AccountSwitcherModal } from '@/components/layout/AccountSwitcherModal';
 
 export type NavTab = 'dashboard' | 'setup' | 'library' | 'analytics' | 'english' | 'profile';
@@ -523,8 +524,19 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
                 <span className="text-[#52525B] dark:text-[#94A3B8] group-hover:text-ink transition-colors duration-[120ms]">
                   {hasGoal ? bi('今日进度', 'Today Progress') : bi('今日已练', 'Practiced Today')}
                 </span>
-                <span className={`tabular-nums ${goalReached ? 'text-accent' : 'text-ink'}`}>
-                  {hasGoal ? `${todayTotal} / ${dailyGoal}` : bi(`${todayTotal} 题`, `${todayTotal} Qs`)}
+                <span className={`tabular-nums inline-flex items-baseline gap-0.5 ${goalReached ? 'text-accent' : 'text-ink'}`}>
+                  {hasGoal ? (
+                    <>
+                      <RollingNumber value={todayTotal} />
+                      <span>/</span>
+                      <RollingNumber value={dailyGoal} />
+                    </>
+                  ) : (
+                    <>
+                      <RollingNumber value={todayTotal} />
+                      <span>{bi('题', 'Qs')}</span>
+                    </>
+                  )}
                 </span>
               </div>
               {hasGoal && (

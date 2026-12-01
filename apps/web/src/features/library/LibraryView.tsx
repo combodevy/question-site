@@ -79,6 +79,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { RollingNumber } from '@/components/ui/RollingNumber';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { MediaContent } from '@/components/ui/MediaContent';
 import { HighlightedText } from '@/components/ui/HighlightedText';
@@ -1208,8 +1209,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink">
             {bi('题库管理', 'Question Library')}
           </h1>
-          <span className="px-2 py-0.5 rounded-full bg-surface-muted border border-line text-xs font-medium text-ink-muted tabular-nums">
-            {bi(`${data.questions.length} 题`, `${data.questions.length}`)}
+          <span className="px-2 py-0.5 rounded-full bg-surface-muted border border-line text-xs font-medium text-ink-muted tabular-nums inline-flex items-baseline gap-0.5">
+            <RollingNumber value={data.questions.length} />
+            {bi(' 题', '')}
           </span>
         </div>
 
@@ -1333,7 +1335,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         : 'opacity-75'
                   }`}
                 >
-                  {t.count}
+                  <RollingNumber value={t.count} />
                 </span>
               </button>
             );
@@ -1380,9 +1382,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               onClick={launchPracticePool}
             >
               <Play className="w-3.5 h-3.5" />
-              {selectedQuestions.length > 0
-                ? bi(`练习所选 (${selectedQuestions.length})`, `Practice Selected (${selectedQuestions.length})`)
-                : bi(`练习筛选 (${filteredList.length})`, `Practice (${filteredList.length})`)}
+              {selectedQuestions.length > 0 ? (
+                <span className="inline-flex items-baseline gap-0.5">
+                  {bi('练习所选 (', 'Practice Selected (')}
+                  <RollingNumber value={selectedQuestions.length} speed="fast" />
+                  {')'}
+                </span>
+              ) : (
+                <span className="inline-flex items-baseline gap-0.5">
+                  {bi('练习筛选 (', 'Practice (')}
+                  <RollingNumber value={filteredList.length} />
+                  {')'}
+                </span>
+              )}
             </Button>
           )}
         </div>
@@ -1531,8 +1543,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </button>
                 </span>
               ))}
-              <span className="text-[11px] text-ink-muted tabular-nums ml-1">
-                {bi(`命中 ${filteredList.length} / ${baseList.length} 题`, `${filteredList.length}/${baseList.length} matched`)}
+              <span className="text-[11px] text-ink-muted tabular-nums ml-1 inline-flex items-baseline gap-1">
+                {bi('命中', '')}
+                <RollingNumber value={filteredList.length} />
+                <span>/</span>
+                <RollingNumber value={baseList.length} />
+                {bi('题', 'matched')}
               </span>
             </div>
 
@@ -1567,7 +1583,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 ) : (
                   <Square className="w-3.5 h-3.5" />
                 )}
-                {bi(`全选全部 (${filteredList.length} 题)`, `Select All (${filteredList.length})`)}
+                <span className="inline-flex items-baseline gap-0.5">
+                  {bi('全选全部 (', 'Select All (')}
+                  <RollingNumber value={filteredList.length} />
+                  {bi(' 题)', ')')}
+                </span>
               </button>
 
               <button
@@ -1586,15 +1606,31 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   className="px-2.5 py-1 rounded-lg text-ink-muted hover:text-ink inline-flex items-center gap-1 transition-colors cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
-                  {bi(`取消已选 (${selectedIds.size})`, `Clear (${selectedIds.size})`)}
+                  <span className="inline-flex items-baseline gap-0.5">
+                    {bi('取消已选 (', 'Clear (')}
+                    <RollingNumber value={selectedIds.size} speed="fast" />
+                    {')'}
+                  </span>
                 </button>
               )}
             </div>
 
-            <div className="text-[11px] text-ink-muted tabular-nums" data-testid="lib-count-status">
-              {visibleItems.length < filteredList.length
-                ? bi(`已加载 ${visibleItems.length} / ${filteredList.length} 题`, `Loaded ${visibleItems.length} / ${filteredList.length}`)
-                : bi(`共 ${filteredList.length} 题`, `${filteredList.length} items`)}
+            <div className="text-[11px] text-ink-muted tabular-nums inline-flex items-baseline gap-1" data-testid="lib-count-status">
+              {visibleItems.length < filteredList.length ? (
+                <>
+                  <span>{bi('已加载', 'Loaded')}</span>
+                  <RollingNumber value={visibleItems.length} />
+                  <span>/</span>
+                  <RollingNumber value={filteredList.length} />
+                  {bi('题', '')}
+                </>
+              ) : (
+                <>
+                  {bi('共', '')}
+                  <RollingNumber value={filteredList.length} />
+                  <span>{bi('题', 'items')}</span>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -1631,7 +1667,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 {groupedByChapter && (
                   <div
                     data-testid="lib-chapter-sticky-header"
-                    className="sticky top-0 z-10 -mx-1 px-2.5 py-1.5 rounded-lg bg-canvas/95 backdrop-blur border-b border-line/70 flex items-center justify-between gap-2 text-xs"
+                    className="sticky top-1.5 z-10 -mx-1 px-3 py-2 rounded-xl ios-glass-sticky flex items-center justify-between gap-2 text-xs transition-colors"
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <label
@@ -1672,8 +1708,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         <span>{section.chap}</span>
                       </div>
                     </div>
-                    <span className="text-[11px] text-ink-muted tabular-nums flex-shrink-0">
-                      {bi(`${section.totalInChapter} 题`, `${section.totalInChapter}`)}
+                    <span className="text-[11px] text-ink-muted tabular-nums flex-shrink-0 inline-flex items-baseline gap-0.5">
+                      <RollingNumber value={section.totalInChapter} />
+                      {bi(' 题', '')}
                     </span>
                   </div>
                 )}
@@ -2065,156 +2102,187 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         <div
           data-testid="lib-drag-badge"
           style={{ left: dragBadge.x + 14, top: dragBadge.y + 14 }}
-          className="fixed z-50 pointer-events-none px-2.5 py-1 rounded-full bg-accent text-accent-fg text-xs font-semibold shadow-lg tabular-nums"
+          className="fixed z-50 pointer-events-none px-2.5 py-1 rounded-full bg-accent text-accent-fg text-xs font-semibold shadow-lg tabular-nums inline-flex items-baseline gap-1"
         >
-          {bi(`已选 ${dragBadge.count} 题`, `${dragBadge.count} selected`)}
+          <span>{bi('已选', '')}</span>
+          <RollingNumber value={dragBadge.count} speed="fast" />
+          <span>{bi('题', 'selected')}</span>
         </div>
       )}
 
-      {/* Floating Bottom Batch Action Bar (2-layer wrapper prevents translateX/animation transform conflict!) */}
+      {/* Floating Bottom Batch Action Bar (iOS frosted glass with integrated top shortcut hint) */}
       {batchBarMounted && (
         <div
-          className={`fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-5 left-0 right-0 z-40 flex flex-col items-center gap-2 px-3 md:pr-20 pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          className={`fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-5 left-0 right-0 z-40 flex justify-center px-3 md:pr-20 pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             sidebarCollapsed ? 'md:left-[68px]' : 'md:left-[216px] lg:left-[244px]'
           }`}
         >
-          {/* First-time shortcut hint pill (shown up to 3 times or until dismissed) */}
-          {hintVisible && batchBarPhase !== 'exit' && (
-            <div
-              data-testid="lib-select-shortcut-hint"
-              className="pointer-events-auto max-w-full px-3.5 py-1.5 rounded-full bg-zinc-900 text-white border border-zinc-800 dark:bg-surface dark:text-ink dark:border-line text-[11px] font-medium shadow-lg flex items-center gap-2 anim-fade-in"
-            >
-              <span>
-                {bi(
-                  'Shift 连选 / 拖动左侧框选 / Ctrl+A 全选 / Esc 退出',
-                  'Shift range / Drag left gutter / Ctrl+A all / Esc clear',
-                )}
-              </span>
-              <button
-                type="button"
-                data-testid="lib-select-hint-dismiss"
-                onClick={() => {
-                  dismissSelectHint();
-                  setHintVisible(false);
-                }}
-                aria-label={bi('不再提示', 'Dismiss hint')}
-                className="p-0.5 rounded-full hover:bg-white/15 dark:hover:bg-surface-muted cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          )}
-
           <div
             data-testid="library-floating-batch-bar"
             data-state={batchBarPhase === 'exit' ? 'closing' : 'open'}
-            className={`pointer-events-auto max-w-full px-3 sm:px-3.5 py-2 sm:py-2.5 rounded-2xl bg-surface/95 backdrop-blur border border-accent/40 shadow-xl flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 ${
+            className={`pointer-events-auto max-w-full rounded-2xl ios-glass-bar overflow-hidden flex flex-col ${
               batchBarPhase === 'exit' ? 'anim-sheet-out pointer-events-none' : 'anim-sheet-in'
             }`}
           >
-            <div className="flex flex-wrap items-center gap-1.5 px-1">
-              <span
-                className="text-xs font-semibold text-accent tabular-nums"
-                data-testid="lib-batch-count"
+            {/* Integrated Shortcut Hint Strip inside top of the floating bar (Light & Dark calibrated) */}
+            {hintVisible && batchBarPhase !== 'exit' && (
+              <div
+                data-testid="lib-select-shortcut-hint"
+                className="px-3.5 py-1.5 border-b border-black/[0.07] dark:border-white/[0.1] bg-black/[0.025] dark:bg-white/[0.03] flex items-center justify-between gap-3 text-[11px] text-[#52525B] dark:text-[#CBD5E1]"
               >
-                {bi(
-                  `已选 ${selectedIds.size || lastSelectedCount} 题`,
-                  `${selectedIds.size || lastSelectedCount} selected`,
-                )}
-              </span>
-              {selectionScope.outOfFilter > 0 && (
-                <>
-                  <span
-                    data-testid="lib-out-of-filter-note"
-                    className="text-[11px] text-amber-700 dark:text-amber-400 tabular-nums"
-                  >
-                    {bi(
-                      `（其中 ${selectionScope.outOfFilter} 题不在当前筛选中）`,
-                      `(${selectionScope.outOfFilter} outside filter)`,
-                    )}
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                  <span className="inline-flex items-center gap-1">
+                    <kbd className="px-1.5 py-0.5 rounded bg-white/85 dark:bg-white/10 text-[#18181B] dark:text-[#F8FAFC] border border-black/10 dark:border-white/15 font-mono text-[10px] leading-none shadow-[0_1px_0_rgba(0,0,0,0.06)]">
+                      Shift
+                    </kbd>
+                    <span>{bi('连选', 'Range')}</span>
                   </span>
-                  <button
-                    type="button"
-                    data-testid="lib-keep-visible-btn"
-                    onClick={() =>
-                      setSelection((prev) => keepOnlyVisibleSelection(prev, filteredIds))
-                    }
-                    className="px-2 py-0.5 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[11px] font-medium hover:bg-amber-500/20 transition-colors cursor-pointer"
+                  <span className="text-black/20 dark:text-white/20">/</span>
+                  <span>{bi('拖动左侧框选', 'Drag left gutter')}</span>
+                  <span className="text-black/20 dark:text-white/20">/</span>
+                  <span className="inline-flex items-center gap-1">
+                    <kbd className="px-1.5 py-0.5 rounded bg-white/85 dark:bg-white/10 text-[#18181B] dark:text-[#F8FAFC] border border-black/10 dark:border-white/15 font-mono text-[10px] leading-none shadow-[0_1px_0_rgba(0,0,0,0.06)]">
+                      Ctrl+A
+                    </kbd>
+                    <span>{bi('全选', 'All')}</span>
+                  </span>
+                  <span className="text-black/20 dark:text-white/20">/</span>
+                  <span className="inline-flex items-center gap-1">
+                    <kbd className="px-1.5 py-0.5 rounded bg-white/85 dark:bg-white/10 text-[#18181B] dark:text-[#F8FAFC] border border-black/10 dark:border-white/15 font-mono text-[10px] leading-none shadow-[0_1px_0_rgba(0,0,0,0.06)]">
+                      Esc
+                    </kbd>
+                    <span>{bi('退出', 'Clear')}</span>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="lib-select-hint-dismiss"
+                  onClick={() => {
+                    dismissSelectHint();
+                    setHintVisible(false);
+                  }}
+                  aria-label={bi('不再提示', 'Dismiss hint')}
+                  title={bi('不再提示', 'Dismiss hint')}
+                  className="p-0.5 rounded-md text-[#6B7280] hover:text-[#18181B] dark:text-[#94A3B8] dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors cursor-pointer flex-shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            <div className="px-3 sm:px-3.5 py-2 sm:py-2.5 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 px-1">
+                <span
+                  className="text-xs font-semibold text-accent tabular-nums inline-flex items-baseline gap-1"
+                  data-testid="lib-batch-count"
+                >
+                  {bi('已选', '')}
+                  <RollingNumber value={selectedIds.size || lastSelectedCount} speed="fast" />
+                  <span>{bi('题', 'selected')}</span>
+                </span>
+                {selectionScope.outOfFilter > 0 && (
+                  <>
+                    <span
+                      data-testid="lib-out-of-filter-note"
+                      className="text-[11px] text-amber-700 dark:text-amber-400 tabular-nums inline-flex items-baseline gap-0.5"
+                    >
+                      {bi('（其中 ', '(')}
+                      <RollingNumber value={selectionScope.outOfFilter} speed="fast" />
+                      {bi(' 题不在当前筛选中）', ' outside filter)')}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="lib-keep-visible-btn"
+                      onClick={() =>
+                        setSelection((prev) => keepOnlyVisibleSelection(prev, filteredIds))
+                      }
+                      className="px-2 py-0.5 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[11px] font-medium hover:bg-amber-500/20 transition-colors cursor-pointer"
+                    >
+                      {bi('仅保留当前可见', 'Keep visible only')}
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {selection.history.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="lib-undo-selection-btn"
+                  onClick={handleUndoSelection}
+                  title={bi('撤销上一步选区操作 (Ctrl+Z)', 'Undo selection (Ctrl+Z)')}
+                  className="px-2 py-1 rounded-lg border border-black/10 dark:border-white/15 bg-white/60 dark:bg-white/[0.06] hover:bg-white/90 dark:hover:bg-white/[0.12] text-ink-muted hover:text-ink text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span>{bi('撤销选区', 'Undo')}</span>
+                </button>
+              )}
+
+              <span aria-hidden="true" className="w-px h-4 bg-black/10 dark:bg-white/15 hidden sm:inline-block" />
+              {tab !== 'trash' ? (
+                <>
+                  <Button size="sm" variant="primary" onClick={launchPracticePool} className="whitespace-nowrap">
+                    <Play className="w-3.5 h-3.5" />
+                    <span className="inline-flex items-baseline gap-0.5">
+                      {bi('练习所选 (', 'Practice (')}
+                      <RollingNumber value={selectedIds.size || lastSelectedCount} speed="fast" />
+                      {')'}
+                    </span>
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => void handleBatchStar(true)} className="whitespace-nowrap">
+                    <Star className="w-3.5 h-3.5 text-amber-500" />
+                    {bi('收藏', 'Star')}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={openBatchMoveModal} data-testid="batch-move-btn" className="whitespace-nowrap">
+                    <FolderInput className="w-3.5 h-3.5" />
+                    {bi('换章节', 'Move')}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => exportBankJson(selectedQuestions)} className="whitespace-nowrap">
+                    <Download className="w-3.5 h-3.5" />
+                    {bi('导出', 'Export')}
+                  </Button>
+                  <span aria-hidden="true" className="w-px h-4 bg-black/10 dark:bg-white/15 hidden sm:inline-block" />
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() => void handleBatchDelete()}
+                    data-testid="batch-delete-btn"
+                    className="whitespace-nowrap"
                   >
-                    {bi('仅保留当前可见', 'Keep visible only')}
-                  </button>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {(selectedIds.size || lastSelectedCount) >= 20 ? (
+                      <span className="inline-flex items-baseline gap-0.5">
+                        {bi('删除 (', 'Delete (')}
+                        <RollingNumber value={selectedIds.size || lastSelectedCount} speed="fast" />
+                        {')'}
+                      </span>
+                    ) : (
+                      bi('删除', 'Delete')
+                    )}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button size="sm" variant="primary" onClick={() => void handleBatchTrashRestore()}>
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    {bi('批量恢复', 'Restore')}
+                  </Button>
+                  <Button size="sm" variant="danger" onClick={() => void handleBatchTrashPurge()}>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {bi('彻底删除', 'Purge')}
+                  </Button>
                 </>
               )}
-            </div>
-
-            {selection.history.length > 0 && (
               <button
                 type="button"
-                data-testid="lib-undo-selection-btn"
-                onClick={handleUndoSelection}
-                title={bi('撤销上一步选区操作 (Ctrl+Z)', 'Undo selection (Ctrl+Z)')}
-                className="px-2 py-1 rounded-lg border border-line bg-canvas hover:bg-surface-muted text-ink-muted hover:text-ink text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
+                data-testid="lib-clear-selection-btn"
+                onClick={() => setSelection((prev) => clearSelectionState(prev))}
+                title={bi('取消选择 (Esc)', 'Clear selection (Esc)')}
+                aria-label={bi('取消选择', 'Clear selection')}
+                className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors cursor-pointer"
               >
-                <Undo2 className="w-3.5 h-3.5" />
-                <span>{bi('撤销选区', 'Undo')}</span>
+                <X className="w-4 h-4" />
               </button>
-            )}
-
-            <span aria-hidden="true" className="w-px h-4 bg-line hidden sm:inline-block" />
-            {tab !== 'trash' ? (
-              <>
-                <Button size="sm" variant="primary" onClick={launchPracticePool} className="whitespace-nowrap">
-                  <Play className="w-3.5 h-3.5" />
-                  {bi(`练习所选 (${selectedIds.size || lastSelectedCount})`, `Practice (${selectedIds.size || lastSelectedCount})`)}
-                </Button>
-                <Button size="sm" variant="outline" onClick={() => void handleBatchStar(true)} className="whitespace-nowrap">
-                  <Star className="w-3.5 h-3.5 text-amber-500" />
-                  {bi('收藏', 'Star')}
-                </Button>
-                <Button size="sm" variant="outline" onClick={openBatchMoveModal} data-testid="batch-move-btn" className="whitespace-nowrap">
-                  <FolderInput className="w-3.5 h-3.5" />
-                  {bi('换章节', 'Move')}
-                </Button>
-                <Button size="sm" variant="outline" onClick={() => exportBankJson(selectedQuestions)} className="whitespace-nowrap">
-                  <Download className="w-3.5 h-3.5" />
-                  {bi('导出', 'Export')}
-                </Button>
-                <span aria-hidden="true" className="w-px h-4 bg-line hidden sm:inline-block" />
-                <Button
-                  size="sm"
-                  variant="danger"
-                  onClick={() => void handleBatchDelete()}
-                  data-testid="batch-delete-btn"
-                  className="whitespace-nowrap"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  {(selectedIds.size || lastSelectedCount) >= 20
-                    ? bi(`删除 (${selectedIds.size || lastSelectedCount})`, `Delete (${selectedIds.size || lastSelectedCount})`)
-                    : bi('删除', 'Delete')}
-                </Button>
-              </>
-            ) : (
-              <>
-                <Button size="sm" variant="primary" onClick={() => void handleBatchTrashRestore()}>
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  {bi('批量恢复', 'Restore')}
-                </Button>
-                <Button size="sm" variant="danger" onClick={() => void handleBatchTrashPurge()}>
-                  <Trash2 className="w-3.5 h-3.5" />
-                  {bi('彻底删除', 'Purge')}
-                </Button>
-              </>
-            )}
-            <button
-              type="button"
-              data-testid="lib-clear-selection-btn"
-              onClick={() => setSelection((prev) => clearSelectionState(prev))}
-              title={bi('取消选择 (Esc)', 'Clear selection (Esc)')}
-              aria-label={bi('取消选择', 'Clear selection')}
-              className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            </div>
           </div>
         </div>
       )}

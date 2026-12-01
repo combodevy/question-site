@@ -29,6 +29,7 @@ import { localDayKey } from '@/lib/text';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { RollingNumber } from '@/components/ui/RollingNumber';
 import { Modal } from '@/components/ui/Modal';
 import type { NavTab } from '@/components/layout/ShellLayout';
 
@@ -280,7 +281,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <Layers className="w-3.5 h-3.5 group-hover:text-accent transition-colors" />
           </div>
           <div className="text-2xl font-semibold text-ink tabular-nums mt-2">
-            {stats.totalQuestions}
+            <RollingNumber value={stats.totalQuestions} />
           </div>
           <div className="flex items-center justify-between text-[11px] text-ink-muted mt-1">
             <span>{bi(`${stats.subjectTree.length} 个科目`, `${stats.subjectTree.length} subjects`)}</span>
@@ -302,10 +303,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             return (
               <>
                 <div className="flex items-baseline justify-between gap-2 mt-2">
-                  <div className="text-2xl font-semibold text-ink tabular-nums">
-                    {todayTotal}
+                  <div className="text-2xl font-semibold text-ink tabular-nums inline-flex items-baseline">
+                    <RollingNumber value={todayTotal} />
                     {hasGoal && (
-                      <span className="text-xs font-normal text-ink-muted ml-1">/ {dailyGoal}</span>
+                      <span className="text-xs font-normal text-ink-muted ml-1">
+                        / <RollingNumber value={dailyGoal} />
+                      </span>
                     )}
                   </div>
                   {hasGoal && todayTotal >= dailyGoal && (
@@ -344,7 +347,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
           </div>
           <div className="text-2xl font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums mt-2">
-            {stats.accuracyPercent}%
+            <RollingNumber value={stats.accuracyPercent} suffix="%" />
           </div>
           <div className="text-[11px] text-ink-muted mt-1 tabular-nums">
             {bi(`总作答 ${stats.totalAttempts} 次`, `${stats.totalAttempts} total attempts`)}
@@ -358,11 +361,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           <div className="flex items-baseline gap-3 mt-2 tabular-nums">
             <span className="text-2xl font-semibold text-red-600 dark:text-red-400">
-              {stats.visibleMistakeIds.size}
+              <RollingNumber value={stats.visibleMistakeIds.size} />
             </span>
             <span className="text-sm text-ink-muted">/</span>
             <span className="text-lg font-semibold text-amber-600 dark:text-amber-400">
-              {stats.starredIds.size}
+              <RollingNumber value={stats.starredIds.size} />
             </span>
           </div>
           <div className="flex items-center gap-2 mt-1">

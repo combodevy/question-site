@@ -26,6 +26,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { RollingNumber } from '@/components/ui/RollingNumber';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { QuestionPreviewBlock } from '@/components/ui/QuestionPreviewBlock';
 
@@ -466,9 +467,13 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             <span>{bi('作答总次数', 'Attempts')}</span>
             <Target className="w-3.5 h-3.5 text-accent" />
           </div>
-          <div className="text-2xl font-semibold text-ink tabular-nums mt-2">{summary.total}</div>
-          <div className="text-[11px] text-ink-muted tabular-nums mt-0.5">
-            {bi(`今日 +${summary.todayCount}`, `+${summary.todayCount} today`)}
+          <div className="text-2xl font-semibold text-ink tabular-nums mt-2">
+            <RollingNumber value={summary.total} />
+          </div>
+          <div className="text-[11px] text-ink-muted tabular-nums mt-0.5 inline-flex items-baseline gap-0.5">
+            {bi('今日 +', '+')}
+            <RollingNumber value={summary.todayCount} />
+            {bi('', ' today')}
           </div>
         </Card>
 
@@ -478,10 +483,12 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             <TrendingUp className="w-3.5 h-3.5 text-emerald-500" />
           </div>
           <div className="text-2xl font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums mt-2">
-            {summary.acc}%
+            <RollingNumber value={summary.acc} suffix="%" />
           </div>
-          <div className="text-[11px] text-ink-muted tabular-nums mt-0.5">
-            {bi(`答对 ${summary.correct} 次`, `${summary.correct} correct`)}
+          <div className="text-[11px] text-ink-muted tabular-nums mt-0.5 inline-flex items-baseline gap-0.5">
+            {bi('答对 ', '')}
+            <RollingNumber value={summary.correct} />
+            {bi(' 次', ' correct')}
           </div>
         </Card>
 
@@ -490,8 +497,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             <span>{bi('连续打卡', 'Streak')}</span>
             <Flame className="w-3.5 h-3.5 text-amber-500" />
           </div>
-          <div className="text-2xl font-semibold text-ink tabular-nums mt-2">
-            {stats.streakDays} {bi('天', 'd')}
+          <div className="text-2xl font-semibold text-ink tabular-nums mt-2 inline-flex items-baseline gap-1">
+            <RollingNumber value={stats.streakDays} />
+            <span>{bi('天', 'd')}</span>
           </div>
         </Card>
 
@@ -501,7 +509,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             <Clock className="w-3.5 h-3.5 text-sky-500" />
           </div>
           <div className="text-2xl font-semibold text-ink tabular-nums mt-2">
-            {summary.avgSec !== null ? `${summary.avgSec}s` : '—'}
+            {summary.avgSec !== null ? <RollingNumber value={summary.avgSec} suffix="s" /> : '—'}
           </div>
           <div className="text-[11px] text-ink-muted tabular-nums mt-0.5">
             {summary.totalMin > 0 ? bi(`累计 ${summary.totalMin} 分钟`, `${summary.totalMin}m total`) : '—'}
@@ -514,10 +522,13 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             <Layers className="w-3.5 h-3.5 text-violet-500" />
           </div>
           <div className="text-2xl font-semibold text-ink tabular-nums mt-2">
-            {summary.coveragePct}%
+            <RollingNumber value={summary.coveragePct} suffix="%" />
           </div>
-          <div className="text-[11px] text-ink-muted tabular-nums mt-0.5">
-            {summary.coveredCount}/{scopedQuestions.length} {bi('题已练', 'touched')}
+          <div className="text-[11px] text-ink-muted tabular-nums mt-0.5 inline-flex items-baseline gap-0.5">
+            <RollingNumber value={summary.coveredCount} />
+            <span>/</span>
+            <RollingNumber value={scopedQuestions.length} />
+            <span>{bi(' 题已练', ' touched')}</span>
           </div>
         </Card>
 
@@ -527,10 +538,12 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             <Brain className="w-3.5 h-3.5 text-rose-500" />
           </div>
           <div className="text-2xl font-semibold text-ink tabular-nums mt-2">
-            {retentionHorizon.groups[0].count}
+            <RollingNumber value={retentionHorizon.groups[0].count} />
           </div>
-          <div className="text-[11px] text-ink-muted tabular-nums mt-0.5">
-            {bi(`共追踪 ${retentionHorizon.scheduledTotal} 题`, `${retentionHorizon.scheduledTotal} tracked`)}
+          <div className="text-[11px] text-ink-muted tabular-nums mt-0.5 inline-flex items-baseline gap-0.5">
+            {bi('共追踪 ', '')}
+            <RollingNumber value={retentionHorizon.scheduledTotal} />
+            {bi(' 题', ' tracked')}
           </div>
         </Card>
       </div>

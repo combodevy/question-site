@@ -47,6 +47,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { RollingNumber } from '@/components/ui/RollingNumber';
 
 type EngCat = 'cet4' | 'cet6' | 'kaoyan';
 type TimerMode = 'off' | 'up' | 'down';
@@ -1388,8 +1389,11 @@ export const EnglishView: React.FC<{
               </div>
             )}
 
-            <span className="text-xs text-ink-muted tabular-nums">
-              {bi(`已答 ${answeredTotal}/${sess.questions.length}`, `${answeredTotal}/${sess.questions.length}`)}
+            <span className="text-xs text-ink-muted tabular-nums inline-flex items-baseline gap-0.5">
+              {bi('已答 ', '')}
+              <RollingNumber value={answeredTotal} speed="fast" />
+              <span>/</span>
+              <RollingNumber value={sess.questions.length} />
             </span>
 
             {sess.graded ? (

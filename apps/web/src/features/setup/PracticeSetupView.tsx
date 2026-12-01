@@ -24,6 +24,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { RollingNumber } from '@/components/ui/RollingNumber';
 import { EmptyState } from '@/components/ui/EmptyState';
 
 interface PracticeSetupViewProps {
@@ -468,12 +469,16 @@ export const PracticeSetupView: React.FC<PracticeSetupViewProps> = ({
 
           <div className="pt-3 border-t border-line flex items-center justify-between gap-3">
             <div>
-              <div className="text-xs text-ink-muted tabular-nums">
-                {bi(`符合条件 ${candidateCount} 题`, `${candidateCount} matching`)}
+              <div className="text-xs text-ink-muted tabular-nums inline-flex items-baseline gap-1">
+                <span>{bi('符合条件', '')}</span>
+                <RollingNumber value={candidateCount} speed="fast" />
+                <span>{bi('题', 'matching')}</span>
               </div>
               {isChapterScoped && (
-                <div className="text-[11px] text-ink-muted tabular-nums">
-                  {bi(`已选 ${selectedChaps.size} 个章节`, `${selectedChaps.size} chapters checked`)}
+                <div className="text-[11px] text-ink-muted tabular-nums inline-flex items-baseline gap-1">
+                  <span>{bi('已选', '')}</span>
+                  <RollingNumber value={selectedChaps.size} speed="fast" />
+                  <span>{bi('个章节', 'chapters checked')}</span>
                 </div>
               )}
             </div>

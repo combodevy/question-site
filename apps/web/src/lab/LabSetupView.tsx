@@ -35,6 +35,7 @@ import { Badge } from '@/components/ui/Badge';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { RollingNumber } from '@/components/ui/RollingNumber';
 
 interface LabSetupViewProps {
   data: LiveLabSnapshot;
@@ -553,8 +554,10 @@ export const LabSetupView: React.FC<LabSetupViewProps> = ({ data, stats }) => {
 
             <div className="pt-3 border-t border-line space-y-2.5">
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="text-ink-muted tabular-nums">
-                  {bi(`已匹配 ${previewComposed.length} 题`, `${previewComposed.length} questions ready`)}
+                <span className="text-ink-muted tabular-nums inline-flex items-baseline gap-1">
+                  <span>{bi('已匹配', '')}</span>
+                  <RollingNumber value={previewComposed.length} speed="fast" />
+                  <span>{bi('题', 'questions ready')}</span>
                 </span>
                 {previewComposed.length > 0 && (
                   <Badge
@@ -566,7 +569,10 @@ export const LabSetupView: React.FC<LabSetupViewProps> = ({ data, stats }) => {
                         : 'neutral'
                     }
                   >
-                    {bi(`预计正确率约 ${predictedAcc}%`, `Est. Accuracy ~${predictedAcc}%`)}
+                    <span className="inline-flex items-baseline gap-0.5">
+                      {bi('预计正确率约 ', 'Est. Accuracy ~')}
+                      <RollingNumber value={predictedAcc} suffix="%" speed="fast" />
+                    </span>
                   </Badge>
                 )}
               </div>

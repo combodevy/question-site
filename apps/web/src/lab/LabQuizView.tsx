@@ -37,6 +37,7 @@ import { useBi } from '@/i18n/useBi';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
+import { RollingNumber } from '@/components/ui/RollingNumber';
 import { MediaContent } from '@/components/ui/MediaContent';
 import { Modal } from '@/components/ui/Modal';
 import { useAnimatedPresence } from '@/hooks/useAnimatedPresence';
@@ -679,8 +680,14 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                 <Badge tone="warning">{bi('错题再测', 'Retest')}</Badge>
               )}
             </div>
-            <div className="text-[11px] text-ink-muted tabular-nums">
-              {bi(`第 ${idx + 1} / ${queue.length} 题 | 已答 ${answeredCount}`, `${idx + 1} / ${queue.length} | ${answeredCount} answered`)}
+            <div className="text-[11px] text-ink-muted tabular-nums inline-flex items-baseline gap-1 flex-wrap">
+              <span>{bi('第', '')}</span>
+              <RollingNumber value={idx + 1} speed="fast" />
+              <span>/</span>
+              <RollingNumber value={queue.length} />
+              <span>{bi('题 | 已答', '|')}</span>
+              <RollingNumber value={answeredCount} speed="fast" />
+              {bi('', ' answered')}
               {settings.delayedFeedback && ` | ${bi('交卷统一出分', 'Grade at End')}`}
             </div>
           </div>
@@ -690,7 +697,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
           {!isAnswered && !settings.hideTimer && (
             <span className="hidden sm:inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-surface border border-line text-xs font-mono text-ink-muted tabular-nums">
               <Clock className="w-3.5 h-3.5" />
-              {elapsedSec}s
+              <RollingNumber value={elapsedSec} suffix="s" speed="fast" />
             </span>
           )}
           {!isAnswered && hintsUsed < 2 && (
