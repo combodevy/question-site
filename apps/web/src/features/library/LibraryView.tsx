@@ -38,6 +38,7 @@ import { isEditableEventTarget } from '@/lib/sidebar';
 import { matchesSearchQuery, naturalCompare } from '@/lib/text';
 import {
   applyDragSelectionLive,
+  applyRangeToBase,
   canShowSelectHint,
   clearSelectionState,
   computeAutoScrollDelta,
@@ -205,7 +206,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const cardElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const suppressClickUntilRef = useRef(0);
   const pendingFocusIdRef = useRef<string | null>(null);
-  const prevPrefKeyRef = useRef(prefKey);
+  const [loadedPrefKey, setLoadedPrefKey] = useState(prefKey);
 
   const { mounted: batchBarMounted, phase: batchBarPhase } = useAnimatedPresence(
     selectedIds.size > 0,
@@ -218,10 +219,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [keepOriginalChap, setKeepOriginalChap] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
 
-  // Reload remembered dropdown prefs cleanly on account switch
+  // Reload remembered dropdown prefs cleanly on account switch without overwriting new user's storage
   useEffect(() => {
-    if (prevPrefKeyRef.current === prefKey) return;
-    prevPrefKeyRef.current = prefKey;
+    if (loadedPrefKey === prefKey) return;
     const saved = readLibraryPrefs(prefKey);
     setTab(
       saved.tab && ['all', 'mistakes', 'starred', 'trash'].includes(saved.tab) ? saved.tab : 'all',
@@ -240,8 +240,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     );
     setSortBy(saved.sort && VALID_SORTS.includes(saved.sort) ? saved.sort : 'default');
     setShowAllAnswers(typeof saved.showAllAnswers === 'boolean' ? saved.showAllAnswers : true);
+    const nextOverrides = new Map<string, boolean>();
+    if (saved.cardAnswerOverrides && typeof saved.cardAnswerOverrides === 'object') {
+      for (const [k, v] of Object.entries(saved.cardAnswerOverrides)) {
+        if (typeof v === 'boolean') nextOverrides.set(k, v);
+      }
+    }
+    setCardAnswerOverrides(nextOverrides);
     setSelection(createEmptySelectionState());
-  }, [prefKey]);
+    setLoadedPrefKey(prefKey);
+  }, [prefKey, loadedPrefKey]);
 
   // Show shortcut hint on entering selecting mode (max 3 times or until dismissed)
   useEffect(() => {
@@ -315,6 +323,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   // Persist library preferences including global answer toggle AND per-card overrides
   useEffect(() => {
+    if (loadedPrefKey !== prefKey) return;
     try {
       const overridesObj: Record<string, boolean> = {};
       let count = 0;
@@ -339,6 +348,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   }, [
     prefKey,
+    loadedPrefKey,
     tab,
     subFilter,
     chapFilter,
@@ -352,12 +362,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const subjects = useMemo(() => stats.subjectTree.map((s) => s.sub), [stats.subjectTree]);
 
   useEffect(() => {
-    if (stats.subjectTree.length === 0) return;
+    if (loadedPrefKey !== prefKey || stats.subjectTree.length === 0) return;
     if (subFilter !== 'all' && !subjects.includes(subFilter)) {
       setSubFilter('all');
       setChapFilter('all');
     }
-  }, [subjects, subFilter, stats.subjectTree.length]);
+  }, [subjects, subFilter, stats.subjectTree.length, loadedPrefKey, prefKey]);
 
   const chapters = useMemo(() => {
     if (subFilter === 'all') {
@@ -369,11 +379,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [stats.subjectTree, subFilter]);
 
   useEffect(() => {
-    if (stats.subjectTree.length === 0) return;
+    if (loadedPrefKey !== prefKey || stats.subjectTree.length === 0) return;
     if (chapFilter !== 'all' && !chapters.includes(chapFilter)) {
       setChapFilter('all');
     }
-  }, [chapters, chapFilter, stats.subjectTree.length]);
+  }, [chapters, chapFilter, stats.subjectTree.length, loadedPrefKey, prefKey]);
 
   const perfMap = useMemo(() => computeQuestionPerfMap(data.history), [data.history]);
 
@@ -657,20 +667,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       if (hitGlobalIdx === -1) return;
       sess.lastHitId = hitId;
 
-      let nextCount = selectionRef.current.selectedIds.size;
-      setSelection((prev) => {
-        const updated = applyDragSelectionLive(
+      const nextSelected = applyRangeToBase(
+        sess.baseSet,
+        filteredIdsRef.current,
+        sess.startIdx,
+        hitGlobalIdx,
+        sess.mode,
+      );
+      setSelection((prev) =>
+        applyDragSelectionLive(
           prev,
           sess.baseSet,
           filteredIdsRef.current,
           sess.startIdx,
           hitGlobalIdx,
           sess.mode,
-        );
-        nextCount = updated.selectedIds.size;
-        return updated;
-      });
-      setDragBadge({ x: cx, y: cy, count: nextCount });
+        ),
+      );
+      setDragBadge({ x: cx, y: cy, count: nextSelected.size });
 
       // Proactively load more cards if dragging near the end of rendered window
       if (
@@ -687,7 +701,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         if (!sess || !sess.active) return;
         const delta = computeAutoScrollDelta(sess.clientY, 0, window.innerHeight, 60, 20);
         if (delta !== 0) {
-          window.scrollBy(0, delta);
+          window.scrollBy({ top: delta, behavior: 'instant' as ScrollBehavior });
           applyHitAtPointer(sess.clientX, sess.clientY);
         }
         sess.rafId = window.requestAnimationFrame(tick);

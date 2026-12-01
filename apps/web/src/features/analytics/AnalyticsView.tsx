@@ -54,32 +54,37 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       return 'all';
     }
   });
+  const [loadedScopeKey, setLoadedScopeKey] = useState(scopePrefKey);
   const [trendRange, setTrendRange] = useState<TrendRange>('7d');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   useEffect(() => {
+    if (loadedScopeKey === scopePrefKey) return;
     try {
       setSubScope(localStorage.getItem(scopePrefKey) || 'all');
     } catch {
       setSubScope('all');
     }
-  }, [scopePrefKey]);
+    setLoadedScopeKey(scopePrefKey);
+  }, [scopePrefKey, loadedScopeKey]);
 
   const subjects = useMemo(() => stats.subjectTree.map((s) => s.sub), [stats.subjectTree]);
 
   useEffect(() => {
+    if (loadedScopeKey !== scopePrefKey) return;
     if (subScope !== 'all' && subjects.length > 0 && !subjects.includes(subScope)) {
       setSubScope('all');
     }
-  }, [subScope, subjects]);
+  }, [subScope, subjects, loadedScopeKey, scopePrefKey]);
 
   useEffect(() => {
+    if (loadedScopeKey !== scopePrefKey) return;
     try {
       localStorage.setItem(scopePrefKey, subScope);
     } catch {
       // ignore
     }
-  }, [scopePrefKey, subScope]);
+  }, [scopePrefKey, loadedScopeKey, subScope]);
 
   const qMap = useMemo(() => new Map(data.questions.map((q) => [q.id, q])), [data.questions]);
 
