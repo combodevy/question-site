@@ -25,16 +25,30 @@ export const ToastHost: React.FC = () => {
       {toasts.map((t) => (
         <div
           key={t.id}
-          className={`pointer-events-auto flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl border shadow-lg text-xs font-medium leading-relaxed ${
+          role="status"
+          className={`pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border shadow-lg text-xs font-medium leading-relaxed ${
             t.leaving ? 'anim-toast-out pointer-events-none' : 'anim-toast-in'
           } ${STYLE_MAP[t.tone]}`}
         >
-          <span className="mt-0.5">{ICON_MAP[t.tone]}</span>
+          <span>{ICON_MAP[t.tone]}</span>
           <span className="flex-1 text-ink">{t.message}</span>
+          {t.action && (
+            <button
+              type="button"
+              data-testid="toast-action-btn"
+              onClick={() => {
+                t.action?.onClick();
+                dismissToast(t.id);
+              }}
+              className="px-2 py-1 rounded-lg bg-accent-soft text-accent hover:bg-accent hover:text-accent-fg font-semibold transition-colors flex-shrink-0 cursor-pointer"
+            >
+              {t.action.label}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => dismissToast(t.id)}
-            className="text-ink-muted hover:text-ink p-0.5"
+            className="text-ink-muted hover:text-ink p-0.5 flex-shrink-0 cursor-pointer"
             aria-label="Dismiss"
           >
             <X className="w-3.5 h-3.5" />

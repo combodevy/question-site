@@ -15,6 +15,8 @@ export type LibrarySortKey =
   | 'updated_desc'
   | 'sm2_due';
 
+export type MasteryFilter = 'all' | 'unattempted' | 'wrong' | 'correct';
+
 export interface QuestionPerfStat {
   attempts: number;
   correct: number;
@@ -22,6 +24,71 @@ export interface QuestionPerfStat {
   errRate: number | null;
   avgSec: number | null;
   dueAt: number;
+  lastCorrect: boolean | null;
+}
+
+export interface ParsedQuestionMeta {
+  difficulty: string | null;
+  topic: string | null;
+  rest: string;
+}
+
+export function parseQuestionMeta(rawDesc: string | null | undefined): ParsedQuestionMeta {
+  const text = String(rawDesc || '').trim();
+  if (!text) return { difficulty: null, topic: null, rest: '' };
+
+  let difficulty: string | null = null;
+  let topic: string | null = null;
+
+  // Split by common field delimiters (pipes, newlines, semicolons, slash between metadata tags)
+  const segments = text
+    .split(/(?:\r?\n|[|｜;；])+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const restParts: string[] = [];
+
+  for (const seg of segments) {
+    // Handle combined single-line "难度: Easy / 考查点: ..." or "Difficulty: Easy, Topic: ..."
+    const subParts = seg.split(/\s+\/\s+(?=(?:难度|Difficulty|考查点|考点|知识点|Learning Objective|AACSB|Topic|Skill)\s*[:：])/i);
+    for (const part of subParts) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+
+      const diffMatch = trimmed.match(/^(?:难度|Difficulty)\s*[:：]\s*(.+)$/i);
+      if (diffMatch && !difficulty) {
+        difficulty = diffMatch[1].trim();
+        continue;
+      }
+
+      const topicMatch = trimmed.match(
+        /^(?:考查点|考点|知识点|Learning Objective|LO|AACSB|Topic|Skill)\s*[:：]\s*(.+)$/i,
+      );
+      if (topicMatch && !topic) {
+        topic = topicMatch[1].trim();
+        continue;
+      }
+
+      restParts.push(trimmed);
+    }
+  }
+
+  return {
+    difficulty,
+    topic,
+    rest: restParts.join('\n'),
+  };
+}
+
+export function matchesMasteryFilter(
+  filter: MasteryFilter,
+  perf: QuestionPerfStat | undefined,
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'unattempted') return !perf || perf.attempts === 0;
+  if (filter === 'wrong') return Boolean(perf && perf.wrong > 0);
+  if (filter === 'correct') return Boolean(perf && perf.correct > 0);
+  return true;
 }
 
 export function isErrorRateSort(sortKey: LibrarySortKey): boolean {
@@ -61,6 +128,7 @@ export function computeQuestionPerfMap(history: HistoryEntry[]): Map<string, Que
       errRate,
       avgSec,
       dueAt: srs.dueAt ?? Number.MAX_SAFE_INTEGER,
+      lastCorrect: attempts > 0 ? Boolean(list[attempts - 1].r) : null,
     });
   }
   return out;
@@ -76,7 +144,16 @@ export function sortQuestions(
   sortKey: LibrarySortKey,
   perfMap: Map<string, QuestionPerfStat>,
 ): LocalQuestion[] {
-  if (sortKey === 'default') return list;
+  if (sortKey === 'default') {
+    // Group cleanly by subject + chapter in natural order so sticky chapter headers appear once per chapter
+    const copy = [...list];
+    copy.sort((a, b) => {
+      const subCmp = naturalCompare(a.sub, b.sub);
+      if (subCmp !== 0) return subCmp;
+      return naturalCompare(a.chap, b.chap);
+    });
+    return copy;
+  }
   const copy = [...list];
 
   if (sortKey === 'err_rate_desc') {

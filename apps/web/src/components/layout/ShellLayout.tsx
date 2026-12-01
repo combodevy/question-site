@@ -37,9 +37,11 @@ interface ShellLayoutProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   focusMode?: boolean;
+  wideMode?: boolean;
   totalQuestions?: number;
   dueCount?: number;
   todayAttempts?: number;
+  todayEnglishAttempts?: number;
   pendingWrongCount?: number;
   children: React.ReactNode;
 }
@@ -67,9 +69,11 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
   activeTab,
   onSelectTab,
   focusMode = false,
+  wideMode = false,
   totalQuestions = 0,
   dueCount = 0,
   todayAttempts = 0,
+  todayEnglishAttempts = 0,
   children,
 }) => {
   const { bi, lang } = useBi();
@@ -140,9 +144,9 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
       badge:
         dueCount > 0
           ? {
-              count: dueCount,
+              text: bi(`待复习 ${formatCompactCount(dueCount)}`, `Due ${formatCompactCount(dueCount)}`),
               tone: 'accent',
-              tooltip: bi(`${dueCount} 道待复习`, `${dueCount} due for review`),
+              tooltip: bi(`${dueCount} 道题已到复习时间（按间隔复习计划到期）`, `${dueCount} questions due for spaced repetition`),
             }
           : undefined,
     },
@@ -203,19 +207,21 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
     setTheme(isDarkActive ? 'light' : 'dark');
   };
 
+  const todayTotal = todayAttempts + todayEnglishAttempts;
   const fallbackTarget = Math.max(1, Number(defaultLimit) || 20);
   const progressDenominator = dailyGoal > 0 ? dailyGoal : fallbackTarget;
-  const progressPct = Math.min(100, Math.round((todayAttempts / progressDenominator) * 100));
-  const goalReached = dailyGoal > 0 && todayAttempts >= dailyGoal;
-  const progressTooltip =
-    dailyGoal > 0
-      ? goalReached
-        ? bi(`今日进度 ${todayAttempts} / ${dailyGoal}，目标已达成，点击继续练习`, `Today ${todayAttempts} / ${dailyGoal} - goal met, click to continue`)
-        : bi(`今日进度 ${todayAttempts} / ${dailyGoal}，点击前往练习`, `Today ${todayAttempts} / ${dailyGoal} - click to practice`)
-      : bi(
-          `今日已练 ${todayAttempts} 题，点击前往练习（可在账户与同步设置每日目标）`,
-          `${todayAttempts} practiced today - click to practice (set a daily goal in Account)`,
-        );
+  const progressPct = Math.min(100, Math.round((todayTotal / progressDenominator) * 100));
+  const goalReached = todayTotal >= progressDenominator;
+  const progressScopeCaption =
+    todayEnglishAttempts > 0
+      ? bi(`题库 ${todayAttempts} + 真题 ${todayEnglishAttempts}`, `Bank ${todayAttempts} + Eng ${todayEnglishAttempts}`)
+      : bi('含题库与真题交卷', 'Bank + English exams');
+  const progressTooltip = bi(
+    `今日进度 ${todayTotal} / ${progressDenominator}（题库 ${todayAttempts} 题，英语真题交卷 ${todayEnglishAttempts} 题）。${
+      dailyGoal > 0 ? '点击前往练习' : `当前按默认目标 ${progressDenominator} 题计算，可在账户与同步修改每日目标`
+    }`,
+    `Today ${todayTotal} / ${progressDenominator} (Bank ${todayAttempts}, English ${todayEnglishAttempts}). Click to practice.`,
+  );
 
   if (focusMode) {
     return (
@@ -509,16 +515,16 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
             >
               <div className="flex items-center justify-between gap-2 text-[12px] font-medium">
                 <span className="text-[#52525B] dark:text-[#94A3B8] group-hover:text-ink transition-colors duration-[120ms]">
-                  {dailyGoal > 0 ? bi('今日进度', 'Today Progress') : bi('今日已练', 'Practiced Today')}
+                  {bi('今日进度', 'Today Progress')}
                 </span>
                 <span className={`tabular-nums ${goalReached ? 'text-accent' : 'text-ink'}`}>
-                  {dailyGoal > 0 ? `${todayAttempts} / ${dailyGoal}` : bi(`${todayAttempts} 题`, `${todayAttempts} Qs`)}
+                  {todayTotal} / {progressDenominator}
                 </span>
               </div>
               <div
-                className="mt-2 h-1.5 w-full rounded-full bg-surface-muted overflow-hidden"
+                className="mt-1.5 h-1.5 w-full rounded-full bg-surface-muted overflow-hidden"
                 role="progressbar"
-                aria-valuenow={todayAttempts}
+                aria-valuenow={todayTotal}
                 aria-valuemin={0}
                 aria-valuemax={progressDenominator}
               >
@@ -526,6 +532,9 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
                   className="h-full rounded-full bg-accent transition-[width] duration-300 ease-out"
                   style={{ width: `${progressPct}%` }}
                 />
+              </div>
+              <div className="mt-1.5 text-[11px] text-[#52525B] dark:text-[#94A3B8] truncate tabular-nums">
+                {progressScopeCaption}
               </div>
             </button>
           )}
@@ -695,7 +704,13 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
           </div>
         )}
 
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7">
+        <main
+          className={`flex-1 w-full mx-auto ${
+            wideMode
+              ? 'max-w-[1440px] px-3 sm:px-5 py-3'
+              : 'max-w-6xl px-4 sm:px-6 lg:px-8 py-5 sm:py-7'
+          }`}
+        >
           {children}
         </main>
       </div>

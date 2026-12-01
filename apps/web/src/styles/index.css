@@ -166,6 +166,44 @@ html {
   background: rgba(220, 38, 38, 0.12);
   color: #DC2626;
 }
+.eng-blank-slot.active-blank {
+  border-style: solid;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 3px var(--accent);
+}
+
+@keyframes engFlashPulse {
+  0% {
+    background-color: var(--accent-soft);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: none;
+  }
+}
+
+.eng-para-flash {
+  animation: engFlashPulse 1.5s var(--ease-out);
+  border-radius: 0.5rem;
+}
+
+.eng-hl-mark {
+  background: rgba(250, 204, 21, 0.34);
+  border-radius: 0.25rem;
+  padding: 0 0.12rem;
+}
+
+.dark .eng-hl-mark {
+  background: rgba(250, 204, 21, 0.24);
+}
+
+.eng-ul-mark {
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
 
 @keyframes qsFadeIn {
   from {

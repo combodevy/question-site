@@ -296,34 +296,42 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <span>{bi('今日已刷', 'Today Answered')}</span>
             <Target className="w-3.5 h-3.5 text-accent" />
           </div>
-          <div className="flex items-baseline justify-between gap-2 mt-2">
-            <div className="text-2xl font-semibold text-ink tabular-nums">
-              {stats.todayAttempts}
-              {dailyGoal > 0 && (
-                <span className="text-xs font-normal text-ink-muted ml-1">/ {dailyGoal}</span>
-              )}
-            </div>
-            {dailyGoal > 0 && stats.todayAttempts >= dailyGoal && (
-              <Badge tone="success">{bi('已达标', 'Goal Met')}</Badge>
-            )}
-          </div>
-          {dailyGoal > 0 ? (
-            <div className="mt-2 h-1.5 w-full rounded-full bg-surface-muted overflow-hidden">
-              <div
-                className="h-full rounded-full bg-accent transition-all duration-500 ease-out"
-                style={{ width: `${Math.min(100, Math.round((stats.todayAttempts / dailyGoal) * 100))}%` }}
-              />
-            </div>
-          ) : (
-            <div className="text-[11px] text-ink-muted mt-1">
-              {stats.todayAttempts > 0
-                ? bi(
-                    `正确 ${Math.round((stats.todayCorrect / stats.todayAttempts) * 100)}%`,
-                    `${Math.round((stats.todayCorrect / stats.todayAttempts) * 100)}% accurate`,
-                  )
-                : bi('今日尚未作答', 'No attempts yet')}
-            </div>
-          )}
+          {(() => {
+            const todayTotal = stats.todayAttempts + stats.todayEnglishAttempts;
+            const goalTarget = dailyGoal > 0 ? dailyGoal : Math.max(1, Number(defaultLimit) || 20);
+            return (
+              <>
+                <div className="flex items-baseline justify-between gap-2 mt-2">
+                  <div className="text-2xl font-semibold text-ink tabular-nums">
+                    {todayTotal}
+                    <span className="text-xs font-normal text-ink-muted ml-1">/ {goalTarget}</span>
+                  </div>
+                  {todayTotal >= goalTarget && (
+                    <Badge tone="success">{bi('已达标', 'Goal Met')}</Badge>
+                  )}
+                </div>
+                <div className="mt-2 h-1.5 w-full rounded-full bg-surface-muted overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-accent transition-all duration-500 ease-out"
+                    style={{ width: `${Math.min(100, Math.round((todayTotal / goalTarget) * 100))}%` }}
+                  />
+                </div>
+                <div className="text-[11px] text-ink-muted mt-1 tabular-nums">
+                  {stats.todayEnglishAttempts > 0
+                    ? bi(
+                        `题库 ${stats.todayAttempts} 题，真题 ${stats.todayEnglishAttempts} 题`,
+                        `Bank ${stats.todayAttempts}, English ${stats.todayEnglishAttempts}`,
+                      )
+                    : stats.todayAttempts > 0
+                      ? bi(
+                          `正确 ${Math.round((stats.todayCorrect / stats.todayAttempts) * 100)}%（含真题交卷）`,
+                          `${Math.round((stats.todayCorrect / stats.todayAttempts) * 100)}% accurate`,
+                        )
+                      : bi('含题库与真题交卷', 'Includes Bank & English exams')}
+                </div>
+              </>
+            );
+          })()}
         </Card>
 
         <Card padding="sm" className="anim-stagger card-hover" style={{ '--stagger-i': 2 } as React.CSSProperties}>

@@ -3,11 +3,17 @@ import i18n, { LANG_STORAGE_KEY } from '@/i18n';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastItem {
   id: string;
   message: string;
   tone: 'info' | 'success' | 'warning' | 'error';
   leaving?: boolean;
+  action?: ToastAction;
 }
 
 export interface DialogState {
@@ -106,7 +112,11 @@ interface UiState {
   setAutoNextOnCorrect: (enabled: boolean) => void;
   setDailyGoal: (goal: number) => void;
   setDefaultLimit: (limit: DefaultLimitPref) => void;
-  pushToast: (message: string, tone?: ToastItem['tone']) => void;
+  pushToast: (
+    message: string,
+    tone?: ToastItem['tone'],
+    opts?: { action?: ToastAction; durationMs?: number },
+  ) => void;
   dismissToast: (id: string) => void;
   confirm: (opts: {
     title?: string;
@@ -205,12 +215,15 @@ export const useUiStore = create<UiState>((set, get) => ({
     set({ lang });
   },
 
-  pushToast: (message, tone = 'info') => {
+  pushToast: (message, tone = 'info', opts) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    set((s) => ({ toasts: [...s.toasts.slice(-4), { id, message, tone }] }));
+    const duration = opts?.durationMs ?? (opts?.action ? 5200 : 3800);
+    set((s) => ({
+      toasts: [...s.toasts.slice(-4), { id, message, tone, action: opts?.action }],
+    }));
     setTimeout(() => {
       get().dismissToast(id);
-    }, 3800);
+    }, duration);
   },
 
   dismissToast: (id) => {

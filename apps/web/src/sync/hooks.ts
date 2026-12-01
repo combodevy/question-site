@@ -91,6 +91,7 @@ export interface StudyStats {
   starredIds: Set<string>;
   todayAttempts: number;
   todayCorrect: number;
+  todayEnglishAttempts: number;
   streakDays: number;
   totalAttempts: number;
   accuracyPercent: number;
@@ -205,6 +206,27 @@ export function useStudyStats(data: LiveStudySnapshot): StudyStats {
 
     const todayBucket = dayAttemptMap.get(todayKey) || { attempts: 0, correct: 0 };
 
+    // Count English past paper questions submitted today (isolated from bank history / SM-2)
+    let todayEnglishAttempts = 0;
+    for (const ep of data.englishProgressMap.values()) {
+      if (!ep.result || typeof ep.result !== 'object') continue;
+      const r = ep.result as {
+        ts?: number;
+        total?: number;
+        attempts?: Array<{ ts?: number; answeredCount?: number; total?: number }>;
+      };
+      if (Array.isArray(r.attempts) && r.attempts.length > 0) {
+        for (const att of r.attempts) {
+          if (typeof att?.ts === 'number' && localDayKey(att.ts) === todayKey) {
+            todayEnglishAttempts += Number(att.answeredCount ?? att.total) || 0;
+          }
+        }
+      } else if (typeof r.ts === 'number' && localDayKey(r.ts) === todayKey) {
+        const ansCount = Object.keys(ep.answers || {}).length;
+        todayEnglishAttempts += ansCount > 0 ? ansCount : Number(r.total) || 0;
+      }
+    }
+
     // Subject -> chapter tree
     const subMap = new Map<string, Map<string, LocalQuestion[]>>();
     for (const q of data.questions) {
@@ -255,6 +277,7 @@ export function useStudyStats(data: LiveStudySnapshot): StudyStats {
       starredIds,
       todayAttempts: todayBucket.attempts,
       todayCorrect: todayBucket.correct,
+      todayEnglishAttempts,
       streakDays,
       totalAttempts,
       accuracyPercent: totalAttempts > 0 ? Math.round((totalCorrect / totalAttempts) * 100) : 0,

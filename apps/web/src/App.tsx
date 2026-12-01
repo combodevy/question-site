@@ -45,6 +45,7 @@ const AuthenticatedApp: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<NavTab>(readInitialTab);
   const [libJump, setLibJump] = useState<{ sub: string; chap: string; nonce: number } | null>(null);
+  const [englishExamActive, setEnglishExamActive] = useState(false);
 
   // Shared modals & drawer state
   const [editorState, setEditorState] = useState<{
@@ -88,9 +89,11 @@ const AuthenticatedApp: React.FC = () => {
       activeTab={activeTab}
       onSelectTab={selectTab}
       focusMode={quizActive}
+      wideMode={!quizActive && activeTab === 'english' && englishExamActive}
       totalQuestions={stats.totalQuestions}
       dueCount={stats.dueCount}
       todayAttempts={stats.todayAttempts}
+      todayEnglishAttempts={stats.todayEnglishAttempts}
       pendingWrongCount={stats.visibleMistakeIds.size}
     >
       {quizActive ? (
@@ -140,7 +143,9 @@ const AuthenticatedApp: React.FC = () => {
               onInspectQuestion={(q) => setInspectQ(q)}
             />
           )}
-          {activeTab === 'english' && <EnglishView data={data} />}
+          {activeTab === 'english' && (
+            <EnglishView data={data} onExamModeChange={setEnglishExamActive} />
+          )}
           {activeTab === 'profile' && <ProfileView data={data} stats={stats} />}
         </div>
       )}
