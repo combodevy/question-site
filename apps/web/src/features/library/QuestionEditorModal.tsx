@@ -12,6 +12,7 @@ import { getSyncEngine } from '@/sync/engine';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { Modal } from '@/components/ui/Modal';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 import { Button } from '@/components/ui/Button';
 
 interface QuestionEditorModalProps {
@@ -304,17 +305,19 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
           </div>
           <div>
             <label className="block text-xs font-medium text-ink-muted mb-1">{bi('题型', 'Type')}</label>
-            <select
+            <CustomSelect
+              fullWidth
+              ariaLabel={bi('题型', 'Type')}
               value={type}
-              onChange={(e) => handleTypeSwitch(e.target.value as QuestionType)}
-              className="w-full h-9 px-2.5 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
-            >
-              <option value="mcq">{bi('单选题 (mcq)', 'Single Choice')}</option>
-              <option value="multi">{bi('多选题 (multi)', 'Multiple Choice')}</option>
-              <option value="tf">{bi('判断题 (tf)', 'True / False')}</option>
-              <option value="fill">{bi('填空题 (fill)', 'Fill in Blank')}</option>
-              <option value="qa">{bi('问答题 (qa)', 'Q&A / Subjective')}</option>
-            </select>
+              onChange={(v) => handleTypeSwitch(v as QuestionType)}
+              options={[
+                { value: 'mcq', label: bi('单选题 (mcq)', 'Single Choice') },
+                { value: 'multi', label: bi('多选题 (multi)', 'Multiple Choice') },
+                { value: 'tf', label: bi('判断题 (tf)', 'True / False') },
+                { value: 'fill', label: bi('填空题 (fill)', 'Fill in Blank') },
+                { value: 'qa', label: bi('问答题 (qa)', 'Q&A / Subjective') },
+              ]}
+            />
           </div>
         </div>
 

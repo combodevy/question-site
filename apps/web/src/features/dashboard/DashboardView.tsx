@@ -298,24 +298,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           {(() => {
             const todayTotal = stats.todayAttempts + stats.todayEnglishAttempts;
-            const goalTarget = dailyGoal > 0 ? dailyGoal : Math.max(1, Number(defaultLimit) || 20);
+            const hasGoal = dailyGoal > 0;
             return (
               <>
                 <div className="flex items-baseline justify-between gap-2 mt-2">
                   <div className="text-2xl font-semibold text-ink tabular-nums">
                     {todayTotal}
-                    <span className="text-xs font-normal text-ink-muted ml-1">/ {goalTarget}</span>
+                    {hasGoal && (
+                      <span className="text-xs font-normal text-ink-muted ml-1">/ {dailyGoal}</span>
+                    )}
                   </div>
-                  {todayTotal >= goalTarget && (
+                  {hasGoal && todayTotal >= dailyGoal && (
                     <Badge tone="success">{bi('已达标', 'Goal Met')}</Badge>
                   )}
                 </div>
-                <div className="mt-2 h-1.5 w-full rounded-full bg-surface-muted overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-accent transition-all duration-500 ease-out"
-                    style={{ width: `${Math.min(100, Math.round((todayTotal / goalTarget) * 100))}%` }}
-                  />
-                </div>
+                {hasGoal && (
+                  <div className="mt-2 h-1.5 w-full rounded-full bg-surface-muted overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-accent transition-all duration-500 ease-out"
+                      style={{ width: `${Math.min(100, Math.round((todayTotal / dailyGoal) * 100))}%` }}
+                    />
+                  </div>
+                )}
                 <div className="text-[11px] text-ink-muted mt-1 tabular-nums">
                   {stats.todayEnglishAttempts > 0
                     ? bi(

@@ -5,6 +5,7 @@ import { exportBankJson, openPrintableSheet } from '@/lib/parsers';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { Modal } from '@/components/ui/Modal';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 import { Button } from '@/components/ui/Button';
 
 interface PrintExportModalProps {
@@ -63,18 +64,16 @@ export const PrintExportModal: React.FC<PrintExportModalProps> = ({
       <div className="space-y-4">
         <div>
           <label className="block text-xs font-medium text-ink-muted mb-1.5">{bi('导出范围', 'Scope')}</label>
-          <select
+          <CustomSelect
+            fullWidth
+            ariaLabel={bi('导出范围', 'Scope')}
             value={scopeSub}
-            onChange={(e) => setScopeSub(e.target.value)}
-            className="w-full h-9 px-2.5 rounded-xl bg-canvas border border-line text-sm text-ink outline-none"
-          >
-            <option value="all">{bi(`全部科目 (${questions.length} 题)`, `All Subjects (${questions.length})`)}</option>
-            {subjects.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
+            onChange={setScopeSub}
+            options={[
+              { value: 'all', label: bi(`全部科目 (${questions.length} 题)`, `All Subjects (${questions.length})`) },
+              ...subjects.map((s) => ({ value: s, label: s })),
+            ]}
+          />
         </div>
 
         <div className="space-y-2 text-sm">

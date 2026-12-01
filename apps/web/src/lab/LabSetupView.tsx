@@ -34,6 +34,7 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 
 interface LabSetupViewProps {
   data: LiveLabSnapshot;
@@ -505,42 +506,48 @@ export const LabSetupView: React.FC<LabSetupViewProps> = ({ data, stats }) => {
                 <label className="block text-xs font-medium text-ink-muted mb-1.5">
                   {bi('题型筛选', 'Question Type')}
                 </label>
-                <select
+                <CustomSelect
+                  fullWidth
+                  testId="lab-setup-type-select"
+                  ariaLabel={bi('题型筛选', 'Question Type')}
                   value={typeFilter}
-                  onChange={(e) => {
-                    const v = e.target.value as 'all' | QuestionType;
+                  onChange={(raw) => {
+                    const v = raw as 'all' | QuestionType;
                     setTypeFilter(v);
                     persistPrefs(selectedChaps, seenChaps, mode, v, limit);
                   }}
-                  className="w-full h-9 px-2.5 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent transition-colors"
-                >
-                  <option value="all">{bi('全部题型', 'All Types')}</option>
-                  <option value="mcq">{bi('单选题', 'Single Choice')}</option>
-                  <option value="multi">{bi('多选题', 'Multiple Choice')}</option>
-                  <option value="tf">{bi('判断题', 'True / False')}</option>
-                  <option value="fill">{bi('填空题', 'Fill in Blank')}</option>
-                  <option value="qa">{bi('问答题', 'Q&A')}</option>
-                </select>
+                  options={[
+                    { value: 'all', label: bi('全部题型', 'All Types') },
+                    { value: 'mcq', label: bi('单选题', 'Single Choice') },
+                    { value: 'multi', label: bi('多选题', 'Multiple Choice') },
+                    { value: 'tf', label: bi('判断题', 'True / False') },
+                    { value: 'fill', label: bi('填空题', 'Fill in Blank') },
+                    { value: 'qa', label: bi('问答题', 'Q&A') },
+                  ]}
+                />
               </div>
               <div>
                 <label className="block text-xs font-medium text-ink-muted mb-1.5">
                   {bi('本组题数', 'Session Size')}
                 </label>
-                <select
+                <CustomSelect
+                  fullWidth
+                  testId="lab-setup-limit-select"
+                  ariaLabel={bi('本组题数', 'Session Size')}
                   value={limit}
-                  onChange={(e) => {
-                    const v = e.target.value as SetupLimit;
+                  onChange={(raw) => {
+                    const v = raw as SetupLimit;
                     setLimit(v);
                     persistPrefs(selectedChaps, seenChaps, mode, typeFilter, v);
                   }}
-                  className="w-full h-9 px-2.5 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent transition-colors"
-                >
-                  <option value="10">10 {bi('题', 'Q')}</option>
-                  <option value="20">20 {bi('题', 'Q')}</option>
-                  <option value="30">30 {bi('题', 'Q')}</option>
-                  <option value="50">50 {bi('题', 'Q')}</option>
-                  <option value="all">{bi('全部', 'All')}</option>
-                </select>
+                  options={[
+                    { value: '10', label: `10 ${bi('题', 'Q')}` },
+                    { value: '20', label: `20 ${bi('题', 'Q')}` },
+                    { value: '30', label: `30 ${bi('题', 'Q')}` },
+                    { value: '50', label: `50 ${bi('题', 'Q')}` },
+                    { value: 'all', label: bi('全部', 'All') },
+                  ]}
+                />
               </div>
             </div>
 
@@ -613,21 +620,25 @@ export const LabSetupView: React.FC<LabSetupViewProps> = ({ data, stats }) => {
               <div className="p-2.5 rounded-xl bg-canvas/70 border border-line space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-ink">{bi('把握度标记', 'Confidence Tag')}</span>
-                  <select
+                  <CustomSelect
+                    size="sm"
+                    align="right"
+                    testId="lab-confidence-mode-select"
+                    ariaLabel={bi('把握度标记', 'Confidence Tag')}
                     value={settings.confidenceMode}
-                    data-testid="lab-confidence-mode-select"
-                    onChange={(e) =>
+                    onChange={(raw) =>
                       updateStrategySetting(
                         'confidenceMode',
-                        e.target.value as LabSettings['confidenceMode'],
+                        raw as LabSettings['confidenceMode'],
                       )
                     }
-                    className="h-7 px-2 rounded-lg bg-surface border border-line text-xs text-ink outline-none focus:border-accent"
-                  >
-                    <option value="off">{bi('关闭', 'Off')}</option>
-                    <option value="quick">{bi('快捷标记 (默认)', 'Quick (Default)')}</option>
-                    <option value="required">{bi('每题必选', 'Required')}</option>
-                  </select>
+                    triggerClassName="bg-surface"
+                    options={[
+                      { value: 'off', label: bi('关闭', 'Off') },
+                      { value: 'quick', label: bi('快捷标记 (默认)', 'Quick (Default)') },
+                      { value: 'required', label: bi('每题必选', 'Required') },
+                    ]}
+                  />
                 </div>
                 <p className="text-[11px] text-ink-muted">
                   {bi(

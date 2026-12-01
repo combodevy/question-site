@@ -14,6 +14,7 @@ import {
   Shield,
   SlidersHorizontal,
   Sun,
+  Target,
   UserCircle2,
 } from 'lucide-react';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -86,7 +87,6 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
     sidebarCollapsed,
     toggleSidebarCollapsed,
     dailyGoal,
-    defaultLimit,
   } = useUiStore();
   const [reauthOpen, setReauthOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -208,20 +208,22 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
   };
 
   const todayTotal = todayAttempts + todayEnglishAttempts;
-  const fallbackTarget = Math.max(1, Number(defaultLimit) || 20);
-  const progressDenominator = dailyGoal > 0 ? dailyGoal : fallbackTarget;
-  const progressPct = Math.min(100, Math.round((todayTotal / progressDenominator) * 100));
-  const goalReached = todayTotal >= progressDenominator;
+  const hasGoal = dailyGoal > 0;
+  const progressPct = hasGoal ? Math.min(100, Math.round((todayTotal / dailyGoal) * 100)) : 0;
+  const goalReached = hasGoal && todayTotal >= dailyGoal;
   const progressScopeCaption =
     todayEnglishAttempts > 0
       ? bi(`题库 ${todayAttempts} + 真题 ${todayEnglishAttempts}`, `Bank ${todayAttempts} + Eng ${todayEnglishAttempts}`)
       : bi('含题库与真题交卷', 'Bank + English exams');
-  const progressTooltip = bi(
-    `今日进度 ${todayTotal} / ${progressDenominator}（题库 ${todayAttempts} 题，英语真题交卷 ${todayEnglishAttempts} 题）。${
-      dailyGoal > 0 ? '点击前往练习' : `当前按默认目标 ${progressDenominator} 题计算，可在账户与同步修改每日目标`
-    }`,
-    `Today ${todayTotal} / ${progressDenominator} (Bank ${todayAttempts}, English ${todayEnglishAttempts}). Click to practice.`,
-  );
+  const progressTooltip = hasGoal
+    ? bi(
+        `今日进度 ${todayTotal} / ${dailyGoal}（题库 ${todayAttempts} 题，英语真题交卷 ${todayEnglishAttempts} 题），点击前往练习`,
+        `Today ${todayTotal} / ${dailyGoal} (Bank ${todayAttempts}, English ${todayEnglishAttempts}). Click to practice.`,
+      )
+    : bi(
+        `今日已练 ${todayTotal} 题（题库 ${todayAttempts} 题，英语真题交卷 ${todayEnglishAttempts} 题，未设每日目标）。点击前往练习`,
+        `${todayTotal} practiced today (no daily goal set). Click to practice.`,
+      );
 
   if (focusMode) {
     return (
@@ -304,7 +306,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
     } rounded-[10px] text-[14px] font-medium transition-[background-color,color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985] ${
       active
         ? 'bg-accent-soft text-accent'
-        : 'text-[#374151] dark:text-[#CBD5E1] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80'
+        : 'text-[#374151] dark:text-[#CBD5E1] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted'
     }`;
 
     const iconClass = `w-5 h-5 flex-shrink-0 transition-colors duration-[120ms] ${
@@ -393,7 +395,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
         data-collapsed={sidebarCollapsed ? 'true' : 'false'}
         aria-label={bi('侧边导航栏', 'Sidebar navigation')}
         className={`hidden md:flex md:flex-col md:fixed md:inset-y-0 bg-surface border-r border-line/90 z-30 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          sidebarCollapsed ? 'md:w-[68px]' : 'md:w-[240px] lg:w-[248px]'
+          sidebarCollapsed ? 'md:w-[68px]' : 'md:w-[216px] lg:w-[244px]'
         }`}
       >
         {/* User Profile Header & Collapse Control */}
@@ -410,7 +412,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
             onClick={() => setSwitcherOpen(true)}
             title={bi('切换账号', 'Switch account')}
             aria-label={bi('切换账号', 'Switch account')}
-            className={`sidebar-focus group flex items-center gap-2.5 min-w-0 rounded-[10px] p-1.5 hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 transition-[background-color,color] duration-[120ms] cursor-pointer ${
+            className={`sidebar-focus group flex items-center gap-2.5 min-w-0 rounded-[10px] p-1.5 hover:bg-[#F3F4F6] dark:hover:bg-surface-muted transition-[background-color,color] duration-[120ms] cursor-pointer ${
               sidebarCollapsed ? 'justify-center w-10 h-10 p-0' : 'flex-1 text-left'
             }`}
           >
@@ -445,7 +447,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
             title={collapseTitle}
             aria-label={collapseLabel}
             aria-expanded={!sidebarCollapsed}
-            className="sidebar-focus w-8 h-8 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 flex items-center justify-center transition-[background-color,color] duration-[120ms] flex-shrink-0 cursor-pointer"
+            className="sidebar-focus w-8 h-8 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted flex items-center justify-center transition-[background-color,color] duration-[120ms] flex-shrink-0 cursor-pointer"
           >
             {sidebarCollapsed ? (
               <PanelLeftOpen className="w-5 h-5" strokeWidth={1.75} />
@@ -478,31 +480,35 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
               onClick={() => onSelectTab('setup')}
               title={progressTooltip}
               aria-label={progressTooltip}
-              className="sidebar-focus w-10 h-10 mx-auto rounded-[10px] bg-canvas hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 border border-line/80 flex items-center justify-center transition-[background-color,border-color] duration-[120ms] cursor-pointer"
+              className="sidebar-focus w-10 h-10 mx-auto rounded-[10px] bg-canvas hover:bg-[#F3F4F6] dark:hover:bg-surface-muted border border-line/80 flex items-center justify-center transition-[background-color,border-color] duration-[120ms] cursor-pointer"
             >
-              <svg className="w-5 h-5 -rotate-90" viewBox="0 0 20 20" aria-hidden="true">
-                <circle
-                  cx="10"
-                  cy="10"
-                  r={ringRadius}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  className="text-line"
-                />
-                <circle
-                  cx="10"
-                  cy="10"
-                  r={ringRadius}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeDasharray={ringCircumference}
-                  strokeDashoffset={ringOffset}
-                  className="text-accent transition-[stroke-dashoffset] duration-300 ease-out"
-                />
-              </svg>
+              {hasGoal ? (
+                <svg className="w-5 h-5 -rotate-90" viewBox="0 0 20 20" aria-hidden="true">
+                  <circle
+                    cx="10"
+                    cy="10"
+                    r={ringRadius}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    className="text-line"
+                  />
+                  <circle
+                    cx="10"
+                    cy="10"
+                    r={ringRadius}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeDasharray={ringCircumference}
+                    strokeDashoffset={ringOffset}
+                    className="text-accent transition-[stroke-dashoffset] duration-300 ease-out"
+                  />
+                </svg>
+              ) : (
+                <Target className="w-5 h-5 text-[#6B7280] dark:text-[#94A3B8]" strokeWidth={1.75} />
+              )}
             </button>
           ) : (
             <button
@@ -511,29 +517,31 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
               onClick={() => onSelectTab('setup')}
               title={progressTooltip}
               aria-label={progressTooltip}
-              className="sidebar-focus group w-full rounded-[10px] bg-canvas hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 border border-line/80 px-3 py-2.5 text-left transition-[background-color,border-color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985]"
+              className="sidebar-focus group w-full rounded-[10px] bg-canvas hover:bg-[#F3F4F6] dark:hover:bg-surface-muted border border-line/80 px-3 py-2.5 text-left transition-[background-color,border-color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985]"
             >
               <div className="flex items-center justify-between gap-2 text-[12px] font-medium">
                 <span className="text-[#52525B] dark:text-[#94A3B8] group-hover:text-ink transition-colors duration-[120ms]">
-                  {bi('今日进度', 'Today Progress')}
+                  {hasGoal ? bi('今日进度', 'Today Progress') : bi('今日已练', 'Practiced Today')}
                 </span>
                 <span className={`tabular-nums ${goalReached ? 'text-accent' : 'text-ink'}`}>
-                  {todayTotal} / {progressDenominator}
+                  {hasGoal ? `${todayTotal} / ${dailyGoal}` : bi(`${todayTotal} 题`, `${todayTotal} Qs`)}
                 </span>
               </div>
-              <div
-                className="mt-1.5 h-1.5 w-full rounded-full bg-surface-muted overflow-hidden"
-                role="progressbar"
-                aria-valuenow={todayTotal}
-                aria-valuemin={0}
-                aria-valuemax={progressDenominator}
-              >
+              {hasGoal && (
                 <div
-                  className="h-full rounded-full bg-accent transition-[width] duration-300 ease-out"
-                  style={{ width: `${progressPct}%` }}
-                />
-              </div>
-              <div className="mt-1.5 text-[11px] text-[#52525B] dark:text-[#94A3B8] truncate tabular-nums">
+                  className="mt-1.5 h-1.5 w-full rounded-full bg-surface-muted overflow-hidden"
+                  role="progressbar"
+                  aria-valuenow={todayTotal}
+                  aria-valuemin={0}
+                  aria-valuemax={dailyGoal}
+                >
+                  <div
+                    className="h-full rounded-full bg-accent transition-[width] duration-300 ease-out"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+              )}
+              <div className="mt-1 text-[11px] text-[#52525B] dark:text-[#94A3B8] truncate tabular-nums">
                 {progressScopeCaption}
               </div>
             </button>
@@ -549,7 +557,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
                 aria-label={sidebarCollapsed ? bi('管理控制台', 'Admin Console') : undefined}
                 className={`sidebar-focus group w-full h-10 flex items-center ${
                   sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3'
-                } rounded-[10px] text-[14px] font-medium text-[#374151] dark:text-[#CBD5E1] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 transition-[background-color,color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985]`}
+                } rounded-[10px] text-[14px] font-medium text-[#374151] dark:text-[#CBD5E1] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted transition-[background-color,color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985]`}
               >
                 <Shield
                   className="w-5 h-5 flex-shrink-0 text-[#6B7280] dark:text-[#94A3B8] group-hover:text-ink transition-colors duration-[120ms]"
@@ -570,7 +578,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
                   title={langTooltip}
                   aria-label={langTooltip}
                   onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-                  className="sidebar-focus w-10 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
+                  className="sidebar-focus w-10 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
                 >
                   <Globe className="w-5 h-5" strokeWidth={1.75} />
                 </button>
@@ -580,7 +588,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
                   onClick={toggleDark}
                   title={themeTooltip}
                   aria-label={themeTooltip}
-                  className="sidebar-focus w-10 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
+                  className="sidebar-focus w-10 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
                 >
                   {isDarkActive ? (
                     <Sun className="w-5 h-5" strokeWidth={1.75} />
@@ -597,7 +605,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
                   title={langTooltip}
                   aria-label={langTooltip}
                   onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-                  className="sidebar-focus flex-1 h-9 px-2.5 rounded-[10px] text-[13px] font-medium text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 inline-flex items-center justify-center gap-2 transition-[background-color,color] duration-[120ms] cursor-pointer"
+                  className="sidebar-focus flex-1 h-9 px-2.5 rounded-[10px] text-[13px] font-medium text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center gap-2 transition-[background-color,color] duration-[120ms] cursor-pointer"
                 >
                   <Globe className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} />
                   <span className="inline-flex items-center gap-1">
@@ -617,7 +625,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
                   onClick={toggleDark}
                   title={themeTooltip}
                   aria-label={themeTooltip}
-                  className="sidebar-focus w-9 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer flex-shrink-0"
+                  className="sidebar-focus w-9 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer flex-shrink-0"
                 >
                   {isDarkActive ? (
                     <Sun className="w-5 h-5" strokeWidth={1.75} />
@@ -686,8 +694,8 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 
       {/* Main Content Area */}
       <div
-        className={`flex-1 flex flex-col min-w-0 pb-20 md:pb-8 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          sidebarCollapsed ? 'md:pl-[68px]' : 'md:pl-[240px] lg:pl-[248px]'
+        className={`flex-1 flex flex-col min-w-0 pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-8 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          sidebarCollapsed ? 'md:pl-[68px]' : 'md:pl-[216px] lg:pl-[244px]'
         }`}
       >
         {sessionExpired && (
@@ -718,7 +726,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
       {/* Mobile Bottom Dock */}
       <nav
         aria-label={bi('底部导航', 'Bottom navigation')}
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface border-t border-line shadow-[0_-2px_10px_rgba(0,0,0,0.06)] grid grid-cols-6 px-1 py-1.5"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur border-t border-line shadow-[0_-2px_10px_rgba(0,0,0,0.06)] grid grid-cols-6 px-1 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
       >
         {mobileNavItems.map((item) => {
           const active = activeTab === item.key;

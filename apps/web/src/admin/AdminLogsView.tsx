@@ -5,6 +5,7 @@ import { useUiStore } from '@/store/useUiStore';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 
 export const AdminLogsView: React.FC = () => {
   const pushToast = useUiStore((s) => s.pushToast);
@@ -39,16 +40,20 @@ export const AdminLogsView: React.FC = () => {
           <p className="text-xs text-ink-muted mt-0.5">最近 100 条用户同步流与客户端异常上报</p>
         </div>
         <div className="flex items-center gap-2">
-          <select
+          <CustomSelect
+            size="sm"
+            align="right"
+            ariaLabel="过滤日志状态"
             value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            className="h-8 px-2.5 rounded-lg bg-surface border border-line text-xs text-ink"
-          >
-            <option value="all">全部状态 ({logs.length})</option>
-            <option value="success">success</option>
-            <option value="conflict">conflict</option>
-            <option value="client-error">client-error</option>
-          </select>
+            onChange={setFilter}
+            triggerClassName="bg-surface"
+            options={[
+              { value: 'all', label: `全部状态 (${logs.length})` },
+              { value: 'success', label: 'success' },
+              { value: 'conflict', label: 'conflict' },
+              { value: 'client-error', label: 'client-error' },
+            ]}
+          />
           <Button size="sm" variant="outline" loading={loading} onClick={() => void load()}>
             <RefreshCw className="w-3.5 h-3.5" />
             刷新

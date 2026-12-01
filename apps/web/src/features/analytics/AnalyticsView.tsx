@@ -25,6 +25,7 @@ import { localDayKey, naturalCompare } from '@/lib/text';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { QuestionPreviewBlock } from '@/components/ui/QuestionPreviewBlock';
 
@@ -431,18 +432,17 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             </button>
           </div>
 
-          <select
+          <CustomSelect
+            ariaLabel={bi('科目视角', 'Subject Scope')}
             value={subScope}
-            onChange={(e) => setSubScope(e.target.value)}
-            className="h-9 px-3 rounded-xl bg-surface border border-line text-xs font-medium text-ink outline-none"
-          >
-            <option value="all">{bi('全部科目视角', 'All Subjects')}</option>
-            {subjects.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
+            onChange={setSubScope}
+            highlightWhenNot="all"
+            triggerClassName="bg-surface font-medium"
+            options={[
+              { value: 'all', label: bi('全部科目视角', 'All Subjects') },
+              ...subjects.map((s) => ({ value: s, label: s })),
+            ]}
+          />
         </div>
       </div>
 

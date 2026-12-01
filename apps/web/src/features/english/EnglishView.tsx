@@ -9,7 +9,6 @@ import {
   Flag,
   Highlighter,
   History as HistoryIcon,
-  KeyRound,
   Pause,
   Play,
   RotateCcw,
@@ -46,7 +45,7 @@ import {
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
-import { Modal } from '@/components/ui/Modal';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 
 type EngCat = 'cet4' | 'cet6' | 'kaoyan';
 type TimerMode = 'off' | 'up' | 'down';
@@ -115,8 +114,6 @@ const CATS: Array<{ key: EngCat; zh: string; en: string }> = [
   { key: 'kaoyan', zh: '考研英语', en: 'Graduate' },
 ];
 
-const CUSTOM_KEYS_STORAGE = 'qs_eng_answers';
-
 function cleanWord(s: unknown): string {
   return String(s ?? '')
     .split('\n')[0]
@@ -151,37 +148,6 @@ function reflowPassage(text: string): string {
     outParas.push(out);
   }
   return outParas.join('\n\n');
-}
-
-function parseKeyText(text: string): Record<string, string> {
-  const res: Record<string, string> = {};
-  const range = /(\d{1,3})\s*[-–—~]\s*(\d{1,3})\s*[,，:：]?\s*([A-Oa-o][A-Oa-o\s]*)/g;
-  let m: RegExpExecArray | null;
-  while ((m = range.exec(text)) !== null) {
-    const a = parseInt(m[1], 10);
-    const b = parseInt(m[2], 10);
-    const letters = m[3].replace(/\s+/g, '').toUpperCase().split('');
-    if (b >= a && b - a + 1 === letters.length) {
-      for (let i = 0; i < letters.length; i++) res[String(a + i)] = letters[i];
-    }
-  }
-  const single = /(\d{1,3})\s*[.、)）:：]?\s*([A-Oa-o])(?![A-Za-z])/g;
-  while ((m = single.exec(text)) !== null) {
-    const no = parseInt(m[1], 10);
-    if (!(String(no) in res) && no >= 1 && no <= 99) res[String(no)] = m[2].toUpperCase();
-  }
-  return res;
-}
-
-function readCustomKeys(): Record<string, Record<string, string>> {
-  try {
-    return JSON.parse(localStorage.getItem(CUSTOM_KEYS_STORAGE) || '{}') as Record<
-      string,
-      Record<string, string>
-    >;
-  } catch {
-    return {};
-  }
 }
 
 function applyPassageAnnotations(
@@ -228,7 +194,6 @@ export const EnglishView: React.FC<{
   const [builtinKeys, setBuiltinKeys] = useState<Record<string, Record<string, string>> | null>(null);
   const [indexCache, setIndexCache] = useState<Partial<Record<EngCat, PaperMeta[]>>>({});
   const [loadingList, setLoadingList] = useState(false);
-  const [customKeys, setCustomKeys] = useState<Record<string, Record<string, string>>>(() => readCustomKeys());
 
   const [sess, setSess] = useState<ActiveSession | null>(null);
   const [activeQNo, setActiveQNo] = useState<number | null>(null);
@@ -237,7 +202,7 @@ export const EnglishView: React.FC<{
 
   // Reading preferences & helpers
   const [psgFont, setPsgFont] = useState<number>(() => readEnglishFontSize(15));
-  const [psgMobileOpen, setPsgMobileOpen] = useState(false);
+  const [mobilePane, setMobilePane] = useState<'passage' | 'questions'>('passage');
   const [highlightsMap, setHighlightsMap] = useState<Record<string, PassageHighlight[]>>({});
   const [selectionPopup, setSelectionPopup] = useState<{
     text: string;
@@ -263,10 +228,6 @@ export const EnglishView: React.FC<{
   const [countdownLimitSec, setCountdownLimitSec] = useState(40 * 60);
   const [countdownAlerted, setCountdownAlerted] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
-
-  // Custom answer key modal
-  const [keyModalPaper, setKeyModalPaper] = useState<PaperMeta | null>(null);
-  const [keyInputText, setKeyInputText] = useState('');
 
   // Auto-collapse sidebar while taking an exam, restore on exit
   const prevSidebarCollapsedRef = useRef<boolean | null>(null);
@@ -371,12 +332,8 @@ export const EnglishView: React.FC<{
   }, [cat, indexCache, bi, pushToast]);
 
   const effectiveKey = useCallback(
-    (paperId: string): Record<string, string> => {
-      const b = builtinKeys?.[paperId] || {};
-      const m = customKeys[paperId] || {};
-      return { ...b, ...m };
-    },
-    [builtinKeys, customKeys],
+    (paperId: string): Record<string, string> => builtinKeys?.[paperId] || {},
+    [builtinKeys],
   );
 
   const persistSession = useCallback(
@@ -512,7 +469,7 @@ export const EnglishView: React.FC<{
       setShowResultReport(Boolean(saved?.graded && saved?.result));
       setSelectionPopup(null);
       setWordLookup(null);
-      setPsgMobileOpen(false);
+      setMobilePane('passage');
       setTimerMode('off');
       setTimerRunning(false);
       setElapsedSec(0);
@@ -605,7 +562,7 @@ export const EnglishView: React.FC<{
 
   // Keyboard answering (A-O, Arrow keys / Tab, Backspace / Delete)
   useEffect(() => {
-    if (!sess || sess.graded || showResultReport || keyModalPaper) return;
+    if (!sess || sess.graded || showResultReport) return;
     const secQs = sess.questions.filter((q) => q.sec === sess.curSec);
     if (!secQs.length) return;
 
@@ -650,7 +607,7 @@ export const EnglishView: React.FC<{
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sess, showResultReport, keyModalPaper, activeQNo, selectQuestion, clearBlank, assignAnswer]);
+  }, [sess, showResultReport, activeQNo, selectQuestion, clearBlank, assignAnswer]);
 
   const handleExitPaper = async () => {
     if (!sess) return;
@@ -963,7 +920,12 @@ export const EnglishView: React.FC<{
             key={`${no}-${m.index}`}
             type="button"
             data-eng-blank={no}
-            onClick={() => selectQuestion(no, { scrollPassage: false })}
+            onClick={() => {
+              selectQuestion(no, { scrollPassage: false });
+              if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                setMobilePane('questions');
+              }
+            }}
             className={`eng-blank-slot${letter ? ' filled' : ''}${gradeCls}${activeCls}`}
             title={letter ? `Q${no}: ${letter}. ${word}` : `Q${no}`}
           >
@@ -1379,21 +1341,24 @@ export const EnglishView: React.FC<{
                   <>
                     <span className="font-mono font-semibold tabular-nums px-1">{timerDisplay}</span>
                     {timerMode === 'down' && (
-                      <select
-                        aria-label={bi('倒计时长', 'Countdown duration')}
-                        value={Math.round(countdownLimitSec / 60)}
-                        onChange={(e) => {
-                          setCountdownLimitSec(Number(e.target.value) * 60);
+                      <CustomSelect
+                        size="xs"
+                        align="right"
+                        ariaLabel={bi('倒计时长', 'Countdown duration')}
+                        value={String(Math.round(countdownLimitSec / 60))}
+                        onChange={(v) => {
+                          setCountdownLimitSec(Number(v) * 60);
                           setElapsedSec(0);
                           setCountdownAlerted(false);
                         }}
-                        className="bg-transparent text-[11px] text-ink-muted outline-none cursor-pointer"
-                      >
-                        <option value={30}>30m</option>
-                        <option value={40}>40m</option>
-                        <option value={60}>60m</option>
-                        <option value={120}>120m</option>
-                      </select>
+                        triggerClassName="border-none bg-transparent hover:bg-surface-muted px-1.5"
+                        options={[
+                          { value: '30', label: '30m' },
+                          { value: '40', label: '40m' },
+                          { value: '60', label: '60m' },
+                          { value: '120', label: '120m' },
+                        ]}
+                      />
                     )}
                     <button
                       type="button"
@@ -1487,10 +1452,10 @@ export const EnglishView: React.FC<{
             })}
           </div>
 
-          {/* Question Number Navigator Strip (answered / unanswered / flagged) */}
+          {/* Question Number Navigator Strip (scrollable on phone, wraps cleanly on iPad/Desktop) */}
           <div
             data-testid="eng-q-navigator"
-            className="flex flex-wrap items-center gap-1"
+            className="flex flex-nowrap md:flex-wrap items-center gap-1 overflow-x-auto max-w-full pb-1 md:pb-0 custom-scroll"
             aria-label={bi('题号导航条', 'Question navigator')}
           >
             {secQs.map((q) => {
@@ -1535,25 +1500,45 @@ export const EnglishView: React.FC<{
           </div>
         </div>
 
-        {/* Fixed-Height Split-Pane Workspace */}
+        {/* Mobile-only Passage / Questions Switcher */}
+        {curPsg && (
+          <div className="md:hidden grid grid-cols-2 p-1 rounded-xl bg-surface-muted/85 border border-line">
+            <button
+              type="button"
+              onClick={() => setMobilePane('passage')}
+              className={`py-1.5 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                mobilePane === 'passage' ? 'bg-surface text-ink shadow-sm' : 'text-[#52525B] dark:text-[#94A3B8]'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              {bi('文章 Passage', 'Passage')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobilePane('questions')}
+              className={`py-1.5 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                mobilePane === 'questions' ? 'bg-surface text-ink shadow-sm' : 'text-[#52525B] dark:text-[#94A3B8]'
+              }`}
+            >
+              {bi(`答题区 (${secQs.length} 题)`, `Questions (${secQs.length})`)}
+            </button>
+          </div>
+        )}
+
+        {/* Fixed-Height Split-Pane Workspace (Side-by-side on iPad & Desktop, Tab-switched on Phone) */}
         <div
           className={`flex-1 min-h-0 ${
             curPsg ? 'grid grid-cols-1 md:grid-cols-12 gap-4' : 'flex flex-col'
           }`}
         >
-          {/* Left Column: Full-Height Passage Only (Word Bank moved to Right Column!) */}
+          {/* Left Column: Full-Height Passage Only */}
           {curPsg && (
-            <>
-              <div className="md:hidden">
-                <Button variant="secondary" className="w-full" onClick={() => setPsgMobileOpen(true)}>
-                  <BookOpen className="w-4 h-4" />
-                  {bi('展开阅读文章 / 选词空位', 'Open Reading Passage')}
-                </Button>
-              </div>
-              <Card
-                padding="md"
-                className="hidden md:flex md:col-span-6 flex-col h-full min-h-0 relative overflow-hidden"
-              >
+            <Card
+              padding="md"
+              className={`${
+                mobilePane === 'passage' ? 'flex' : 'hidden'
+              } md:flex md:col-span-6 flex-col h-[68vh] md:h-full min-h-0 relative overflow-hidden`}
+            >
                 <div className="flex-shrink-0 flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-line">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-semibold text-ink-muted">
@@ -1730,13 +1715,16 @@ export const EnglishView: React.FC<{
                   />
                 </div>
               </Card>
-            </>
           )}
 
           {/* Right Column: Independent Internal Scroll */}
           <div
             ref={rightPaneRef}
-            className={`${curPsg ? 'md:col-span-6' : ''} h-full min-h-0 overflow-y-auto custom-scroll pr-1 space-y-3`}
+            className={`${
+              curPsg
+                ? `${mobilePane === 'questions' ? 'block' : 'hidden'} md:block md:col-span-6`
+                : 'block'
+            } md:h-full min-h-0 md:overflow-y-auto custom-scroll md:pr-1 space-y-3`}
           >
             {isCloze ? (
               /* Cloze Right Pane: Q26-Q35 Slots on Top + Word Bank Directly Below! */
@@ -1854,7 +1842,7 @@ export const EnglishView: React.FC<{
                         {bi('允许重复选用，右侧数字表示已选用于哪些题', 'Reusable; badges show assigned questions')}
                       </span>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-2 xl:grid-cols-3 gap-1.5">
                       {curSecMeta.words.map((word, idx) => {
                         const letter = String.fromCharCode(65 + idx);
                         const usedNos = wordUsageMap.get(letter) || [];
@@ -2046,40 +2034,6 @@ export const EnglishView: React.FC<{
             )}
           </div>
         </div>
-
-        {/* Mobile Passage Drawer */}
-        {curPsg && psgMobileOpen && (
-          <div className="fixed inset-0 z-50 md:hidden flex flex-col bg-surface">
-            <div className="px-4 py-3 border-b border-line flex items-center justify-between">
-              <span className="text-sm font-semibold text-ink">{bi('文章 Passage', 'Passage')}</span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => changeFontSize(-1)}
-                  className="px-2 py-0.5 rounded border border-line text-xs text-ink-muted"
-                >
-                  A-
-                </button>
-                <button
-                  type="button"
-                  onClick={() => changeFontSize(1)}
-                  className="px-2 py-0.5 rounded border border-line text-xs text-ink-muted"
-                >
-                  A+
-                </button>
-                <button type="button" onClick={() => setPsgMobileOpen(false)} className="p-1 text-ink-muted">
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-            <div
-              className="flex-1 overflow-y-auto p-4 font-serif leading-relaxed whitespace-pre-line text-ink"
-              style={{ fontSize: `${psgFont}px` }}
-            >
-              {renderPassageContent()}
-            </div>
-          </div>
-        )}
       </div>
     );
   }
@@ -2188,23 +2142,6 @@ export const EnglishView: React.FC<{
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 flex-shrink-0">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            const cur = customKeys[p.id] || {};
-                            setKeyInputText(
-                              Object.keys(cur)
-                                .sort((a, b) => Number(a) - Number(b))
-                                .map((no) => `${no}. ${cur[no]}`)
-                                .join('  '),
-                            );
-                            setKeyModalPaper(p);
-                          }}
-                          title={bi('自定义答案速录', 'Custom Answer Key')}
-                        >
-                          <KeyRound className="w-3.5 h-3.5" />
-                        </Button>
                         <Button size="sm" variant="primary" onClick={() => void openPaper(p)}>
                           {isInProgress
                             ? bi('继续', 'Resume')
@@ -2221,75 +2158,6 @@ export const EnglishView: React.FC<{
           ))}
         </div>
       )}
-
-      {/* Custom Key Modal */}
-      <Modal
-        open={Boolean(keyModalPaper)}
-        onClose={() => setKeyModalPaper(null)}
-        title={bi('答案速录（本地覆盖层）', 'Custom Answer Key')}
-        subtitle={keyModalPaper?.title}
-        size="sm"
-        footer={
-          keyModalPaper && (
-            <>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="text-red-500"
-                onClick={() => {
-                  const next = { ...customKeys };
-                  delete next[keyModalPaper.id];
-                  setCustomKeys(next);
-                  try {
-                    localStorage.setItem(CUSTOM_KEYS_STORAGE, JSON.stringify(next));
-                  } catch {
-                    // ignore
-                  }
-                  setKeyModalPaper(null);
-                  pushToast(bi('已清除自定义答案', 'Cleared custom keys'), 'info');
-                }}
-              >
-                {bi('清除', 'Clear')}
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => {
-                  const parsed = parseKeyText(keyInputText);
-                  if (!Object.keys(parsed).length) {
-                    pushToast(bi('未识别到有效题号与字母（例如 26-30 CADBE 或 26. A）', 'No valid keys recognized'), 'warning');
-                    return;
-                  }
-                  const next = { ...customKeys, [keyModalPaper.id]: parsed };
-                  setCustomKeys(next);
-                  try {
-                    localStorage.setItem(CUSTOM_KEYS_STORAGE, JSON.stringify(next));
-                  } catch {
-                    // ignore
-                  }
-                  setKeyModalPaper(null);
-                  pushToast(bi(`已保存 ${Object.keys(parsed).length} 条答案`, 'Saved custom keys'), 'success');
-                }}
-              >
-                {bi('保存', 'Save')}
-              </Button>
-            </>
-          )
-        }
-      >
-        <div className="space-y-2">
-          <p className="text-xs text-ink-muted">
-            {bi('支持 "26-30 CADBE" 与 "26. A" 格式混排。', 'Supports "26-30 CADBE" and "26. A".')}
-          </p>
-          <textarea
-            rows={5}
-            value={keyInputText}
-            onChange={(e) => setKeyInputText(e.target.value)}
-            placeholder="26-30 CADBE&#10;31-35 DACBD"
-            className="w-full p-3 rounded-xl bg-canvas border border-line font-mono text-xs text-ink outline-none focus:border-accent"
-          />
-        </div>
-      </Modal>
     </div>
   );
 };

@@ -20,6 +20,7 @@ import { matchesSearchQuery, naturalCompare } from '@/lib/text';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { QuestionPreviewBlock } from '@/components/ui/QuestionPreviewBlock';
 
@@ -199,18 +200,17 @@ export const LabMistakesView: React.FC<LabMistakesViewProps> = ({ data, stats })
                 className="w-full h-9 pl-8 pr-3 rounded-xl bg-canvas border border-line text-xs text-ink outline-none focus:border-accent transition-colors"
               />
             </div>
-            <select
+            <CustomSelect
+              testId="lab-mistakes-sub-select"
+              ariaLabel={bi('科目筛选', 'Filter by subject')}
               value={subFilter}
-              onChange={(e) => setSubFilter(e.target.value)}
-              className="h-9 px-2.5 rounded-xl bg-canvas border border-line text-xs text-ink outline-none focus:border-accent"
-            >
-              <option value="all">{bi('全部科目', 'All Subjects')}</option>
-              {subjects.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
+              onChange={setSubFilter}
+              highlightWhenNot="all"
+              options={[
+                { value: 'all', label: bi('全部科目', 'All Subjects') },
+                ...subjects.map((s) => ({ value: s, label: s })),
+              ]}
+            />
           </div>
         </div>
       </Card>

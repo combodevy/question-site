@@ -29,6 +29,7 @@ import { useBi } from '@/i18n/useBi';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 
 interface ImportCenterModalProps {
   open: boolean;
@@ -341,14 +342,17 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
         {pasteMode && (
           <div className="p-4 rounded-xl border border-line bg-canvas/60 space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <select
+              <CustomSelect
+                fullWidth
+                ariaLabel={bi('解析格式', 'Parse Format')}
                 value={parseKind}
-                onChange={(e) => setParseKind(e.target.value as 'json' | 'text')}
-                className="h-9 px-2.5 rounded-lg bg-surface border border-line text-xs text-ink outline-none"
-              >
-                <option value="json">{bi('JSON 题库（宽松容错）', 'JSON Format (Loose)')}</option>
-                <option value="text">{bi('纯文本试卷（编号 + 答案：）', 'Plain Text Exam')}</option>
-              </select>
+                onChange={(v) => setParseKind(v as 'json' | 'text')}
+                triggerClassName="bg-surface rounded-lg"
+                options={[
+                  { value: 'json', label: bi('JSON 题库（宽松容错）', 'JSON Format (Loose)') },
+                  { value: 'text', label: bi('纯文本试卷（编号 + 答案：）', 'Plain Text Exam') },
+                ]}
+              />
               <input
                 value={defaultSub}
                 onChange={(e) => setDefaultSub(e.target.value)}

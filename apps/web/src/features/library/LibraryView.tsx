@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
-  Check,
   CheckSquare,
   ChevronDown,
   Download,
@@ -28,7 +27,7 @@ import {
 import { parseFillBlanks, type Question, type QuestionType } from '@qs/shared';
 import type { LocalQuestion } from '@/db';
 import type { LiveStudySnapshot, StudyStats } from '@/sync/hooks';
-import { useAnimatedPresence } from '@/hooks/useAnimatedPresence';
+import { useAnimatedPresence, useLastValue } from '@/hooks/useAnimatedPresence';
 import { getSyncEngine } from '@/sync/engine';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useQuizStore } from '@/store/useQuizStore';
@@ -49,6 +48,7 @@ import { exportBankJson } from '@/lib/parsers';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { MediaContent } from '@/components/ui/MediaContent';
 import { HighlightedText } from '@/components/ui/HighlightedText';
@@ -76,8 +76,6 @@ interface StoredLibraryPrefs {
   chap?: string;
   type?: 'all' | QuestionType;
   mastery?: MasteryFilter;
-  difficulty?: string;
-  topic?: string;
   sort?: LibrarySortKey;
   showAllAnswers?: boolean;
   cardAnswerOverrides?: Record<string, boolean>;
@@ -105,101 +103,6 @@ function readLibraryPrefs(key: string): StoredLibraryPrefs {
   }
 }
 
-interface FilterDropdownProps {
-  value: string;
-  options: Array<{ value: string; label: string }>;
-  onChange: (value: string) => void;
-  ariaLabel: string;
-  testId?: string;
-  maxWidthClass?: string;
-}
-
-const FilterDropdown: React.FC<FilterDropdownProps> = ({
-  value,
-  options,
-  onChange,
-  ariaLabel,
-  testId,
-  maxWidthClass = 'max-w-[175px]',
-}) => {
-  const [open, setOpen] = useState(false);
-  const { mounted, phase } = useAnimatedPresence(open, 150);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
-
-  const currentLabel = options.find((o) => o.value === value)?.label || options[0]?.label || '';
-  const active = value !== 'all';
-
-  return (
-    <div className="relative" ref={wrapRef}>
-      <button
-        type="button"
-        data-testid={testId}
-        aria-label={ariaLabel}
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className={`h-9 px-2.5 rounded-xl border text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-          active
-            ? 'border-accent/60 bg-accent-soft/45 text-accent font-medium'
-            : 'border-line bg-canvas text-ink hover:bg-surface-muted'
-        }`}
-      >
-        <span className={`truncate ${maxWidthClass}`}>{currentLabel}</span>
-        <ChevronDown
-          className={`w-3.5 h-3.5 text-ink-muted flex-shrink-0 transition-transform duration-150 ${
-            open ? 'rotate-180' : ''
-          }`}
-        />
-      </button>
-
-      {mounted && (
-        <div
-          className={`absolute left-0 mt-1.5 min-w-[160px] max-w-[260px] rounded-xl bg-surface border border-line shadow-xl py-1 z-40 max-h-64 overflow-y-auto custom-scroll ${
-            phase === 'exit' ? 'anim-dropdown-out pointer-events-none' : 'anim-dropdown-in'
-          }`}
-        >
-          {options.map((opt) => {
-            const isSel = opt.value === value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => {
-                  onChange(opt.value);
-                  setOpen(false);
-                }}
-                className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                  isSel
-                    ? 'bg-accent-soft text-accent font-medium'
-                    : 'text-ink hover:bg-surface-muted'
-                }`}
-              >
-                <span className="truncate">{opt.label}</span>
-                {isSel && <Check className="w-3.5 h-3.5 flex-shrink-0" />}
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-};
-
 export const LibraryView: React.FC<LibraryViewProps> = ({
   data,
   stats,
@@ -212,7 +115,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 }) => {
   const { bi } = useBi();
   const user = useAuthStore((s) => s.user);
-  const { confirm, prompt, pushToast } = useUiStore();
+  const { confirm, prompt, pushToast, sidebarCollapsed } = useUiStore();
   const startSession = useQuizStore((s) => s.startSession);
 
   const prefKey = `qs_v2_library_prefs_${user?.id || 'anon'}`;
@@ -235,8 +138,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       ? initialPrefs.mastery
       : 'all',
   );
-  const [difficultyFilter, setDifficultyFilter] = useState(initialPrefs.difficulty || 'all');
-  const [topicFilter, setTopicFilter] = useState(initialPrefs.topic || 'all');
   const [sortBy, setSortBy] = useState<LibrarySortKey>(
     initialPrefs.sort && VALID_SORTS.includes(initialPrefs.sort) ? initialPrefs.sort : 'default',
   );
@@ -261,35 +162,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const { mounted: moreMounted, phase: morePhase } = useAnimatedPresence(moreOpen, 150);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
-  // Custom Grouped Sort Dropdown
-  const [sortOpen, setSortOpen] = useState(false);
-  const { mounted: sortMounted, phase: sortPhase } = useAnimatedPresence(sortOpen, 150);
-  const sortMenuRef = useRef<HTMLDivElement | null>(null);
-
   // Multi-select & Batch move modal
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const { mounted: batchBarMounted, phase: batchBarPhase } = useAnimatedPresence(
+    selectedIds.size > 0,
+    200,
+  );
+  const lastSelectedCount = useLastValue(selectedIds.size > 0 ? selectedIds.size : null) || 0;
   const [moveOpen, setMoveOpen] = useState(false);
   const [moveSub, setMoveSub] = useState('');
   const [moveChap, setMoveChap] = useState('');
   const [keepOriginalChap, setKeepOriginalChap] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
 
-  // Close More & Sort dropdowns on outside click / Escape
+  // Close More dropdown on outside click / Escape
   useEffect(() => {
-    if (!moreOpen && !sortOpen) return;
+    if (!moreOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (moreOpen && moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
         setMoreOpen(false);
-      }
-      if (sortOpen && sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
-        setSortOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMoreOpen(false);
-        setSortOpen(false);
-      }
+      if (e.key === 'Escape') setMoreOpen(false);
     };
     window.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey);
@@ -297,7 +192,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [moreOpen, sortOpen]);
+  }, [moreOpen]);
 
   // Sync external jumps from BankManagerModal
   useEffect(() => {
@@ -312,7 +207,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // Reset rendered window whenever active filter criteria change
   useEffect(() => {
     setVisibleCount(INITIAL_BATCH);
-  }, [tab, subFilter, chapFilter, typeFilter, masteryFilter, difficultyFilter, topicFilter, query, sortBy]);
+  }, [tab, subFilter, chapFilter, typeFilter, masteryFilter, query, sortBy]);
 
   // Persist library preferences including global answer toggle AND per-card overrides
   useEffect(() => {
@@ -330,8 +225,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         chap: chapFilter,
         type: typeFilter,
         mastery: masteryFilter,
-        difficulty: difficultyFilter,
-        topic: topicFilter,
         sort: sortBy,
         showAllAnswers,
         cardAnswerOverrides: overridesObj,
@@ -347,8 +240,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     chapFilter,
     typeFilter,
     masteryFilter,
-    difficultyFilter,
-    topicFilter,
     sortBy,
     showAllAnswers,
     cardAnswerOverrides,
@@ -375,44 +266,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const perfMap = useMemo(() => computeQuestionPerfMap(data.history), [data.history]);
 
-  // Pre-parse difficulty & knowledge point metadata from q.d once
+  // Pre-parse explanation metadata from q.d so redundant difficulty/topic metadata lines are stripped cleanly
   const metaMap = useMemo(() => {
     const map = new Map<string, ParsedQuestionMeta>();
     for (const q of data.questions) map.set(q.id, parseQuestionMeta(q.d));
     for (const q of data.trashQuestions) map.set(q.id, parseQuestionMeta(q.d));
     return map;
   }, [data.questions, data.trashQuestions]);
-
-  const availableDifficulties = useMemo(() => {
-    const set = new Set<string>();
-    for (const q of data.questions) {
-      const d = metaMap.get(q.id)?.difficulty;
-      if (d) set.add(d);
-    }
-    return Array.from(set).sort(naturalCompare);
-  }, [data.questions, metaMap]);
-
-  const availableTopics = useMemo(() => {
-    const set = new Set<string>();
-    for (const q of data.questions) {
-      if (subFilter !== 'all' && q.sub !== subFilter) continue;
-      const t = metaMap.get(q.id)?.topic;
-      if (t) set.add(t);
-    }
-    return Array.from(set).sort(naturalCompare);
-  }, [data.questions, metaMap, subFilter]);
-
-  useEffect(() => {
-    if (difficultyFilter !== 'all' && availableDifficulties.length > 0 && !availableDifficulties.includes(difficultyFilter)) {
-      setDifficultyFilter('all');
-    }
-  }, [availableDifficulties, difficultyFilter]);
-
-  useEffect(() => {
-    if (topicFilter !== 'all' && availableTopics.length > 0 && !availableTopics.includes(topicFilter)) {
-      setTopicFilter('all');
-    }
-  }, [availableTopics, topicFilter]);
 
   const hiddenMistakeCount = useMemo(() => {
     let n = 0;
@@ -438,9 +298,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       if (masteryFilter !== 'all' && !matchesMasteryFilter(masteryFilter, perfMap.get(item.id))) {
         return false;
       }
-      const meta = metaMap.get(item.id);
-      if (difficultyFilter !== 'all' && meta?.difficulty !== difficultyFilter) return false;
-      if (topicFilter !== 'all' && meta?.topic !== topicFilter) return false;
       if (qLower) {
         const hay = `${item.q}\n${item.o.join('\n')}\n${item.a}\n${item.d}\n${item.sub}\n${item.chap}`;
         if (!matchesSearchQuery(hay, qLower)) return false;
@@ -448,19 +305,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       return true;
     });
     return sortQuestions(matched, sortBy, perfMap);
-  }, [
-    baseList,
-    subFilter,
-    chapFilter,
-    typeFilter,
-    masteryFilter,
-    difficultyFilter,
-    topicFilter,
-    query,
-    sortBy,
-    perfMap,
-    metaMap,
-  ]);
+  }, [baseList, subFilter, chapFilter, typeFilter, masteryFilter, query, sortBy, perfMap]);
 
   const visibleItems = useMemo(
     () => filteredList.slice(0, visibleCount),
@@ -586,11 +431,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setSelectedIds(allSelected ? new Set() : new Set(filteredList.map((q) => q.id)));
   };
 
-  const selectLoadedOnly = () => {
-    if (visibleItems.length === 0) return;
-    setSelectedIds(new Set(visibleItems.map((q) => q.id)));
-  };
-
   const invertVisibleSelection = () => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -657,20 +497,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       clear: () => setMasteryFilter('all'),
     });
   }
-  if (difficultyFilter !== 'all') {
-    activeFilterChips.push({
-      key: 'difficulty',
-      label: bi(`难度: ${difficultyFilter}`, `Difficulty: ${difficultyFilter}`),
-      clear: () => setDifficultyFilter('all'),
-    });
-  }
-  if (topicFilter !== 'all') {
-    activeFilterChips.push({
-      key: 'topic',
-      label: bi(`考查点: ${topicFilter}`, `Topic: ${topicFilter}`),
-      clear: () => setTopicFilter('all'),
-    });
-  }
 
   const hasActiveFilter = activeFilterChips.length > 0;
 
@@ -680,52 +506,43 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setChapFilter('all');
     setTypeFilter('all');
     setMasteryFilter('all');
-    setDifficultyFilter('all');
-    setTopicFilter('all');
     setVisibleCount(INITIAL_BATCH);
   };
 
   // Grouped Sort Options (Item II.6)
-  const sortGroups: Array<{
-    groupLabel: string;
-    options: Array<{ key: LibrarySortKey; label: string }>;
-  }> = [
+  const sortGroups = [
     {
-      groupLabel: bi('默认与复习', 'Default & Review'),
+      label: bi('默认与复习', 'Default & Review'),
       options: [
-        { key: 'default', label: bi('默认顺序（按章节分组）', 'Default (By Chapter)') },
-        { key: 'sm2_due', label: bi('复习到期优先 (SM-2)', 'Due for Review (SM-2)') },
+        { value: 'default', label: bi('默认顺序（按章节分组）', 'Default (By Chapter)') },
+        { value: 'sm2_due', label: bi('复习到期优先 (SM-2)', 'Due for Review (SM-2)') },
       ],
     },
     {
-      groupLabel: bi('错误相关', 'Mistakes'),
+      label: bi('错误相关', 'Mistakes'),
       options: [
-        { key: 'err_rate_desc', label: bi('错误率：高到低', 'Error Rate: High-Low') },
-        { key: 'err_rate_asc', label: bi('错误率：低到高', 'Error Rate: Low-High') },
-        { key: 'err_count_desc', label: bi('错题次数最多', 'Most Mistakes') },
+        { value: 'err_rate_desc', label: bi('错误率：高到低', 'Error Rate: High-Low') },
+        { value: 'err_rate_asc', label: bi('错误率：低到高', 'Error Rate: Low-High') },
+        { value: 'err_count_desc', label: bi('错题次数最多', 'Most Mistakes') },
       ],
     },
     {
-      groupLabel: bi('作答次数', 'Attempts'),
+      label: bi('作答次数', 'Attempts'),
       options: [
-        { key: 'attempts_desc', label: bi('作答次数多到少', 'Attempts: High-Low') },
-        { key: 'attempts_asc', label: bi('作答次数少到多', 'Attempts: Low-High') },
+        { value: 'attempts_desc', label: bi('作答次数多到少', 'Attempts: High-Low') },
+        { value: 'attempts_asc', label: bi('作答次数少到多', 'Attempts: Low-High') },
       ],
     },
     {
-      groupLabel: bi('字母与其他', 'Alphabetical & Other'),
+      label: bi('字母与其他', 'Alphabetical & Other'),
       options: [
-        { key: 'alpha_asc', label: bi('首字母 A 到 Z', 'Alpha A-Z') },
-        { key: 'alpha_desc', label: bi('首字母 Z 到 A', 'Alpha Z-A') },
-        { key: 'ans_asc', label: bi('按答案排序', 'By Answer') },
-        { key: 'updated_desc', label: bi('最近编辑', 'Recently Edited') },
+        { value: 'alpha_asc', label: bi('首字母 A 到 Z', 'Alpha A-Z') },
+        { value: 'alpha_desc', label: bi('首字母 Z 到 A', 'Alpha Z-A') },
+        { value: 'ans_asc', label: bi('按答案排序', 'By Answer') },
+        { value: 'updated_desc', label: bi('最近编辑', 'Recently Edited') },
       ],
     },
   ];
-
-  const currentSortLabel =
-    sortGroups.flatMap((g) => g.options).find((o) => o.key === sortBy)?.label ||
-    bi('默认顺序', 'Default');
 
   const selectedQuestions = useMemo(
     () => filteredList.filter((q) => selectedIds.has(q.id)),
@@ -1157,9 +974,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Subject */}
-            <FilterDropdown
+            <CustomSelect
               ariaLabel={bi('科目筛选', 'Filter by subject')}
               value={subFilter}
+              highlightWhenNot="all"
               onChange={(v) => {
                 setSubFilter(v);
                 setChapFilter('all');
@@ -1171,9 +989,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             />
 
             {/* Chapter */}
-            <FilterDropdown
+            <CustomSelect
               ariaLabel={bi('章节筛选', 'Filter by chapter')}
               value={chapFilter}
+              highlightWhenNot="all"
               onChange={setChapFilter}
               options={[
                 { value: 'all', label: bi('全部章节', 'All Chapters') },
@@ -1182,9 +1001,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             />
 
             {/* Type */}
-            <FilterDropdown
+            <CustomSelect
               ariaLabel={bi('题型筛选', 'Filter by type')}
               value={typeFilter}
+              highlightWhenNot="all"
               onChange={(v) => setTypeFilter(v as 'all' | QuestionType)}
               options={[
                 { value: 'all', label: bi('全部题型', 'All Types') },
@@ -1196,11 +1016,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               ]}
             />
 
-            {/* Mastery Status Filter (Item II.5) */}
-            <FilterDropdown
+            {/* Mastery Status Filter */}
+            <CustomSelect
               testId="lib-mastery-filter"
               ariaLabel={bi('掌握情况筛选', 'Filter by mastery')}
               value={masteryFilter}
+              highlightWhenNot="all"
               onChange={(v) => setMasteryFilter(v as MasteryFilter)}
               options={[
                 { value: 'all', label: bi('掌握情况', 'Mastery') },
@@ -1210,90 +1031,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               ]}
             />
 
-            {/* Difficulty Filter (shown dynamically when metadata exists) */}
-            {availableDifficulties.length > 0 && (
-              <FilterDropdown
-                testId="lib-difficulty-filter"
-                ariaLabel={bi('难度筛选', 'Filter by difficulty')}
-                value={difficultyFilter}
-                onChange={setDifficultyFilter}
-                options={[
-                  { value: 'all', label: bi('全部难度', 'All Difficulty') },
-                  ...availableDifficulties.map((d) => ({ value: d, label: d })),
-                ]}
-              />
-            )}
-
-            {/* Knowledge Point / Topic Filter (shown dynamically when metadata exists) */}
-            {availableTopics.length > 0 && (
-              <FilterDropdown
-                testId="lib-topic-filter"
-                ariaLabel={bi('考查点筛选', 'Filter by topic')}
-                value={topicFilter}
-                onChange={setTopicFilter}
-                options={[
-                  { value: 'all', label: bi('全部考查点', 'All Topics') },
-                  ...availableTopics.map((t) => ({ value: t, label: t })),
-                ]}
-              />
-            )}
-
-            {/* Custom Grouped Sort Dropdown (Item II.6) */}
-            <div className="relative" ref={sortMenuRef}>
-              <button
-                type="button"
-                data-testid="library-sort-trigger"
-                onClick={() => setSortOpen((v) => !v)}
-                className={`h-9 px-2.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  sortBy !== 'default'
-                    ? 'border-accent/60 bg-accent-soft/45 text-accent'
-                    : 'border-line bg-canvas text-ink hover:bg-surface-muted'
-                }`}
-              >
-                <ArrowUpDown className="w-3.5 h-3.5 flex-shrink-0" />
-                <span className="max-w-[140px] truncate">{currentSortLabel}</span>
-                <ChevronDown className={`w-3.5 h-3.5 text-ink-muted transition-transform duration-150 ${sortOpen ? 'rotate-180' : ''}`} />
-              </button>
-
-              {sortMounted && (
-                <div
-                  data-testid="library-sort-dropdown"
-                  className={`absolute right-0 mt-1.5 w-56 rounded-xl bg-surface border border-line shadow-xl py-1.5 z-40 max-h-[70vh] overflow-y-auto custom-scroll ${
-                    sortPhase === 'exit' ? 'anim-dropdown-out pointer-events-none' : 'anim-dropdown-in'
-                  }`}
-                >
-                  {sortGroups.map((group, gIdx) => (
-                    <div key={group.groupLabel} className={gIdx > 0 ? 'mt-1 pt-1 border-t border-line/70' : ''}>
-                      <div className="px-3 py-1 text-[11px] font-medium text-[#6B7280] dark:text-[#94A3B8]">
-                        {group.groupLabel}
-                      </div>
-                      {group.options.map((opt) => {
-                        const active = sortBy === opt.key;
-                        return (
-                          <button
-                            key={opt.key}
-                            type="button"
-                            data-testid={`library-sort-opt-${opt.key}`}
-                            onClick={() => {
-                              setSortBy(opt.key);
-                              setSortOpen(false);
-                            }}
-                            className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                              active
-                                ? 'bg-accent-soft text-accent font-medium'
-                                : 'text-ink hover:bg-surface-muted'
-                            }`}
-                          >
-                            <span className="truncate">{opt.label}</span>
-                            {active && <Check className="w-3.5 h-3.5 flex-shrink-0" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            {/* Custom Grouped Sort Dropdown */}
+            <CustomSelect
+              testId="library-sort-trigger"
+              dropdownTestId="library-sort-dropdown"
+              optionTestIdPrefix="library-sort-opt-"
+              ariaLabel={bi('排序方式', 'Sort order')}
+              value={sortBy}
+              highlightWhenNot="default"
+              align="auto"
+              icon={<ArrowUpDown className="w-3.5 h-3.5" />}
+              maxWidthClass="max-w-[145px]"
+              menuClassName="w-56"
+              onChange={(v) => setSortBy(v as LibrarySortKey)}
+              groups={sortGroups}
+            />
           </div>
         </div>
 
@@ -1361,17 +1113,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 )}
                 {bi(`全选全部 (${filteredList.length} 题)`, `Select All (${filteredList.length})`)}
               </button>
-
-              {visibleItems.length < filteredList.length && (
-                <button
-                  type="button"
-                  data-testid="lib-select-loaded-btn"
-                  onClick={selectLoadedOnly}
-                  className="px-2.5 py-1 rounded-lg border border-line bg-surface text-ink-muted hover:text-ink transition-colors cursor-pointer"
-                >
-                  {bi(`仅选已加载 (${visibleItems.length} 题)`, `Loaded Only (${visibleItems.length})`)}
-                </button>
-              )}
 
               <button
                 type="button"
@@ -1630,7 +1371,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       <MediaContent text={q.q} media={q.media} highlightQuery={query} />
                     </div>
 
-                    {/* Compact High-Contrast Options */}
+                    {/* Compact High-Contrast Options (Correct options filled in soft green!) */}
                     {(q.type === 'mcq' || q.type === 'multi') && q.o.length > 0 && (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[13px]">
                         {q.o.map((opt, idx) => {
@@ -1642,14 +1383,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               data-testid={`lib-opt-${q.id}-${letter}`}
                               className={`px-2.5 py-1.5 rounded-lg border transition-colors ${
                                 ok
-                                  ? 'border-ink/35 bg-surface-muted text-ink font-semibold'
+                                  ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 font-semibold'
                                   : 'border-line bg-canvas/70 text-ink/90'
                               }`}
                             >
                               <span className="font-mono font-bold mr-1.5">{letter}.</span>
                               <HighlightedText text={opt} query={query} />
                               {ok && (
-                                <span className="ml-1.5 text-[11px] font-semibold text-ink-muted">✓</span>
+                                <span className="ml-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">✓</span>
                               )}
                             </div>
                           );
@@ -1657,96 +1398,60 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       </div>
                     )}
 
-                    {/* Compact Single-Row Neutral Answer Chip + Difficulty & Topic Metadata (Items II.1 & II.2) */}
-                    {isRevealed && (
-                      <div
-                        data-testid={`lib-answer-${q.id}`}
-                        className="pt-2 border-t border-line/60 space-y-1.5 anim-fade-in"
-                      >
-                        {q.type === 'qa' ? (
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                              <span className="px-2 py-0.5 rounded-md bg-surface-muted border border-line text-ink font-semibold">
+                    {/* Clean Answer & Explanation Footer (No redundant MCQ answer chip or difficulty/topic clutter) */}
+                    {isRevealed &&
+                      (q.type === 'qa' ||
+                        q.type === 'fill' ||
+                        q.type === 'tf' ||
+                        ((q.type === 'mcq' || q.type === 'multi') && q.o.length === 0) ||
+                        Boolean(meta.rest)) && (
+                        <div
+                          data-testid={`lib-answer-${q.id}`}
+                          className="pt-2 border-t border-line/60 space-y-1.5 anim-fade-in"
+                        >
+                          {q.type === 'qa' ? (
+                            <div className="space-y-1">
+                              <span className="inline-block px-2 py-0.5 rounded-md bg-surface-muted border border-line text-ink font-semibold text-xs">
                                 {bi('参考答案', 'Reference Answer')}
                               </span>
-                              {meta.difficulty && (
-                                <span className="px-2 py-0.5 rounded-md bg-canvas border border-line text-[#52525B] dark:text-[#94A3B8]">
-                                  {bi('难度', 'Diff')}: {meta.difficulty}
-                                </span>
-                              )}
-                              {meta.topic && (
+                              <div className="text-[13.5px] text-ink leading-relaxed whitespace-pre-wrap">
+                                {q.a}
+                              </div>
+                            </div>
+                          ) : q.type === 'fill' && fillBlanks.length > 1 ? (
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                              <span className="text-ink-muted font-medium">{bi('答案', 'Ans')}</span>
+                              {fillBlanks.map((alts, bIdx) => (
                                 <span
-                                  title={meta.topic}
-                                  className="px-2 py-0.5 rounded-md bg-canvas border border-line text-[#52525B] dark:text-[#94A3B8] truncate max-w-[320px]"
+                                  key={bIdx}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-muted border border-line text-ink font-semibold"
                                 >
-                                  {bi('考查点', 'Topic')}: {meta.topic}
+                                  <span className="text-[10px] text-ink-muted font-mono">#{bIdx + 1}</span>
+                                  <span>{alts.join(' / ')}</span>
                                 </span>
-                              )}
+                              ))}
                             </div>
-                            <div className="text-[13.5px] text-ink leading-relaxed whitespace-pre-wrap">
-                              {q.a}
+                          ) : q.type === 'tf' || q.type === 'fill' || q.o.length === 0 ? (
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span
+                                data-testid={`lib-answer-chip-${q.id}`}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-surface-muted border border-line text-ink font-semibold text-[13px]"
+                              >
+                                <span className="text-[11px] font-medium text-[#52525B] dark:text-[#94A3B8]">
+                                  {bi('答案', 'Ans')}
+                                </span>
+                                <span>{inlineAnswerText}</span>
+                              </span>
                             </div>
-                          </div>
-                        ) : q.type === 'fill' && fillBlanks.length > 1 ? (
-                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                            <span className="text-ink-muted font-medium">{bi('答案', 'Ans')}</span>
-                            {fillBlanks.map((alts, bIdx) => (
-                              <span
-                                key={bIdx}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-muted border border-line text-ink font-semibold"
-                              >
-                                <span className="text-[10px] text-ink-muted font-mono">#{bIdx + 1}</span>
-                                <span>{alts.join(' / ')}</span>
-                              </span>
-                            ))}
-                            {meta.difficulty && (
-                              <span className="px-2 py-0.5 rounded-md bg-canvas border border-line text-[#52525B] dark:text-[#94A3B8]">
-                                {meta.difficulty}
-                              </span>
-                            )}
-                            {meta.topic && (
-                              <span
-                                title={meta.topic}
-                                className="px-2 py-0.5 rounded-md bg-canvas border border-line text-[#52525B] dark:text-[#94A3B8] truncate max-w-[280px]"
-                              >
-                                {meta.topic}
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="flex flex-wrap items-center gap-2 text-xs">
-                            <span
-                              data-testid={`lib-answer-chip-${q.id}`}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-surface-muted border border-line text-ink font-semibold text-[13px]"
-                            >
-                              <span className="text-[11px] font-medium text-[#52525B] dark:text-[#94A3B8]">
-                                {bi('答案', 'Ans')}
-                              </span>
-                              <span>{inlineAnswerText}</span>
-                            </span>
-                            {meta.difficulty && (
-                              <span className="px-2 py-0.5 rounded-md bg-canvas border border-line text-[#52525B] dark:text-[#94A3B8]">
-                                {bi('难度', 'Diff')}: {meta.difficulty}
-                              </span>
-                            )}
-                            {meta.topic && (
-                              <span
-                                title={meta.topic}
-                                className="px-2 py-0.5 rounded-md bg-canvas border border-line text-[#52525B] dark:text-[#94A3B8] truncate max-w-[340px]"
-                              >
-                                {bi('考查点', 'Topic')}: {meta.topic}
-                              </span>
-                            )}
-                          </div>
-                        )}
+                          ) : null}
 
-                        {meta.rest && (
-                          <div className="text-xs text-[#52525B] dark:text-[#94A3B8] leading-relaxed whitespace-pre-wrap">
-                            {meta.rest}
-                          </div>
-                        )}
-                      </div>
-                    )}
+                          {meta.rest && (
+                            <div className="text-xs text-[#52525B] dark:text-[#94A3B8] leading-relaxed whitespace-pre-wrap">
+                              {meta.rest}
+                            </div>
+                          )}
+                        </div>
+                      )}
                   </Card>
                 );
               })}
@@ -1778,66 +1483,75 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
       )}
 
-      {/* Floating Bottom Batch Action Bar (Item II.7) */}
-      {selectedIds.size > 0 && (
+      {/* Floating Bottom Batch Action Bar (2-layer wrapper prevents translateX/animation transform conflict!) */}
+      {batchBarMounted && (
         <div
-          data-testid="library-floating-batch-bar"
-          className="fixed bottom-16 md:bottom-5 left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-1.5rem)] px-3.5 py-2.5 rounded-2xl bg-surface/95 backdrop-blur border border-accent/40 shadow-xl flex flex-wrap items-center justify-center gap-2 anim-sheet-in"
+          className={`fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-5 left-0 right-0 z-40 flex justify-center px-3 pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            sidebarCollapsed ? 'md:left-[68px]' : 'md:left-[216px] lg:left-[244px]'
+          }`}
         >
-          <span className="text-xs font-semibold text-accent tabular-nums px-1">
-            {bi(`已选 ${selectedIds.size} 题`, `${selectedIds.size} selected`)}
-          </span>
-          <span aria-hidden="true" className="w-px h-4 bg-line hidden sm:inline-block" />
-          {tab !== 'trash' ? (
-            <>
-              <Button size="sm" variant="primary" onClick={launchPracticePool}>
-                <Play className="w-3.5 h-3.5" />
-                {bi(`练习所选 (${selectedIds.size})`, `Practice (${selectedIds.size})`)}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => void handleBatchStar(true)}>
-                <Star className="w-3.5 h-3.5 text-amber-500" />
-                {bi('批量收藏', 'Star')}
-              </Button>
-              <Button size="sm" variant="outline" onClick={openBatchMoveModal} data-testid="batch-move-btn">
-                <FolderInput className="w-3.5 h-3.5" />
-                {bi('换科目/章节', 'Move')}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => exportBankJson(selectedQuestions)}>
-                <Download className="w-3.5 h-3.5" />
-                {bi('导出', 'Export')}
-              </Button>
-              <span aria-hidden="true" className="w-px h-4 bg-line hidden sm:inline-block" />
-              <Button
-                size="sm"
-                variant="danger"
-                onClick={() => void handleBatchDelete()}
-                data-testid="batch-delete-btn"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                {bi('批量删除', 'Delete')}
-              </Button>
-            </>
-          ) : (
-            <>
-              <Button size="sm" variant="primary" onClick={() => void handleBatchTrashRestore()}>
-                <RotateCcw className="w-3.5 h-3.5" />
-                {bi('批量恢复', 'Restore')}
-              </Button>
-              <Button size="sm" variant="danger" onClick={() => void handleBatchTrashPurge()}>
-                <Trash2 className="w-3.5 h-3.5" />
-                {bi('彻底删除', 'Purge')}
-              </Button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={() => setSelectedIds(new Set())}
-            title={bi('取消选择', 'Clear selection')}
-            aria-label={bi('取消选择', 'Clear selection')}
-            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
+          <div
+            data-testid="library-floating-batch-bar"
+            data-state={batchBarPhase === 'exit' ? 'closing' : 'open'}
+            className={`pointer-events-auto max-w-full px-3 sm:px-3.5 py-2 sm:py-2.5 rounded-2xl bg-surface/95 backdrop-blur border border-accent/40 shadow-xl flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 ${
+              batchBarPhase === 'exit' ? 'anim-sheet-out pointer-events-none' : 'anim-sheet-in'
+            }`}
           >
-            <X className="w-4 h-4" />
-          </button>
+            <span className="text-xs font-semibold text-accent tabular-nums px-1">
+              {bi(`已选 ${selectedIds.size || lastSelectedCount} 题`, `${selectedIds.size || lastSelectedCount} selected`)}
+            </span>
+            <span aria-hidden="true" className="w-px h-4 bg-line hidden sm:inline-block" />
+            {tab !== 'trash' ? (
+              <>
+                <Button size="sm" variant="primary" onClick={launchPracticePool}>
+                  <Play className="w-3.5 h-3.5" />
+                  {bi(`练习所选 (${selectedIds.size || lastSelectedCount})`, `Practice (${selectedIds.size || lastSelectedCount})`)}
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => void handleBatchStar(true)}>
+                  <Star className="w-3.5 h-3.5 text-amber-500" />
+                  {bi('批量收藏', 'Star')}
+                </Button>
+                <Button size="sm" variant="outline" onClick={openBatchMoveModal} data-testid="batch-move-btn">
+                  <FolderInput className="w-3.5 h-3.5" />
+                  {bi('换科目/章节', 'Move')}
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => exportBankJson(selectedQuestions)}>
+                  <Download className="w-3.5 h-3.5" />
+                  {bi('导出', 'Export')}
+                </Button>
+                <span aria-hidden="true" className="w-px h-4 bg-line hidden sm:inline-block" />
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => void handleBatchDelete()}
+                  data-testid="batch-delete-btn"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {bi('批量删除', 'Delete')}
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button size="sm" variant="primary" onClick={() => void handleBatchTrashRestore()}>
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {bi('批量恢复', 'Restore')}
+                </Button>
+                <Button size="sm" variant="danger" onClick={() => void handleBatchTrashPurge()}>
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {bi('彻底删除', 'Purge')}
+                </Button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              title={bi('取消选择', 'Clear selection')}
+              aria-label={bi('取消选择', 'Clear selection')}
+              className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
 

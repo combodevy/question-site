@@ -11,6 +11,7 @@ import {
 import { useUiStore } from '@/store/useUiStore';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 import { Badge } from '@/components/ui/Badge';
 
 export const AdminBroadcastView: React.FC = () => {
@@ -151,17 +152,13 @@ export const AdminBroadcastView: React.FC = () => {
           </div>
 
           {target === 'user' && (
-            <select
+            <CustomSelect
+              fullWidth
+              ariaLabel="选择接收用户"
               value={singleUid}
-              onChange={(e) => setSingleUid(e.target.value)}
-              className="w-full h-9 px-2.5 rounded-xl bg-canvas border border-line text-xs text-ink"
-            >
-              {users.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.username}
-                </option>
-              ))}
-            </select>
+              onChange={setSingleUid}
+              options={users.map((u) => ({ value: u.id, label: u.username }))}
+            />
           )}
 
           {target === 'multi' && (

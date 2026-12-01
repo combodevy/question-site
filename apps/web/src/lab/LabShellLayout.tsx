@@ -157,7 +157,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
         data-collapsed={collapsed ? 'true' : 'false'}
         aria-label={bi('精练侧边导航栏', 'Focused Lab navigation')}
         className={`hidden md:flex md:flex-col md:fixed md:inset-y-0 bg-surface border-r border-line/90 z-30 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          collapsed ? 'md:w-[68px]' : 'md:w-[240px] lg:w-[248px]'
+          collapsed ? 'md:w-[68px]' : 'md:w-[216px] lg:w-[244px]'
         }`}
       >
         <div
@@ -173,7 +173,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
             onClick={() => setSwitcherOpen(true)}
             title={bi('切换账号', 'Switch account')}
             aria-label={bi('切换账号', 'Switch account')}
-            className={`sidebar-focus group flex items-center gap-2.5 min-w-0 rounded-[10px] p-1.5 hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 transition-[background-color,color] duration-[120ms] cursor-pointer ${
+            className={`sidebar-focus group flex items-center gap-2.5 min-w-0 rounded-[10px] p-1.5 hover:bg-[#F3F4F6] dark:hover:bg-surface-muted transition-[background-color,color] duration-[120ms] cursor-pointer ${
               collapsed ? 'justify-center w-10 h-10 p-0' : 'flex-1 text-left'
             }`}
           >
@@ -206,7 +206,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
             title={collapseTitle}
             aria-label={collapseLabel}
             aria-expanded={!collapsed}
-            className="sidebar-focus w-8 h-8 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 flex items-center justify-center transition-[background-color,color] duration-[120ms] flex-shrink-0 cursor-pointer"
+            className="sidebar-focus w-8 h-8 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted flex items-center justify-center transition-[background-color,color] duration-[120ms] flex-shrink-0 cursor-pointer"
           >
             {collapsed ? (
               <PanelLeftOpen className="w-5 h-5" strokeWidth={1.75} />
@@ -247,7 +247,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
                   } rounded-[10px] text-[14px] font-medium transition-[background-color,color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985] ${
                     active
                       ? 'bg-accent-soft text-accent'
-                      : 'text-[#374151] dark:text-[#CBD5E1] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80'
+                      : 'text-[#374151] dark:text-[#CBD5E1] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted'
                   }`}
                 >
                   <span className={`flex items-center min-w-0 ${collapsed ? '' : 'gap-3'}`}>
@@ -306,7 +306,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
               aria-label={collapsed ? bi('管理共享题库', 'Manage Shared Bank') : undefined}
               className={`sidebar-focus group w-full h-10 flex items-center ${
                 collapsed ? 'justify-center px-0' : 'gap-3 px-3'
-              } rounded-[10px] text-[14px] font-medium text-[#374151] dark:text-[#CBD5E1] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 transition-[background-color,color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985]`}
+              } rounded-[10px] text-[14px] font-medium text-[#374151] dark:text-[#CBD5E1] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted transition-[background-color,color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985]`}
             >
               <Library
                 className="w-5 h-5 flex-shrink-0 text-[#6B7280] dark:text-[#94A3B8] group-hover:text-ink transition-colors duration-[120ms]"
@@ -320,14 +320,16 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
               title={collapsed ? bi('返回经典版', 'Classic Mode') : undefined}
               aria-label={collapsed ? bi('返回经典版', 'Classic Mode') : undefined}
               className={`sidebar-focus group w-full h-10 flex items-center ${
-                collapsed ? 'justify-center px-0' : 'gap-3 px-3'
-              } rounded-[10px] text-[14px] font-medium text-[#374151] dark:text-[#CBD5E1] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 transition-[background-color,color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985]`}
+                collapsed ? 'justify-center px-0' : 'justify-between px-3'
+              } rounded-[10px] text-[14px] font-medium bg-teal-600/10 border border-teal-600/25 text-teal-800 dark:bg-teal-400/15 dark:border-teal-400/30 dark:text-teal-300 hover:bg-teal-600/15 hover:border-teal-600/40 dark:hover:bg-teal-400/20 transition-[background-color,border-color,color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985]`}
             >
-              <ArrowLeft
-                className="w-5 h-5 flex-shrink-0 text-[#6B7280] dark:text-[#94A3B8] group-hover:text-ink transition-colors duration-[120ms]"
-                strokeWidth={1.75}
-              />
-              {!collapsed && <span className="truncate">{bi('返回经典版', 'Classic Mode')}</span>}
+              <span className={`flex items-center min-w-0 ${collapsed ? '' : 'gap-2.5'}`}>
+                <ArrowLeft
+                  className="w-5 h-5 flex-shrink-0 text-teal-700 dark:text-teal-300 transition-transform duration-[120ms] group-hover:-translate-x-0.5"
+                  strokeWidth={1.9}
+                />
+                {!collapsed && <span className="truncate">{bi('返回经典版', 'Classic Mode')}</span>}
+              </span>
             </a>
           </div>
 
@@ -339,7 +341,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
                   title={langTooltip}
                   aria-label={langTooltip}
                   onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-                  className="sidebar-focus w-10 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
+                  className="sidebar-focus w-10 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
                 >
                   <Globe className="w-5 h-5" strokeWidth={1.75} />
                 </button>
@@ -348,7 +350,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
                   onClick={toggleDark}
                   title={themeTooltip}
                   aria-label={themeTooltip}
-                  className="sidebar-focus w-10 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
+                  className="sidebar-focus w-10 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
                 >
                   {isDarkActive ? (
                     <Sun className="w-5 h-5" strokeWidth={1.75} />
@@ -364,7 +366,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
                   title={langTooltip}
                   aria-label={langTooltip}
                   onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-                  className="sidebar-focus flex-1 h-9 px-2.5 rounded-[10px] text-[13px] font-medium text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 inline-flex items-center justify-center gap-2 transition-[background-color,color] duration-[120ms] cursor-pointer"
+                  className="sidebar-focus flex-1 h-9 px-2.5 rounded-[10px] text-[13px] font-medium text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center gap-2 transition-[background-color,color] duration-[120ms] cursor-pointer"
                 >
                   <Globe className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} />
                   <span className="inline-flex items-center gap-1">
@@ -383,7 +385,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
                   onClick={toggleDark}
                   title={themeTooltip}
                   aria-label={themeTooltip}
-                  className="sidebar-focus w-9 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted/80 inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer flex-shrink-0"
+                  className="sidebar-focus w-9 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer flex-shrink-0"
                 >
                   {isDarkActive ? (
                     <Sun className="w-5 h-5" strokeWidth={1.75} />
@@ -415,10 +417,10 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
         <div className="flex items-center gap-1.5">
           <a
             href="/"
-            className="sidebar-focus h-8 px-2.5 rounded-lg border border-line text-xs font-medium text-[#6B7280] dark:text-[#94A3B8] hover:text-ink inline-flex items-center gap-1"
+            className="sidebar-focus h-8 px-2.5 rounded-lg border border-teal-600/30 bg-teal-600/10 text-teal-800 dark:border-teal-400/35 dark:bg-teal-400/15 dark:text-teal-300 text-xs font-medium inline-flex items-center gap-1"
           >
-            <ArrowLeft className="w-3.5 h-3.5" strokeWidth={1.75} />
-            {bi('经典', 'Classic')}
+            <ArrowLeft className="w-3.5 h-3.5" strokeWidth={1.9} />
+            {bi('经典版', 'Classic')}
           </a>
           <button
             type="button"
@@ -449,8 +451,8 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
 
       {/* Main Workspace */}
       <div
-        className={`flex-1 flex flex-col min-w-0 pb-20 md:pb-8 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          collapsed ? 'md:pl-[68px]' : 'md:pl-[240px] lg:pl-[248px]'
+        className={`flex-1 flex flex-col min-w-0 pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-8 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          collapsed ? 'md:pl-[68px]' : 'md:pl-[216px] lg:pl-[244px]'
         }`}
       >
         {sessionExpired && (
@@ -475,7 +477,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
       {/* Mobile Bottom Dock */}
       <nav
         aria-label={bi('底部导航', 'Bottom navigation')}
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface border-t border-line shadow-[0_-2px_10px_rgba(0,0,0,0.06)] grid grid-cols-5 px-1 py-1.5"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur border-t border-line shadow-[0_-2px_10px_rgba(0,0,0,0.06)] grid grid-cols-5 px-1 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
       >
         {navItems.map((item) => {
           const active = activeTab === item.key;

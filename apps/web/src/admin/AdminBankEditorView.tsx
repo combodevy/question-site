@@ -6,6 +6,7 @@ import { useUiStore } from '@/store/useUiStore';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 
 interface AdminBankEditorViewProps {
   initialUserId?: string;
@@ -182,17 +183,15 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       </div>
 
       <Card padding="sm" className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-        <select
-          value={selectedUid}
-          onChange={(e) => setSelectedUid(e.target.value)}
-          className="sm:col-span-4 h-9 px-2.5 rounded-xl bg-canvas border border-line text-xs text-ink outline-none"
-        >
-          {users.map((u) => (
-            <option key={u.id} value={u.id}>
-              {u.username} ({u.question_count} 题)
-            </option>
-          ))}
-        </select>
+        <div className="sm:col-span-4">
+          <CustomSelect
+            fullWidth
+            ariaLabel="选择用户"
+            value={selectedUid}
+            onChange={setSelectedUid}
+            options={users.map((u) => ({ value: u.id, label: `${u.username} (${u.question_count} 题)` }))}
+          />
+        </div>
 
         <div className="sm:col-span-5 relative">
           <Search className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
@@ -204,18 +203,22 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
           />
         </div>
 
-        <select
-          value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value as 'all' | QuestionType)}
-          className="sm:col-span-3 h-9 px-2.5 rounded-xl bg-canvas border border-line text-xs text-ink outline-none"
-        >
-          <option value="all">全部题型 ({questions.length})</option>
-          <option value="mcq">单选 (mcq)</option>
-          <option value="multi">多选 (multi)</option>
-          <option value="tf">判断 (tf)</option>
-          <option value="fill">填空 (fill)</option>
-          <option value="qa">问答 (qa)</option>
-        </select>
+        <div className="sm:col-span-3">
+          <CustomSelect
+            fullWidth
+            ariaLabel="筛选题型"
+            value={typeFilter}
+            onChange={(v) => setTypeFilter(v as 'all' | QuestionType)}
+            options={[
+              { value: 'all', label: `全部题型 (${questions.length})` },
+              { value: 'mcq', label: '单选 (mcq)' },
+              { value: 'multi', label: '多选 (multi)' },
+              { value: 'tf', label: '判断 (tf)' },
+              { value: 'fill', label: '填空 (fill)' },
+              { value: 'qa', label: '问答 (qa)' },
+            ]}
+          />
+        </div>
       </Card>
 
       {auditIssues.length > 0 ? (

@@ -23,6 +23,7 @@ import { useBi } from '@/i18n/useBi';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 import { EmptyState } from '@/components/ui/EmptyState';
 
 interface PracticeSetupViewProps {
@@ -421,41 +422,47 @@ export const PracticeSetupView: React.FC<PracticeSetupViewProps> = ({
               <label className="block text-xs font-medium text-ink-muted mb-1.5">
                 {bi('题型过滤', 'Question Type')}
               </label>
-              <select
+              <CustomSelect
+                fullWidth
+                testId="setup-type-select"
+                ariaLabel={bi('题型过滤', 'Question Type')}
                 value={typeFilter}
-                onChange={(e) => {
-                  const v = e.target.value as 'all' | QuestionType;
+                onChange={(raw) => {
+                  const v = raw as 'all' | QuestionType;
                   setTypeFilter(v);
                   persistPrefs(selectedChaps, seenChaps, mode, v, limit);
                 }}
-                className="w-full h-9 px-2.5 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
-              >
-                <option value="all">{bi('全部题型', 'All Types')}</option>
-                <option value="mcq">{bi('单选题', 'Single Choice')}</option>
-                <option value="multi">{bi('多选题', 'Multiple Choice')}</option>
-                <option value="tf">{bi('判断题', 'True / False')}</option>
-                <option value="fill">{bi('填空题', 'Fill in Blank')}</option>
-                <option value="qa">{bi('问答题', 'Q&A')}</option>
-              </select>
+                options={[
+                  { value: 'all', label: bi('全部题型', 'All Types') },
+                  { value: 'mcq', label: bi('单选题', 'Single Choice') },
+                  { value: 'multi', label: bi('多选题', 'Multiple Choice') },
+                  { value: 'tf', label: bi('判断题', 'True / False') },
+                  { value: 'fill', label: bi('填空题', 'Fill in Blank') },
+                  { value: 'qa', label: bi('问答题', 'Q&A') },
+                ]}
+              />
             </div>
             <div>
               <label className="block text-xs font-medium text-ink-muted mb-1.5">
                 {bi('本组题数', 'Question Limit')}
               </label>
-              <select
+              <CustomSelect
+                fullWidth
+                testId="setup-limit-select"
+                ariaLabel={bi('本组题数', 'Question Limit')}
                 value={limit}
-                onChange={(e) => {
-                  const v = e.target.value as SetupLimit;
+                onChange={(raw) => {
+                  const v = raw as SetupLimit;
                   setLimit(v);
                   persistPrefs(selectedChaps, seenChaps, mode, typeFilter, v);
                 }}
-                className="w-full h-9 px-2.5 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
-              >
-                <option value="10">10 {bi('题', 'Q')}</option>
-                <option value="20">20 {bi('题', 'Q')}</option>
-                <option value="50">50 {bi('题', 'Q')}</option>
-                <option value="all">{bi('全部', 'All')}</option>
-              </select>
+                options={[
+                  { value: '10', label: `10 ${bi('题', 'Q')}` },
+                  { value: '20', label: `20 ${bi('题', 'Q')}` },
+                  { value: '50', label: `50 ${bi('题', 'Q')}` },
+                  { value: 'all', label: bi('全部', 'All') },
+                ]}
+              />
             </div>
           </div>
 
