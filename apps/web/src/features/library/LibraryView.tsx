@@ -1347,7 +1347,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onClick={toggleShowAllAnswers}
             data-testid="toggle-all-answers-btn"
             title={bi('切换后统一展开或收起全部题目答案（自动记忆）', 'Toggle all card answers (saved automatically)')}
-            className={showAllAnswers ? 'border-accent/40 text-accent bg-accent-soft/40' : ''}
+            className={showAllAnswers ? 'border-accent/40 text-accent bg-accent/10' : ''}
           >
             {showAllAnswers ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
             {showAllAnswers ? bi('隐藏答案', 'Hide Answers') : bi('显示答案', 'Show Answers')}
@@ -1518,7 +1518,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {activeFilterChips.map((chip) => (
                 <span
                   key={chip.key}
-                  className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-0.5 rounded-lg bg-accent-soft/80 text-accent text-[11px] font-medium max-w-[220px]"
+                  className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-0.5 rounded-lg bg-accent-soft text-accent text-[11px] font-medium max-w-[220px]"
                 >
                   <span className="truncate">{chip.label}</span>
                   <button
@@ -1724,9 +1724,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       onClick={(e) => handleCardSurfaceClick(e, q.id)}
                       className={`lib-card lib-card-focus group/card flex items-stretch transition-all duration-150 select-text ${
                         isSelected
-                          ? 'border-accent ring-1 ring-accent/35 bg-accent-soft/45 dark:bg-accent-soft/25'
+                          ? 'border-accent ring-1 ring-accent/30 bg-accent/10 dark:bg-accent/15'
                           : isSelecting
-                            ? 'hover:border-accent/55 hover:bg-accent-soft/20 dark:hover:bg-accent-soft/15'
+                            ? 'hover:border-accent/55 hover:bg-accent/5 dark:hover:bg-accent/10'
                             : 'hover:border-accent/40 hover:shadow-sm'
                       }`}
                     >
@@ -1740,7 +1740,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         className={`w-8 sm:w-9 flex-shrink-0 flex items-start justify-center pt-3.5 rounded-l-2xl cursor-pointer transition-colors ${
                           isSelected
                             ? 'bg-accent/10 hover:bg-accent/15'
-                            : 'hover:bg-accent-soft/50 dark:hover:bg-accent-soft/20'
+                            : 'hover:bg-accent/10 dark:hover:bg-accent/15'
                         }`}
                       >
                         <input
@@ -2082,7 +2082,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           {hintVisible && batchBarPhase !== 'exit' && (
             <div
               data-testid="lib-select-shortcut-hint"
-              className="pointer-events-auto max-w-full px-3 py-1.5 rounded-full bg-ink/90 text-canvas dark:bg-surface dark:text-ink dark:border dark:border-line text-[11px] font-medium shadow-md flex items-center gap-2 anim-fade-in"
+              className="pointer-events-auto max-w-full px-3.5 py-1.5 rounded-full bg-zinc-900 text-white border border-zinc-800 dark:bg-surface dark:text-ink dark:border-line text-[11px] font-medium shadow-lg flex items-center gap-2 anim-fade-in"
             >
               <span>
                 {bi(

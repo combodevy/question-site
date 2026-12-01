@@ -1,7 +1,7 @@
 /** @type {import('tailwindcss').Config} */
 export default {
   darkMode: 'class',
-  content: ['./index.html', './admin.html', './src/**/*.{ts,tsx}'],
+  content: ['./index.html', './lab.html', './admin.html', './src/**/*.{ts,tsx}'],
   theme: {
     extend: {
       fontFamily: {
@@ -11,21 +11,21 @@ export default {
       },
       colors: {
         accent: {
-          DEFAULT: 'var(--accent)',
-          hover: 'var(--accent-hover)',
-          soft: 'var(--accent-soft)',
-          fg: 'var(--accent-fg)',
+          DEFAULT: 'rgb(var(--accent-rgb) / <alpha-value>)',
+          hover: 'rgb(var(--accent-hover-rgb) / <alpha-value>)',
+          soft: 'rgb(var(--accent-soft-rgb) / <alpha-value>)',
+          fg: 'rgb(var(--accent-fg-rgb) / <alpha-value>)',
         },
-        canvas: 'var(--canvas)',
+        canvas: 'rgb(var(--canvas-rgb) / <alpha-value>)',
         surface: {
-          DEFAULT: 'var(--surface)',
-          muted: 'var(--surface-2)',
+          DEFAULT: 'rgb(var(--surface-rgb) / <alpha-value>)',
+          muted: 'rgb(var(--surface-2-rgb) / <alpha-value>)',
         },
         ink: {
-          DEFAULT: 'var(--text)',
-          muted: 'var(--text-muted)',
+          DEFAULT: 'rgb(var(--text-rgb) / <alpha-value>)',
+          muted: 'rgb(var(--text-muted-rgb) / <alpha-value>)',
         },
-        line: 'var(--border)',
+        line: 'rgb(var(--border-rgb) / <alpha-value>)',
       },
     },
   },
