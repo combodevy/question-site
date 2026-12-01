@@ -13,9 +13,11 @@ import {
 } from 'lucide-react';
 import type { LiveLabSnapshot, LabStats } from '@/lab/hooks';
 import { getLabSyncEngine } from '@/lab/syncEngine';
+import { useLabAuthStore } from '@/lab/useLabAuthStore';
 import { useLabQuizStore } from '@/lab/useLabQuizStore';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
+import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 import { matchesSearchQuery, naturalCompare } from '@/lib/text';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -36,17 +38,34 @@ const BATCH_STEP = 30;
 
 export const LabMistakesView: React.FC<LabMistakesViewProps> = ({ data, stats }) => {
   const { bi } = useBi();
+  const user = useLabAuthStore((s) => s.user);
   const startSession = useLabQuizStore((s) => s.startSession);
   const { pushToast } = useUiStore();
 
+  const subMemKey = `lab_mistakes_sub_${user?.id || 'anon'}`;
   const [track, setTrack] = useState<TrackFilter>('all');
-  const [subFilter, setSubFilter] = useState('all');
+  const [subFilter, setSubFilter] = useState(() => readSelectMemory(subMemKey, 'all'));
   const [query, setQuery] = useState('');
   const [showAnswers, setShowAnswers] = useState(true);
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_BATCH);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
   const subjects = useMemo(() => stats.subjectTree.map((s) => s.sub), [stats.subjectTree]);
+
+  useEffect(() => {
+    setSubFilter(readSelectMemory(subMemKey, 'all'));
+  }, [subMemKey]);
+
+  useEffect(() => {
+    if (subjects.length > 0 && subFilter !== 'all' && !subjects.includes(subFilter)) {
+      setSubFilter('all');
+    }
+  }, [subjects, subFilter]);
+
+  const handleSubFilterChange = (nextSub: string) => {
+    setSubFilter(nextSub);
+    writeSelectMemory(subMemKey, nextSub);
+  };
 
   const filtered = useMemo(() => {
     const out = data.questions.filter((q) => {
@@ -204,7 +223,7 @@ export const LabMistakesView: React.FC<LabMistakesViewProps> = ({ data, stats })
               testId="lab-mistakes-sub-select"
               ariaLabel={bi('科目筛选', 'Filter by subject')}
               value={subFilter}
-              onChange={setSubFilter}
+              onChange={handleSubFilterChange}
               highlightWhenNot="all"
               options={[
                 { value: 'all', label: bi('全部科目', 'All Subjects') },

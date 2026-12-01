@@ -21,6 +21,7 @@ import {
   Square,
   Star,
   Trash2,
+  Undo2,
   Upload,
   X,
 } from 'lucide-react';
@@ -33,7 +34,35 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { useQuizStore } from '@/store/useQuizStore';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
+import { isEditableEventTarget } from '@/lib/sidebar';
 import { matchesSearchQuery, naturalCompare } from '@/lib/text';
+import {
+  applyDragSelectionLive,
+  canShowSelectHint,
+  clearSelectionState,
+  computeAutoScrollDelta,
+  countSelectionScope,
+  createEmptySelectionState,
+  dismissSelectHint,
+  finalizeDragSelection,
+  findCardIndexByY,
+  getChapterCheckState,
+  invertFilteredSelection,
+  keepOnlyVisibleSelection,
+  pruneNonExistentSelection,
+  recordSelectHintShown,
+  resetSelectionAnchor,
+  selectAllFilteredSelection,
+  selectChapterSelection,
+  selectRangeSelection,
+  shiftFocusSelection,
+  toggleItemSelection,
+  toggleSelectAllFilteredSelection,
+  undoSelectionState,
+  type CardRectEntry,
+  type LibrarySelectionState,
+  type SelectionRangeMode,
+} from '@/lib/librarySelection';
 import {
   computeQuestionPerfMap,
   isErrorRateSort,
@@ -162,8 +191,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const { mounted: moreMounted, phase: morePhase } = useAnimatedPresence(moreOpen, 150);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
-  // Multi-select & Batch move modal
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // Unified Selection Model (selectedIds, anchorId, focusId, rangeBase, history)
+  const [selection, setSelection] = useState<LibrarySelectionState>(() =>
+    createEmptySelectionState(),
+  );
+  const selectedIds = selection.selectedIds;
+  const isSelecting = selectedIds.size >= 1;
+
+  const [shiftHeld, setShiftHeld] = useState(false);
+  const [dragBadge, setDragBadge] = useState<{ x: number; y: number; count: number } | null>(null);
+  const [hintVisible, setHintVisible] = useState(false);
+  const prevSelectingRef = useRef(false);
+  const cardElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const suppressClickUntilRef = useRef(0);
+  const pendingFocusIdRef = useRef<string | null>(null);
+  const prevPrefKeyRef = useRef(prefKey);
+
   const { mounted: batchBarMounted, phase: batchBarPhase } = useAnimatedPresence(
     selectedIds.size > 0,
     200,
@@ -175,6 +218,63 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [keepOriginalChap, setKeepOriginalChap] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
 
+  // Reload remembered dropdown prefs cleanly on account switch
+  useEffect(() => {
+    if (prevPrefKeyRef.current === prefKey) return;
+    prevPrefKeyRef.current = prefKey;
+    const saved = readLibraryPrefs(prefKey);
+    setTab(
+      saved.tab && ['all', 'mistakes', 'starred', 'trash'].includes(saved.tab) ? saved.tab : 'all',
+    );
+    setSubFilter(saved.sub || 'all');
+    setChapFilter(saved.chap || 'all');
+    setTypeFilter(
+      saved.type && ['all', 'mcq', 'multi', 'tf', 'fill', 'qa'].includes(saved.type)
+        ? saved.type
+        : 'all',
+    );
+    setMasteryFilter(
+      saved.mastery && ['all', 'unattempted', 'wrong', 'correct'].includes(saved.mastery)
+        ? saved.mastery
+        : 'all',
+    );
+    setSortBy(saved.sort && VALID_SORTS.includes(saved.sort) ? saved.sort : 'default');
+    setShowAllAnswers(typeof saved.showAllAnswers === 'boolean' ? saved.showAllAnswers : true);
+    setSelection(createEmptySelectionState());
+  }, [prefKey]);
+
+  // Show shortcut hint on entering selecting mode (max 3 times or until dismissed)
+  useEffect(() => {
+    if (!prevSelectingRef.current && isSelecting) {
+      if (canShowSelectHint()) {
+        recordSelectHintShown();
+        setHintVisible(true);
+      }
+    } else if (!isSelecting) {
+      setHintVisible(false);
+    }
+    prevSelectingRef.current = isSelecting;
+  }, [isSelecting]);
+
+  // Track Shift key held state to suppress text selection while Shift-selecting
+  useEffect(() => {
+    const onDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setShiftHeld(true);
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setShiftHeld(false);
+    };
+    const onBlur = () => setShiftHeld(false);
+    window.addEventListener('keydown', onDown);
+    window.addEventListener('keyup', onUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onDown);
+      window.removeEventListener('keyup', onUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
   // Close More dropdown on outside click / Escape
   useEffect(() => {
     if (!moreOpen) return;
@@ -184,13 +284,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMoreOpen(false);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setMoreOpen(false);
+      }
     };
     window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [moreOpen]);
 
@@ -201,12 +304,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setSubFilter(jumpFilter.sub || 'all');
     setChapFilter(jumpFilter.chap || 'all');
     setVisibleCount(INITIAL_BATCH);
-    setSelectedIds(new Set());
+    setSelection((prev) => resetSelectionAnchor(prev));
   }, [jumpFilter?.nonce, jumpFilter]);
 
-  // Reset rendered window whenever active filter criteria change
+  // Reset rendered window and range anchor whenever filter or sort changes (selection is preserved!)
   useEffect(() => {
     setVisibleCount(INITIAL_BATCH);
+    setSelection((prev) => resetSelectionAnchor(prev));
   }, [tab, subFilter, chapFilter, typeFilter, masteryFilter, query, sortBy]);
 
   // Persist library preferences including global answer toggle AND per-card overrides
@@ -264,6 +368,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return stats.subjectTree.find((s) => s.sub === subFilter)?.chapters.map((c) => c.chap) || [];
   }, [stats.subjectTree, subFilter]);
 
+  useEffect(() => {
+    if (stats.subjectTree.length === 0) return;
+    if (chapFilter !== 'all' && !chapters.includes(chapFilter)) {
+      setChapFilter('all');
+    }
+  }, [chapters, chapFilter, stats.subjectTree.length]);
+
   const perfMap = useMemo(() => computeQuestionPerfMap(data.history), [data.history]);
 
   // Pre-parse explanation metadata from q.d so redundant difficulty/topic metadata lines are stripped cleanly
@@ -307,17 +418,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return sortQuestions(matched, sortBy, perfMap);
   }, [baseList, subFilter, chapFilter, typeFilter, masteryFilter, query, sortBy, perfMap]);
 
+  const filteredIds = useMemo(() => filteredList.map((q) => q.id), [filteredList]);
+
   const visibleItems = useMemo(
     () => filteredList.slice(0, visibleCount),
     [filteredList, visibleCount],
   );
 
-  // Total count per chapter across filteredList (for sticky chapter header badge)
-  const chapterTotalMap = useMemo(() => {
-    const m = new Map<string, number>();
+  // Full filtered IDs per chapter (including unloaded items past visibleCount)
+  const chapterIdsMap = useMemo(() => {
+    const m = new Map<string, string[]>();
     for (const q of filteredList) {
       const key = `${q.sub}\u0000${q.chap}`;
-      m.set(key, (m.get(key) || 0) + 1);
+      const arr = m.get(key);
+      if (arr) arr.push(q.id);
+      else m.set(key, [q.id]);
     }
     return m;
   }, [filteredList]);
@@ -326,13 +441,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const groupedByChapter = sortBy === 'default';
   const chapterSections = useMemo(() => {
     if (!groupedByChapter) {
-      return [{ key: '__flat__', sub: '', chap: '', totalInChapter: filteredList.length, items: visibleItems }];
+      return [
+        {
+          key: '__flat__',
+          sub: '',
+          chap: '',
+          totalInChapter: filteredList.length,
+          chapterIds: filteredIds,
+          items: visibleItems,
+        },
+      ];
     }
     const groups: Array<{
       key: string;
       sub: string;
       chap: string;
       totalInChapter: number;
+      chapterIds: string[];
       items: LocalQuestion[];
     }> = [];
     for (const q of visibleItems) {
@@ -341,17 +466,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       if (last && last.key === key) {
         last.items.push(q);
       } else {
+        const ids = chapterIdsMap.get(key) || [q.id];
         groups.push({
           key,
           sub: q.sub,
           chap: q.chap,
-          totalInChapter: chapterTotalMap.get(key) || 1,
+          totalInChapter: ids.length,
+          chapterIds: ids,
           items: [q],
         });
       }
     }
     return groups;
-  }, [groupedByChapter, visibleItems, filteredList.length, chapterTotalMap]);
+  }, [groupedByChapter, visibleItems, filteredList.length, filteredIds, chapterIdsMap]);
 
   // Infinite scroll observer
   useEffect(() => {
@@ -371,20 +498,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return () => observer.disconnect();
   }, [visibleCount, filteredList.length]);
 
-  // Drop stale selections whenever filtered set changes
+  // Prune only IDs that no longer exist in the active pool (keep out-of-filter selections!)
+  const poolForSelection = tab === 'trash' ? data.trashQuestions : data.questions;
   useEffect(() => {
-    const validSet = new Set(filteredList.map((q) => q.id));
-    setSelectedIds((prev) => {
-      if (prev.size === 0) return prev;
-      let changed = false;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (validSet.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [filteredList]);
+    const existingSet = new Set(poolForSelection.map((q) => q.id));
+    setSelection((prev) => pruneNonExistentSelection(prev, existingSet));
+  }, [poolForSelection]);
+
+  // Focus & scroll card into view after keyboard navigation / expansion
+  useEffect(() => {
+    const targetId = pendingFocusIdRef.current;
+    if (!targetId) return;
+    const el = cardElsRef.current.get(targetId);
+    if (el) {
+      pendingFocusIdRef.current = null;
+      el.focus({ preventScroll: true });
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [visibleItems, selection.focusId]);
+
+  const selectionScope = useMemo(
+    () => countSelectionScope(selectedIds, filteredIds),
+    [selectedIds, filteredIds],
+  );
 
   const isCardRevealed = (id: string) =>
     cardAnswerOverrides.has(id) ? Boolean(cardAnswerOverrides.get(id)) : showAllAnswers;
@@ -406,40 +542,213 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setCardAnswerOverrides(new Map());
   };
 
+  const handleItemSelectClick = (
+    id: string,
+    e: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean },
+  ) => {
+    if (e.shiftKey) {
+      setSelection((prev) => selectRangeSelection(prev, id, filteredIds));
+    } else {
+      // Plain click or Ctrl/Cmd + click both toggle the item and update anchor
+      setSelection((prev) => toggleItemSelection(prev, id));
+    }
+  };
+
   const handleCardSurfaceClick = (e: React.MouseEvent<HTMLDivElement>, id: string) => {
+    if (Date.now() < suppressClickUntilRef.current) return;
+    // Non-selecting mode: clicking card empty surface does nothing to prevent accidental selection
+    if (!isSelecting) return;
     const sel = window.getSelection?.()?.toString() || '';
     if (sel.length > 0) return;
     const target = e.target as HTMLElement | null;
-    if (target?.closest('button, a, input, select, textarea, label, img, [data-no-card-toggle="true"]')) {
+    if (
+      target?.closest(
+        'button, a, input, select, textarea, label, [data-select-gutter="true"], [data-no-card-toggle="true"]',
+      )
+    ) {
       return;
     }
-    toggleCardReveal(id);
+    handleItemSelectClick(id, e);
   };
 
-  const toggleSelect = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
+  const handleGutterClick = (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    if (Date.now() < suppressClickUntilRef.current) return;
+    handleItemSelectClick(id, e);
+  };
+
+  const handleUndoSelection = () => {
+    setSelection((prev) => {
+      if (prev.history.length === 0) return prev;
+      return undoSelectionState(prev);
     });
+  };
+
+  // Drag-marquee selection from the left selection gutter (with quadratic auto-scroll + binary search hit test)
+  const filteredIdsRef = useRef(filteredIds);
+  filteredIdsRef.current = filteredIds;
+  const visibleItemsRef = useRef(visibleItems);
+  visibleItemsRef.current = visibleItems;
+  const visibleCountRef = useRef(visibleCount);
+  visibleCountRef.current = visibleCount;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+
+  const dragSessionRef = useRef<{
+    startId: string;
+    startIdx: number;
+    startX: number;
+    startY: number;
+    clientX: number;
+    clientY: number;
+    mode: SelectionRangeMode;
+    baseSet: Set<string>;
+    active: boolean;
+    lastHitId: string;
+    rafId: number | null;
+  } | null>(null);
+
+  const collectVisibleCardRects = (): CardRectEntry[] => {
+    const rects: CardRectEntry[] = [];
+    for (const q of visibleItemsRef.current) {
+      const el = cardElsRef.current.get(q.id);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      rects.push({ id: q.id, top: r.top, bottom: r.bottom });
+    }
+    return rects;
+  };
+
+  const handleGutterMouseDown = (e: React.MouseEvent, id: string) => {
+    if (e.button !== 0) return;
+    if (e.shiftKey) {
+      // Prevent browser text highlight on Shift+click; let click handler run selectRangeSelection
+      e.preventDefault();
+      return;
+    }
+    const startIdx = filteredIdsRef.current.indexOf(id);
+    if (startIdx === -1) return;
+
+    const baseSet = new Set(selectionRef.current.selectedIds);
+    const mode: SelectionRangeMode = baseSet.has(id) ? 'remove' : 'add';
+
+    dragSessionRef.current = {
+      startId: id,
+      startIdx,
+      startX: e.clientX,
+      startY: e.clientY,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      mode,
+      baseSet,
+      active: false,
+      lastHitId: id,
+      rafId: null,
+    };
+
+    const applyHitAtPointer = (cx: number, cy: number) => {
+      const sess = dragSessionRef.current;
+      if (!sess || !sess.active) return;
+      const rects = collectVisibleCardRects();
+      const rectIdx = findCardIndexByY(rects, cy);
+      if (rectIdx === -1) return;
+      const hitId = rects[rectIdx].id;
+      const hitGlobalIdx = filteredIdsRef.current.indexOf(hitId);
+      if (hitGlobalIdx === -1) return;
+      sess.lastHitId = hitId;
+
+      let nextCount = selectionRef.current.selectedIds.size;
+      setSelection((prev) => {
+        const updated = applyDragSelectionLive(
+          prev,
+          sess.baseSet,
+          filteredIdsRef.current,
+          sess.startIdx,
+          hitGlobalIdx,
+          sess.mode,
+        );
+        nextCount = updated.selectedIds.size;
+        return updated;
+      });
+      setDragBadge({ x: cx, y: cy, count: nextCount });
+
+      // Proactively load more cards if dragging near the end of rendered window
+      if (
+        rectIdx >= rects.length - 3 &&
+        visibleCountRef.current < filteredIdsRef.current.length
+      ) {
+        setVisibleCount((prev) => Math.min(filteredIdsRef.current.length, prev + BATCH_STEP));
+      }
+    };
+
+    const startAutoScrollLoop = () => {
+      const tick = () => {
+        const sess = dragSessionRef.current;
+        if (!sess || !sess.active) return;
+        const delta = computeAutoScrollDelta(sess.clientY, 0, window.innerHeight, 60, 20);
+        if (delta !== 0) {
+          window.scrollBy(0, delta);
+          applyHitAtPointer(sess.clientX, sess.clientY);
+        }
+        sess.rafId = window.requestAnimationFrame(tick);
+      };
+      const sess = dragSessionRef.current;
+      if (sess && sess.rafId === null) {
+        sess.rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const onMouseMove = (ev: MouseEvent) => {
+      const sess = dragSessionRef.current;
+      if (!sess) return;
+      sess.clientX = ev.clientX;
+      sess.clientY = ev.clientY;
+      if (!sess.active) {
+        const dist = Math.hypot(ev.clientX - sess.startX, ev.clientY - sess.startY);
+        if (dist < 4) return;
+        sess.active = true;
+        window.getSelection?.()?.removeAllRanges();
+        startAutoScrollLoop();
+      }
+      applyHitAtPointer(ev.clientX, ev.clientY);
+    };
+
+    const cleanupDrag = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('blur', onMouseUp);
+      const sess = dragSessionRef.current;
+      if (sess?.rafId !== null && sess?.rafId !== undefined) {
+        window.cancelAnimationFrame(sess.rafId);
+      }
+      dragSessionRef.current = null;
+      setDragBadge(null);
+    };
+
+    const onMouseUp = () => {
+      const sess = dragSessionRef.current;
+      if (sess?.active) {
+        const endId = sess.lastHitId;
+        const base = sess.baseSet;
+        suppressClickUntilRef.current = Date.now() + 90;
+        setSelection((prev) => finalizeDragSelection(prev, base, endId));
+      }
+      cleanupDrag();
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('blur', onMouseUp);
   };
 
   const toggleSelectAllFiltered = () => {
-    if (filteredList.length === 0) return;
-    const allSelected = selectedIds.size === filteredList.length;
-    setSelectedIds(allSelected ? new Set() : new Set(filteredList.map((q) => q.id)));
+    if (filteredIds.length === 0) return;
+    setSelection((prev) => toggleSelectAllFilteredSelection(prev, filteredIds));
   };
 
-  const invertVisibleSelection = () => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      for (const q of visibleItems) {
-        if (next.has(q.id)) next.delete(q.id);
-        else next.add(q.id);
-      }
-      return next;
-    });
+  const invertCurrentSelection = () => {
+    if (filteredIds.length === 0) return;
+    setSelection((prev) => invertFilteredSelection(prev, filteredIds));
   };
 
   const typeLabel: Record<string, string> = {
@@ -544,10 +853,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     },
   ];
 
-  const selectedQuestions = useMemo(
-    () => filteredList.filter((q) => selectedIds.has(q.id)),
-    [filteredList, selectedIds],
-  );
+  const selectedQuestions = useMemo(() => {
+    if (selectedIds.size === 0) return [];
+    const inFilter = filteredList.filter((q) => selectedIds.has(q.id));
+    if (inFilter.length === selectedIds.size) return inFilter;
+    const seen = new Set(inFilter.map((q) => q.id));
+    const extras = poolForSelection.filter((q) => selectedIds.has(q.id) && !seen.has(q.id));
+    return [...inFilter, ...extras];
+  }, [filteredList, poolForSelection, selectedIds]);
 
   const openBatchMoveModal = () => {
     if (selectedQuestions.length === 0) return;
@@ -595,7 +908,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         'success',
       );
       setMoveOpen(false);
-      setSelectedIds(new Set());
+      setSelection((prev) => clearSelectionState(prev));
     } finally {
       setBatchBusy(false);
     }
@@ -625,9 +938,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const engine = getSyncEngine();
     if (!engine) return;
     await engine.softDeleteQuestions(ids, 'batch-delete');
-    setSelectedIds(new Set());
-    pushToast(bi(`已将 ${count} 题移入回收站`, `Moved ${count} items to Trash`), 'info', {
-      durationMs: 5500,
+    setSelection((prev) => clearSelectionState(prev));
+    pushToast(bi(`已移入回收站 ${count} 题`, `Moved ${count} items to Trash`), 'info', {
+      durationMs: 6000,
       action: {
         label: bi('撤销', 'Undo'),
         onClick: () => {
@@ -639,6 +952,132 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       },
     });
   };
+
+  const handleBatchDeleteRef = useRef(handleBatchDelete);
+  handleBatchDeleteRef.current = handleBatchDelete;
+
+  const toggleCardRevealRef = useRef(toggleCardReveal);
+  toggleCardRevealRef.current = toggleCardReveal;
+
+  // Global keyboard selection & roving card focus navigation
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableEventTarget(e.target)) return;
+      if (moveOpen || moreOpen) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (document.querySelector('[data-select-open="true"]')) return;
+
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key;
+      const ids = filteredIdsRef.current;
+
+      // Ctrl/Cmd + A => Select all filtered; Ctrl/Cmd + Shift + A => Invert filtered
+      if (mod && !e.altKey && (key === 'a' || key === 'A')) {
+        if (ids.length === 0) return;
+        e.preventDefault();
+        if (e.shiftKey) {
+          setSelection((prev) => invertFilteredSelection(prev, ids));
+        } else {
+          setSelection((prev) => selectAllFilteredSelection(prev, ids));
+        }
+        return;
+      }
+
+      // Ctrl/Cmd + Z => Undo last selection change
+      if (mod && !e.shiftKey && !e.altKey && (key === 'z' || key === 'Z')) {
+        if (selectionRef.current.history.length > 0) {
+          e.preventDefault();
+          setSelection((prev) => undoSelectionState(prev));
+        }
+        return;
+      }
+
+      // Escape => Clear selection and exit selecting mode
+      if (key === 'Escape' && selectionRef.current.selectedIds.size > 0) {
+        e.preventDefault();
+        setSelection((prev) => clearSelectionState(prev));
+        return;
+      }
+
+      // Delete => Batch soft-delete selected items (into Trash with Undo toast)
+      if (key === 'Delete' && !mod && !e.altKey && selectionRef.current.selectedIds.size > 0 && tab !== 'trash') {
+        e.preventDefault();
+        void handleBatchDeleteRef.current();
+        return;
+      }
+
+      if (mod || e.altKey || ids.length === 0) return;
+
+      // Vertical card focus navigation: ArrowUp / ArrowDown / J / K / Home / End (+ Shift range)
+      const isDown = key === 'ArrowDown' || (!e.shiftKey && (key === 'j' || key === 'J'));
+      const isUp = key === 'ArrowUp' || (!e.shiftKey && (key === 'k' || key === 'K'));
+      const isHome = key === 'Home';
+      const isEnd = key === 'End';
+
+      if (isDown || isUp || isHome || isEnd) {
+        const curFocus = selectionRef.current.focusId;
+        const curIdx = curFocus ? ids.indexOf(curFocus) : -1;
+        let nextIdx = curIdx;
+        if (isHome) nextIdx = 0;
+        else if (isEnd) nextIdx = ids.length - 1;
+        else if (isDown) nextIdx = curIdx === -1 ? 0 : Math.min(ids.length - 1, curIdx + 1);
+        else if (isUp) nextIdx = curIdx === -1 ? 0 : Math.max(0, curIdx - 1);
+
+        const nextId = ids[nextIdx];
+        if (!nextId) return;
+        e.preventDefault();
+
+        if (nextIdx >= visibleCountRef.current) {
+          setVisibleCount((prev) => Math.min(ids.length, Math.max(prev, nextIdx + BATCH_STEP)));
+        }
+        pendingFocusIdRef.current = nextId;
+
+        const isShiftRangeKey =
+          e.shiftKey && (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End');
+        if (isShiftRangeKey) {
+          setSelection((prev) => shiftFocusSelection(prev, nextId, ids));
+        } else {
+          setSelection((prev) => (prev.focusId === nextId ? prev : { ...prev, focusId: nextId }));
+        }
+
+        // If already mounted, focus immediately
+        const el = cardElsRef.current.get(nextId);
+        if (el) {
+          pendingFocusIdRef.current = null;
+          el.focus({ preventScroll: true });
+          el.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+      }
+
+      // Space => Toggle focused card selection (prevent page scroll)
+      if (key === ' ') {
+        const targetEl = e.target as HTMLElement | null;
+        if (targetEl?.closest('button, a, [data-testid^="lib-chapter-select-"]')) return;
+        const cardEl = targetEl?.closest('[data-lib-card-id]') as HTMLElement | null;
+        const targetId = cardEl?.getAttribute('data-lib-card-id') || selectionRef.current.focusId;
+        if (!targetId) return;
+        e.preventDefault();
+        setSelection((prev) => toggleItemSelection(prev, targetId));
+        return;
+      }
+
+      // Enter on focused card container => keep existing reveal/collapse behavior
+      if (key === 'Enter') {
+        const targetEl = e.target as HTMLElement | null;
+        if (targetEl?.hasAttribute('data-lib-card-id')) {
+          const targetId = targetEl.getAttribute('data-lib-card-id');
+          if (targetId) {
+            e.preventDefault();
+            toggleCardRevealRef.current(targetId);
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [moveOpen, moreOpen, tab]);
 
   const handleBatchStar = async (starred: boolean) => {
     const engine = getSyncEngine();
@@ -661,7 +1100,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     for (const q of selectedQuestions) {
       await engine.restoreQuestion(q.id);
     }
-    setSelectedIds(new Set());
+    setSelection((prev) => clearSelectionState(prev));
     pushToast(bi(`已恢复 ${count} 道题目`, `Restored ${count} questions`), 'success');
   };
 
@@ -681,7 +1120,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     for (const q of selectedQuestions) {
       await engine.destroyQuestion(q.id);
     }
-    setSelectedIds(new Set());
+    setSelection((prev) => clearSelectionState(prev));
     pushToast(bi(`已彻底删除 ${count} 道题目`, `Purged ${count} questions`), 'info');
   };
 
@@ -712,7 +1151,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     });
     if (!ok) return;
     await getSyncEngine()?.emptyTrash();
-    setSelectedIds(new Set());
+    setSelection((prev) => clearSelectionState(prev));
     pushToast(bi('回收站已清空', 'Trash emptied'), 'info');
   };
 
@@ -724,7 +1163,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [stats.subjectTree, moveSub]);
 
   const allFilteredSelected =
-    filteredList.length > 0 && selectedIds.size === filteredList.length;
+    filteredIds.length > 0 && selectionScope.inFilter === filteredIds.length;
 
   const launchPracticePool = () => {
     if (selectedQuestions.length > 0) {
@@ -860,8 +1299,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 type="button"
                 data-testid={`lib-tab-${t.key}`}
                 onClick={() => {
+                  const crossingTrash = (tab === 'trash') !== (t.key === 'trash');
                   setTab(t.key);
-                  setSelectedIds(new Set());
+                  if (crossingTrash) {
+                    setSelection((prev) => clearSelectionState(prev));
+                  }
                 }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all inline-flex items-center gap-1.5 cursor-pointer ${
                   active ? 'bg-surface text-ink shadow-sm' : 'text-[#52525B] dark:text-[#94A3B8] hover:text-ink'
@@ -1116,7 +1558,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
               <button
                 type="button"
-                onClick={invertVisibleSelection}
+                onClick={invertCurrentSelection}
+                data-testid="lib-invert-select-btn"
                 className="px-2.5 py-1 rounded-lg border border-line bg-surface text-ink-muted hover:text-ink transition-colors cursor-pointer"
               >
                 {bi('反选', 'Invert')}
@@ -1125,7 +1568,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {selectedIds.size > 0 && (
                 <button
                   type="button"
-                  onClick={() => setSelectedIds(new Set())}
+                  onClick={() => setSelection((prev) => clearSelectionState(prev))}
                   className="px-2.5 py-1 rounded-lg text-ink-muted hover:text-ink inline-flex items-center gap-1 transition-colors cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -1155,322 +1598,416 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           }
         />
       ) : (
-        <div className="space-y-4" data-testid="lib-question-list">
-          {chapterSections.map((section) => (
-            <div key={section.key} className="space-y-2">
-              {groupedByChapter && (
-                <div
-                  data-testid="lib-chapter-sticky-header"
-                  className="sticky top-0 z-10 -mx-1 px-2.5 py-1.5 rounded-lg bg-canvas/95 backdrop-blur border-b border-line/70 flex items-center justify-between gap-2 text-xs"
-                >
-                  <div className="font-medium text-[#52525B] dark:text-[#94A3B8] truncate">
-                    <span className="text-ink font-semibold">{section.sub}</span>
-                    <span className="mx-1.5 text-line">/</span>
-                    <span>{section.chap}</span>
-                  </div>
-                  <span className="text-[11px] text-ink-muted tabular-nums flex-shrink-0">
-                    {bi(`${section.totalInChapter} 题`, `${section.totalInChapter}`)}
-                  </span>
-                </div>
-              )}
-
-              {section.items.map((q) => {
-                const isStar = Boolean(data.flagsMap.get(q.id)?.starred);
-                const isRevealed = isCardRevealed(q.id);
-                const isSelected = selectedIds.has(q.id);
-                const perf = perfMap.get(q.id);
-                const meta = metaMap.get(q.id) || { difficulty: null, topic: null, rest: '' };
-                const fillBlanks = q.type === 'fill' ? parseFillBlanks(q.a) : [];
-
-                const inlineAnswerText =
-                  q.type === 'tf'
-                    ? q.a === 'T'
-                      ? bi('✓ 正确', '✓ True')
-                      : bi('✗ 错误', '✗ False')
-                    : q.type === 'fill'
-                      ? fillBlanks[0]
-                        ? fillBlanks[0].join(' / ')
-                        : q.a
-                      : q.a;
-
-                return (
-                  <Card
-                    key={q.id}
-                    padding="sm"
-                    data-testid={`lib-card-${q.id}`}
-                    onClick={(e) => handleCardSurfaceClick(e, q.id)}
-                    className={`space-y-2 cursor-pointer transition-all duration-150 select-text ${
-                      isSelected
-                        ? 'border-accent ring-1 ring-accent/35 bg-accent-soft/20'
-                        : 'hover:border-accent/40 hover:shadow-sm'
-                    }`}
+        <div
+          role="listbox"
+          aria-multiselectable="true"
+          aria-label={bi('题目列表', 'Questions list')}
+          className={`lib-list space-y-4 ${isSelecting ? 'selecting' : ''} ${
+            shiftHeld ? 'shift-held' : ''
+          } ${dragBadge ? 'dragging-select' : ''}`}
+          data-testid="lib-question-list"
+          data-selecting={isSelecting ? 'true' : 'false'}
+        >
+          {chapterSections.map((section) => {
+            const chapCheckState = groupedByChapter
+              ? getChapterCheckState(selectedIds, section.chapterIds)
+              : 'none';
+            return (
+              <div key={section.key} className="space-y-2">
+                {groupedByChapter && (
+                  <div
+                    data-testid="lib-chapter-sticky-header"
+                    className="sticky top-0 z-10 -mx-1 px-2.5 py-1.5 rounded-lg bg-canvas/95 backdrop-blur border-b border-line/70 flex items-center justify-between gap-2 text-xs"
                   >
-                    {/* Compact Card Header: Checkbox + Type + (Chapter only when unsorted) + Action Icons */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        <label
-                          className="inline-flex items-center cursor-pointer"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => toggleSelect(q.id)}
-                            data-testid={`lib-select-${q.id}`}
-                            className="w-4 h-4 accent-[var(--accent)] rounded cursor-pointer"
-                          />
-                        </label>
-                        <Badge tone="neutral">{typeLabel[q.type] || q.type}</Badge>
-                        {!groupedByChapter && (
-                          <span className="text-[11px] text-ink-muted truncate max-w-[260px]">
-                            {q.sub} / {q.chap}
-                          </span>
-                        )}
-                        {showErrRate && (
-                          <Badge
-                            data-testid="card-err-rate"
-                            tone={
-                              perf && perf.errRate !== null
-                                ? perf.errRate >= 50
-                                  ? 'danger'
-                                  : perf.errRate >= 25
-                                    ? 'warning'
-                                    : 'success'
-                                : 'neutral'
-                            }
-                          >
-                            {perf && perf.errRate !== null
-                              ? bi(
-                                  `错误率 ${perf.errRate}% (${perf.wrong}/${perf.attempts})`,
-                                  `Err ${perf.errRate}% (${perf.wrong}/${perf.attempts})`,
-                                )
-                              : bi('暂无作答', 'Unattempted')}
-                          </Badge>
-                        )}
-                      </div>
-
-                      {/* Action Icons with Tooltips & Extra Spacing Before Delete (Item II.8) */}
-                      <div className="flex items-center gap-0.5 flex-shrink-0">
-                        {tab !== 'trash' ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleCardReveal(q.id);
-                              }}
-                              title={isRevealed ? bi('收起本题答案', 'Hide answer') : bi('查看本题答案', 'Show answer')}
-                              aria-label={isRevealed ? bi('收起本题答案', 'Hide answer') : bi('查看本题答案', 'Show answer')}
-                              className="h-7 px-2 rounded-lg text-xs text-ink-muted hover:text-ink hover:bg-surface-muted inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                              <span>{isRevealed ? bi('收起', 'Hide') : bi('看答案', 'Answer')}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void getSyncEngine()?.setFlag(q.id, { starred: !isStar });
-                              }}
-                              className={`w-7 h-7 rounded-lg inline-flex items-center justify-center hover:bg-surface-muted cursor-pointer ${
-                                isStar ? 'text-amber-500' : 'text-ink-muted hover:text-ink'
-                              }`}
-                              title={isStar ? bi('取消收藏', 'Unstar') : bi('收藏本题', 'Star question')}
-                              aria-label={isStar ? bi('取消收藏', 'Unstar') : bi('收藏本题', 'Star question')}
-                            >
-                              <Star className={`w-3.5 h-3.5 ${isStar ? 'fill-current' : ''}`} />
-                            </button>
-                            {tab === 'mistakes' && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void getSyncEngine()?.setFlag(q.id, { mistakeHidden: true });
-                                  pushToast(bi('已从错题本移出（历史统计仍保留）', 'Hidden from mistakes'), 'info');
-                                }}
-                                title={bi('标记已掌握并移出错题本', 'Mark mastered')}
-                                className="h-7 px-2 rounded-lg text-xs text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer"
-                              >
-                                {bi('已掌握', 'Mastered')}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onInspectQuestion(q);
-                              }}
-                              className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
-                              title={bi('查看作答记录', 'View attempt history')}
-                              aria-label={bi('查看作答记录', 'View attempt history')}
-                            >
-                              <History className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onEditQuestion(q);
-                              }}
-                              className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
-                              title={bi('编辑题目', 'Edit question')}
-                              aria-label={bi('编辑题目', 'Edit question')}
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <span className="ml-1.5 pl-1.5 border-l border-line/70 inline-flex">
-                              <button
-                                type="button"
-                                data-testid={`lib-delete-${q.id}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleSingleSoftDelete(q);
-                                }}
-                                className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-ink-muted hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
-                                title={bi('移入回收站（可撤销）', 'Move to Trash (undoable)')}
-                                aria-label={bi('移入回收站', 'Move to Trash')}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </span>
-                          </>
-                        ) : (
-                          <>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                void getSyncEngine()?.restoreQuestion(q.id);
-                                pushToast(bi('题目已恢复', 'Question restored'), 'success');
-                              }}
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              {bi('恢复', 'Restore')}
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="danger"
-                              onClick={async () => {
-                                const ok = await confirm({
-                                  title: bi('彻底删除', 'Purge Permanently'),
-                                  message: bi('确认永久删除这道题目吗？不可撤销。', 'Purge permanently? Cannot be undone.'),
-                                  danger: true,
-                                });
-                                if (ok) void getSyncEngine()?.destroyQuestion(q.id);
-                              }}
-                            >
-                              {bi('彻底删除', 'Purge')}
-                            </Button>
-                          </>
-                        )}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <label
+                        className="inline-flex items-center justify-center w-5 h-5 cursor-pointer flex-shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                        title={
+                          chapCheckState === 'all'
+                            ? bi('取消全选本章', 'Deselect chapter')
+                            : bi(`全选本章 (${section.totalInChapter} 题)`, `Select chapter (${section.totalInChapter})`)
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          ref={(el) => {
+                            if (el) el.indeterminate = chapCheckState === 'partial';
+                          }}
+                          checked={chapCheckState === 'all'}
+                          aria-checked={
+                            chapCheckState === 'partial' ? 'mixed' : chapCheckState === 'all'
+                          }
+                          aria-label={bi(
+                            `全选或取消章节 ${section.chap}`,
+                            `Toggle chapter ${section.chap}`,
+                          )}
+                          data-testid={`lib-chapter-select-${section.key}`}
+                          data-state={chapCheckState}
+                          onChange={() =>
+                            setSelection((prev) =>
+                              selectChapterSelection(prev, section.chapterIds),
+                            )
+                          }
+                          className="w-4 h-4 accent-[var(--accent)] rounded cursor-pointer"
+                        />
+                      </label>
+                      <div className="font-medium text-[#52525B] dark:text-[#94A3B8] truncate">
+                        <span className="text-ink font-semibold">{section.sub}</span>
+                        <span className="mx-1.5 text-line">/</span>
+                        <span>{section.chap}</span>
                       </div>
                     </div>
+                    <span className="text-[11px] text-ink-muted tabular-nums flex-shrink-0">
+                      {bi(`${section.totalInChapter} 题`, `${section.totalInChapter}`)}
+                    </span>
+                  </div>
+                )}
 
-                    {/* Question Stem */}
-                    <div className="text-[14.5px] font-semibold text-ink leading-snug">
-                      <MediaContent text={q.q} media={q.media} highlightQuery={query} />
-                    </div>
+                {section.items.map((q) => {
+                  const isStar = Boolean(data.flagsMap.get(q.id)?.starred);
+                  const isRevealed = isCardRevealed(q.id);
+                  const isSelected = selectedIds.has(q.id);
+                  const isFirstVisible = visibleItems[0]?.id === q.id;
+                  const isRovingFocus =
+                    selection.focusId === q.id || (!selection.focusId && isFirstVisible);
+                  const perf = perfMap.get(q.id);
+                  const meta = metaMap.get(q.id) || { difficulty: null, topic: null, rest: '' };
+                  const fillBlanks = q.type === 'fill' ? parseFillBlanks(q.a) : [];
 
-                    {/* Compact High-Contrast Options (Correct options filled in soft green!) */}
-                    {(q.type === 'mcq' || q.type === 'multi') && q.o.length > 0 && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[13px]">
-                        {q.o.map((opt, idx) => {
-                          const letter = String.fromCharCode(65 + idx);
-                          const ok = isRevealed && q.a.toUpperCase().includes(letter);
-                          return (
-                            <div
-                              key={letter}
-                              data-testid={`lib-opt-${q.id}-${letter}`}
-                              className={`px-2.5 py-1.5 rounded-lg border transition-colors ${
-                                ok
-                                  ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 font-semibold'
-                                  : 'border-line bg-canvas/70 text-ink/90'
-                              }`}
-                            >
-                              <span className="font-mono font-bold mr-1.5">{letter}.</span>
-                              <HighlightedText text={opt} query={query} />
-                              {ok && (
-                                <span className="ml-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">✓</span>
-                              )}
-                            </div>
-                          );
-                        })}
+                  const inlineAnswerText =
+                    q.type === 'tf'
+                      ? q.a === 'T'
+                        ? bi('✓ 正确', '✓ True')
+                        : bi('✗ 错误', '✗ False')
+                      : q.type === 'fill'
+                        ? fillBlanks[0]
+                          ? fillBlanks[0].join(' / ')
+                          : q.a
+                        : q.a;
+
+                  return (
+                    <Card
+                      key={q.id}
+                      ref={(el) => {
+                        if (el) cardElsRef.current.set(q.id, el);
+                        else cardElsRef.current.delete(q.id);
+                      }}
+                      padding="none"
+                      role="option"
+                      aria-selected={isSelected}
+                      tabIndex={isRovingFocus ? 0 : -1}
+                      data-lib-card-id={q.id}
+                      data-testid={`lib-card-${q.id}`}
+                      onFocus={() =>
+                        setSelection((prev) =>
+                          prev.focusId === q.id ? prev : { ...prev, focusId: q.id },
+                        )
+                      }
+                      onMouseDown={(e) => {
+                        if (e.shiftKey) e.preventDefault();
+                      }}
+                      onClick={(e) => handleCardSurfaceClick(e, q.id)}
+                      className={`lib-card lib-card-focus group/card flex items-stretch transition-all duration-150 select-text ${
+                        isSelected
+                          ? 'border-accent ring-1 ring-accent/35 bg-accent-soft/45 dark:bg-accent-soft/25'
+                          : isSelecting
+                            ? 'hover:border-accent/55 hover:bg-accent-soft/20 dark:hover:bg-accent-soft/15'
+                            : 'hover:border-accent/40 hover:shadow-sm'
+                      }`}
+                    >
+                      {/* Dedicated Left Selection Gutter (32px wide: click or drag-to-select marquee) */}
+                      <div
+                        data-select-gutter="true"
+                        data-testid={`lib-gutter-${q.id}`}
+                        onMouseDown={(e) => handleGutterMouseDown(e, q.id)}
+                        onClick={(e) => handleGutterClick(e, q.id)}
+                        title={bi('点击选择，按住 Shift 连选，或上下拖动框选', 'Click to select, Shift+click range, or drag vertically')}
+                        className={`w-8 sm:w-9 flex-shrink-0 flex items-start justify-center pt-3.5 rounded-l-2xl cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-accent/10 hover:bg-accent/15'
+                            : 'hover:bg-accent-soft/50 dark:hover:bg-accent-soft/20'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          readOnly
+                          tabIndex={-1}
+                          aria-hidden="true"
+                          data-testid={`lib-select-${q.id}`}
+                          className={`w-4 h-4 accent-[var(--accent)] rounded cursor-pointer transition-opacity duration-150 ${
+                            isSelecting || isSelected
+                              ? 'opacity-100'
+                              : 'opacity-70 md:opacity-45 group-hover/card:opacity-100 group-focus-within/card:opacity-100'
+                          }`}
+                        />
                       </div>
-                    )}
 
-                    {/* Clean Answer & Explanation Footer (No redundant MCQ answer chip or difficulty/topic clutter) */}
-                    {isRevealed &&
-                      (q.type === 'qa' ||
-                        q.type === 'fill' ||
-                        q.type === 'tf' ||
-                        ((q.type === 'mcq' || q.type === 'multi') && q.o.length === 0) ||
-                        Boolean(meta.rest)) && (
-                        <div
-                          data-testid={`lib-answer-${q.id}`}
-                          className="pt-2 border-t border-line/60 space-y-1.5 anim-fade-in"
-                        >
-                          {q.type === 'qa' ? (
-                            <div className="space-y-1">
-                              <span className="inline-block px-2 py-0.5 rounded-md bg-surface-muted border border-line text-ink font-semibold text-xs">
-                                {bi('参考答案', 'Reference Answer')}
+                      {/* Card Body */}
+                      <div className="flex-1 min-w-0 py-3.5 pr-3.5 pl-1 space-y-2">
+                        {/* Compact Card Header: Type + (Chapter only when unsorted) + Action Icons */}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <Badge tone="neutral">{typeLabel[q.type] || q.type}</Badge>
+                            {!groupedByChapter && (
+                              <span className="text-[11px] text-ink-muted truncate max-w-[260px]">
+                                {q.sub} / {q.chap}
                               </span>
-                              <div className="text-[13.5px] text-ink leading-relaxed whitespace-pre-wrap">
-                                {q.a}
-                              </div>
-                            </div>
-                          ) : q.type === 'fill' && fillBlanks.length > 1 ? (
-                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                              <span className="text-ink-muted font-medium">{bi('答案', 'Ans')}</span>
-                              {fillBlanks.map((alts, bIdx) => (
-                                <span
-                                  key={bIdx}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-muted border border-line text-ink font-semibold"
-                                >
-                                  <span className="text-[10px] text-ink-muted font-mono">#{bIdx + 1}</span>
-                                  <span>{alts.join(' / ')}</span>
-                                </span>
-                              ))}
-                            </div>
-                          ) : q.type === 'tf' || q.type === 'fill' || q.o.length === 0 ? (
-                            <div className="flex flex-wrap items-center gap-2 text-xs">
-                              <span
-                                data-testid={`lib-answer-chip-${q.id}`}
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border font-semibold text-[13px] ${
-                                  q.type === 'tf'
-                                    ? q.a === 'T'
-                                      ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
-                                      : 'bg-red-500/10 border-red-500/35 text-red-700 dark:text-red-300'
-                                    : 'bg-surface-muted border-line text-ink'
-                                }`}
+                            )}
+                            {showErrRate && (
+                              <Badge
+                                data-testid="card-err-rate"
+                                tone={
+                                  perf && perf.errRate !== null
+                                    ? perf.errRate >= 50
+                                      ? 'danger'
+                                      : perf.errRate >= 25
+                                        ? 'warning'
+                                        : 'success'
+                                    : 'neutral'
+                                }
                               >
-                                <span
-                                  className={`text-[11px] font-medium ${
-                                    q.type === 'tf'
-                                      ? q.a === 'T'
-                                        ? 'text-emerald-700/80 dark:text-emerald-300/80'
-                                        : 'text-red-700/80 dark:text-red-300/80'
-                                      : 'text-[#52525B] dark:text-[#94A3B8]'
+                                {perf && perf.errRate !== null
+                                  ? bi(
+                                      `错误率 ${perf.errRate}% (${perf.wrong}/${perf.attempts})`,
+                                      `Err ${perf.errRate}% (${perf.wrong}/${perf.attempts})`,
+                                    )
+                                  : bi('暂无作答', 'Unattempted')}
+                              </Badge>
+                            )}
+                          </div>
+
+                          {/* Action Icons with Tooltips & Extra Spacing Before Delete (Item II.8) */}
+                          <div
+                            className="flex items-center gap-0.5 flex-shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {tab !== 'trash' ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleCardReveal(q.id);
+                                  }}
+                                  title={isRevealed ? bi('收起本题答案', 'Hide answer') : bi('查看本题答案', 'Show answer')}
+                                  aria-label={isRevealed ? bi('收起本题答案', 'Hide answer') : bi('查看本题答案', 'Show answer')}
+                                  className="h-7 px-2 rounded-lg text-xs text-ink-muted hover:text-ink hover:bg-surface-muted inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                  <span>{isRevealed ? bi('收起', 'Hide') : bi('看答案', 'Answer')}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`lib-star-${q.id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void getSyncEngine()?.setFlag(q.id, { starred: !isStar });
+                                  }}
+                                  className={`w-7 h-7 rounded-lg inline-flex items-center justify-center hover:bg-surface-muted cursor-pointer ${
+                                    isStar ? 'text-amber-500' : 'text-ink-muted hover:text-ink'
+                                  }`}
+                                  title={isStar ? bi('取消收藏', 'Unstar') : bi('收藏本题', 'Star question')}
+                                  aria-label={isStar ? bi('取消收藏', 'Unstar') : bi('收藏本题', 'Star question')}
+                                >
+                                  <Star className={`w-3.5 h-3.5 ${isStar ? 'fill-current' : ''}`} />
+                                </button>
+                                {tab === 'mistakes' && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void getSyncEngine()?.setFlag(q.id, { mistakeHidden: true });
+                                      pushToast(bi('已从错题本移出（历史统计仍保留）', 'Hidden from mistakes'), 'info');
+                                    }}
+                                    title={bi('标记已掌握并移出错题本', 'Mark mastered')}
+                                    className="h-7 px-2 rounded-lg text-xs text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer"
+                                  >
+                                    {bi('已掌握', 'Mastered')}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onInspectQuestion(q);
+                                  }}
+                                  className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
+                                  title={bi('查看作答记录', 'View attempt history')}
+                                  aria-label={bi('查看作答记录', 'View attempt history')}
+                                >
+                                  <History className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onEditQuestion(q);
+                                  }}
+                                  className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
+                                  title={bi('编辑题目', 'Edit question')}
+                                  aria-label={bi('编辑题目', 'Edit question')}
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <span className="ml-1.5 pl-1.5 border-l border-line/70 inline-flex">
+                                  <button
+                                    type="button"
+                                    data-testid={`lib-delete-${q.id}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSingleSoftDelete(q);
+                                    }}
+                                    className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-ink-muted hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                                    title={bi('移入回收站（可撤销）', 'Move to Trash (undoable)')}
+                                    aria-label={bi('移入回收站', 'Move to Trash')}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void getSyncEngine()?.restoreQuestion(q.id);
+                                    pushToast(bi('题目已恢复', 'Question restored'), 'success');
+                                  }}
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  {bi('恢复', 'Restore')}
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="danger"
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    const ok = await confirm({
+                                      title: bi('彻底删除', 'Purge Permanently'),
+                                      message: bi('确认永久删除这道题目吗？不可撤销。', 'Purge permanently? Cannot be undone.'),
+                                      danger: true,
+                                    });
+                                    if (ok) void getSyncEngine()?.destroyQuestion(q.id);
+                                  }}
+                                >
+                                  {bi('彻底删除', 'Purge')}
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Question Stem */}
+                        <div className="text-[14.5px] font-semibold text-ink leading-snug">
+                          <MediaContent text={q.q} media={q.media} highlightQuery={query} />
+                        </div>
+
+                        {/* Compact High-Contrast Options (Correct options filled in soft green!) */}
+                        {(q.type === 'mcq' || q.type === 'multi') && q.o.length > 0 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[13px]">
+                            {q.o.map((opt, idx) => {
+                              const letter = String.fromCharCode(65 + idx);
+                              const ok = isRevealed && q.a.toUpperCase().includes(letter);
+                              return (
+                                <div
+                                  key={letter}
+                                  data-testid={`lib-opt-${q.id}-${letter}`}
+                                  className={`px-2.5 py-1.5 rounded-lg border transition-colors ${
+                                    ok
+                                      ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 font-semibold'
+                                      : 'border-line bg-canvas/70 text-ink/90'
                                   }`}
                                 >
-                                  {bi('答案', 'Ans')}
-                                </span>
-                                <span>{inlineAnswerText}</span>
-                              </span>
-                            </div>
-                          ) : null}
+                                  <span className="font-mono font-bold mr-1.5">{letter}.</span>
+                                  <HighlightedText text={opt} query={query} />
+                                  {ok && (
+                                    <span className="ml-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">✓</span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
 
-                          {meta.rest && (
-                            <div className="text-xs text-[#52525B] dark:text-[#94A3B8] leading-relaxed whitespace-pre-wrap">
-                              {meta.rest}
+                        {/* Clean Answer & Explanation Footer */}
+                        {isRevealed &&
+                          (q.type === 'qa' ||
+                            q.type === 'fill' ||
+                            q.type === 'tf' ||
+                            ((q.type === 'mcq' || q.type === 'multi') && q.o.length === 0) ||
+                            Boolean(meta.rest)) && (
+                            <div
+                              data-testid={`lib-answer-${q.id}`}
+                              className="pt-2 border-t border-line/60 space-y-1.5 anim-fade-in"
+                            >
+                              {q.type === 'qa' ? (
+                                <div className="space-y-1">
+                                  <span className="inline-block px-2 py-0.5 rounded-md bg-surface-muted border border-line text-ink font-semibold text-xs">
+                                    {bi('参考答案', 'Reference Answer')}
+                                  </span>
+                                  <div className="text-[13.5px] text-ink leading-relaxed whitespace-pre-wrap">
+                                    {q.a}
+                                  </div>
+                                </div>
+                              ) : q.type === 'fill' && fillBlanks.length > 1 ? (
+                                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                  <span className="text-ink-muted font-medium">{bi('答案', 'Ans')}</span>
+                                  {fillBlanks.map((alts, bIdx) => (
+                                    <span
+                                      key={bIdx}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-muted border border-line text-ink font-semibold"
+                                    >
+                                      <span className="text-[10px] text-ink-muted font-mono">#{bIdx + 1}</span>
+                                      <span>{alts.join(' / ')}</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : q.type === 'tf' || q.type === 'fill' || q.o.length === 0 ? (
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                  <span
+                                    data-testid={`lib-answer-chip-${q.id}`}
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border font-semibold text-[13px] ${
+                                      q.type === 'tf'
+                                        ? q.a === 'T'
+                                          ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
+                                          : 'bg-red-500/10 border-red-500/35 text-red-700 dark:text-red-300'
+                                        : 'bg-surface-muted border-line text-ink'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`text-[11px] font-medium ${
+                                        q.type === 'tf'
+                                          ? q.a === 'T'
+                                            ? 'text-emerald-700/80 dark:text-emerald-300/80'
+                                            : 'text-red-700/80 dark:text-red-300/80'
+                                          : 'text-[#52525B] dark:text-[#94A3B8]'
+                                      }`}
+                                    >
+                                      {bi('答案', 'Ans')}
+                                    </span>
+                                    <span>{inlineAnswerText}</span>
+                                  </span>
+                                </div>
+                              ) : null}
+
+                              {meta.rest && (
+                                <div className="text-xs text-[#52525B] dark:text-[#94A3B8] leading-relaxed whitespace-pre-wrap">
+                                  {meta.rest}
+                                </div>
+                              )}
                             </div>
                           )}
-                        </div>
-                      )}
-                  </Card>
-                );
-              })}
-            </div>
-          ))}
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            );
+          })}
 
           {/* Infinite Scroll Sentinel */}
           <div ref={sentinelRef} data-testid="lib-infinite-sentinel" className="pt-2 flex justify-center">
@@ -1497,13 +2034,63 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
       )}
 
+      {/* Screen-reader polite selection announcement */}
+      <div className="sr-only" aria-live="polite" aria-atomic="true" data-testid="lib-selection-live">
+        {selectedIds.size > 0
+          ? selectionScope.outOfFilter > 0
+            ? bi(
+                `已选 ${selectedIds.size} 题，其中 ${selectionScope.outOfFilter} 题不在当前筛选中`,
+                `${selectedIds.size} selected, ${selectionScope.outOfFilter} outside current filter`,
+              )
+            : bi(`已选 ${selectedIds.size} 题`, `${selectedIds.size} selected`)
+          : ''}
+      </div>
+
+      {/* Live Drag-Marquee Floating Cursor Pill */}
+      {dragBadge && (
+        <div
+          data-testid="lib-drag-badge"
+          style={{ left: dragBadge.x + 14, top: dragBadge.y + 14 }}
+          className="fixed z-50 pointer-events-none px-2.5 py-1 rounded-full bg-accent text-accent-fg text-xs font-semibold shadow-lg tabular-nums"
+        >
+          {bi(`已选 ${dragBadge.count} 题`, `${dragBadge.count} selected`)}
+        </div>
+      )}
+
       {/* Floating Bottom Batch Action Bar (2-layer wrapper prevents translateX/animation transform conflict!) */}
       {batchBarMounted && (
         <div
-          className={`fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-5 left-0 right-0 z-40 flex justify-center px-3 pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          className={`fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-5 left-0 right-0 z-40 flex flex-col items-center gap-2 px-3 md:pr-20 pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             sidebarCollapsed ? 'md:left-[68px]' : 'md:left-[216px] lg:left-[244px]'
           }`}
         >
+          {/* First-time shortcut hint pill (shown up to 3 times or until dismissed) */}
+          {hintVisible && batchBarPhase !== 'exit' && (
+            <div
+              data-testid="lib-select-shortcut-hint"
+              className="pointer-events-auto max-w-full px-3 py-1.5 rounded-full bg-ink/90 text-canvas dark:bg-surface dark:text-ink dark:border dark:border-line text-[11px] font-medium shadow-md flex items-center gap-2 anim-fade-in"
+            >
+              <span>
+                {bi(
+                  'Shift 连选 / 拖动左侧框选 / Ctrl+A 全选 / Esc 退出',
+                  'Shift range / Drag left gutter / Ctrl+A all / Esc clear',
+                )}
+              </span>
+              <button
+                type="button"
+                data-testid="lib-select-hint-dismiss"
+                onClick={() => {
+                  dismissSelectHint();
+                  setHintVisible(false);
+                }}
+                aria-label={bi('不再提示', 'Dismiss hint')}
+                className="p-0.5 rounded-full hover:bg-white/15 dark:hover:bg-surface-muted cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
           <div
             data-testid="library-floating-batch-bar"
             data-state={batchBarPhase === 'exit' ? 'closing' : 'open'}
@@ -1511,25 +2098,70 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               batchBarPhase === 'exit' ? 'anim-sheet-out pointer-events-none' : 'anim-sheet-in'
             }`}
           >
-            <span className="text-xs font-semibold text-accent tabular-nums px-1">
-              {bi(`已选 ${selectedIds.size || lastSelectedCount} 题`, `${selectedIds.size || lastSelectedCount} selected`)}
-            </span>
+            <div className="flex flex-wrap items-center gap-1.5 px-1">
+              <span
+                className="text-xs font-semibold text-accent tabular-nums"
+                data-testid="lib-batch-count"
+              >
+                {bi(
+                  `已选 ${selectedIds.size || lastSelectedCount} 题`,
+                  `${selectedIds.size || lastSelectedCount} selected`,
+                )}
+              </span>
+              {selectionScope.outOfFilter > 0 && (
+                <>
+                  <span
+                    data-testid="lib-out-of-filter-note"
+                    className="text-[11px] text-amber-700 dark:text-amber-400 tabular-nums"
+                  >
+                    {bi(
+                      `（其中 ${selectionScope.outOfFilter} 题不在当前筛选中）`,
+                      `(${selectionScope.outOfFilter} outside filter)`,
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="lib-keep-visible-btn"
+                    onClick={() =>
+                      setSelection((prev) => keepOnlyVisibleSelection(prev, filteredIds))
+                    }
+                    className="px-2 py-0.5 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[11px] font-medium hover:bg-amber-500/20 transition-colors cursor-pointer"
+                  >
+                    {bi('仅保留当前可见', 'Keep visible only')}
+                  </button>
+                </>
+              )}
+            </div>
+
+            {selection.history.length > 0 && (
+              <button
+                type="button"
+                data-testid="lib-undo-selection-btn"
+                onClick={handleUndoSelection}
+                title={bi('撤销上一步选区操作 (Ctrl+Z)', 'Undo selection (Ctrl+Z)')}
+                className="px-2 py-1 rounded-lg border border-line bg-canvas hover:bg-surface-muted text-ink-muted hover:text-ink text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                <span>{bi('撤销选区', 'Undo')}</span>
+              </button>
+            )}
+
             <span aria-hidden="true" className="w-px h-4 bg-line hidden sm:inline-block" />
             {tab !== 'trash' ? (
               <>
-                <Button size="sm" variant="primary" onClick={launchPracticePool}>
+                <Button size="sm" variant="primary" onClick={launchPracticePool} className="whitespace-nowrap">
                   <Play className="w-3.5 h-3.5" />
                   {bi(`练习所选 (${selectedIds.size || lastSelectedCount})`, `Practice (${selectedIds.size || lastSelectedCount})`)}
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => void handleBatchStar(true)}>
+                <Button size="sm" variant="outline" onClick={() => void handleBatchStar(true)} className="whitespace-nowrap">
                   <Star className="w-3.5 h-3.5 text-amber-500" />
-                  {bi('批量收藏', 'Star')}
+                  {bi('收藏', 'Star')}
                 </Button>
-                <Button size="sm" variant="outline" onClick={openBatchMoveModal} data-testid="batch-move-btn">
+                <Button size="sm" variant="outline" onClick={openBatchMoveModal} data-testid="batch-move-btn" className="whitespace-nowrap">
                   <FolderInput className="w-3.5 h-3.5" />
-                  {bi('换科目/章节', 'Move')}
+                  {bi('换章节', 'Move')}
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => exportBankJson(selectedQuestions)}>
+                <Button size="sm" variant="outline" onClick={() => exportBankJson(selectedQuestions)} className="whitespace-nowrap">
                   <Download className="w-3.5 h-3.5" />
                   {bi('导出', 'Export')}
                 </Button>
@@ -1539,9 +2171,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   variant="danger"
                   onClick={() => void handleBatchDelete()}
                   data-testid="batch-delete-btn"
+                  className="whitespace-nowrap"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  {bi('批量删除', 'Delete')}
+                  {(selectedIds.size || lastSelectedCount) >= 20
+                    ? bi(`删除 (${selectedIds.size || lastSelectedCount})`, `Delete (${selectedIds.size || lastSelectedCount})`)
+                    : bi('删除', 'Delete')}
                 </Button>
               </>
             ) : (
@@ -1558,8 +2193,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             )}
             <button
               type="button"
-              onClick={() => setSelectedIds(new Set())}
-              title={bi('取消选择', 'Clear selection')}
+              data-testid="lib-clear-selection-btn"
+              onClick={() => setSelection((prev) => clearSelectionState(prev))}
+              title={bi('取消选择 (Esc)', 'Clear selection (Esc)')}
               aria-label={bi('取消选择', 'Clear selection')}
               className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
             >

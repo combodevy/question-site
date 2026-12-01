@@ -22,6 +22,7 @@ import {
   type SanitizeStats,
 } from '@/lib/parsers';
 import { isChapterListOutOfOrder, naturalCompare } from '@/lib/text';
+import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 import { getSyncEngine } from '@/sync/engine';
 import { useQuizStore } from '@/store/useQuizStore';
 import { useUiStore } from '@/store/useUiStore';
@@ -52,7 +53,9 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
   const [rawText, setRawText] = useState('');
   const [defaultSub, setDefaultSub] = useState('导入题目');
   const [defaultChap, setDefaultChap] = useState('未分类');
-  const [parseKind, setParseKind] = useState<'json' | 'text'>('json');
+  const [parseKind, setParseKind] = useState<'json' | 'text'>(
+    () => readSelectMemory('import_parse_kind', 'json', ['json', 'text']) as 'json' | 'text',
+  );
 
   const [previewQs, setPreviewQs] = useState<Question[] | null>(null);
   const [stats, setStats] = useState<SanitizeStats | null>(null);
@@ -346,7 +349,11 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
                 fullWidth
                 ariaLabel={bi('解析格式', 'Parse Format')}
                 value={parseKind}
-                onChange={(v) => setParseKind(v as 'json' | 'text')}
+                onChange={(v) => {
+                  const next = v as 'json' | 'text';
+                  setParseKind(next);
+                  writeSelectMemory('import_parse_kind', next);
+                }}
                 triggerClassName="bg-surface rounded-lg"
                 options={[
                   { value: 'json', label: bi('JSON 题库（宽松容错）', 'JSON Format (Loose)') },

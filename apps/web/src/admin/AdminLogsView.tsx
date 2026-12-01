@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { adminApi, type SyncLogEntry } from '@/lib/api';
+import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 import { useUiStore } from '@/store/useUiStore';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -10,7 +11,9 @@ import { CustomSelect } from '@/components/ui/CustomSelect';
 export const AdminLogsView: React.FC = () => {
   const pushToast = useUiStore((s) => s.pushToast);
   const [logs, setLogs] = useState<Array<SyncLogEntry & { username: string }>>([]);
-  const [filter, setFilter] = useState('all');
+  const [filter, setFilter] = useState(() =>
+    readSelectMemory('admin_logs_status', 'all', ['all', 'success', 'conflict', 'client-error']),
+  );
   const [loading, setLoading] = useState(true);
 
   const load = async () => {
@@ -45,7 +48,10 @@ export const AdminLogsView: React.FC = () => {
             align="right"
             ariaLabel="过滤日志状态"
             value={filter}
-            onChange={setFilter}
+            onChange={(v) => {
+              setFilter(v);
+              writeSelectMemory('admin_logs_status', v);
+            }}
             triggerClassName="bg-surface"
             options={[
               { value: 'all', label: `全部状态 (${logs.length})` },

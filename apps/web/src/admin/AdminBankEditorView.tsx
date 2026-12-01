@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Plus, Save, Search, Trash2 } from 'lucide-react';
 import type { Question, QuestionType } from '@qs/shared';
 import { adminApi, type AdminUserRow } from '@/lib/api';
+import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 import { useUiStore } from '@/store/useUiStore';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -16,21 +17,37 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
   const { pushToast } = useUiStore();
 
   const [users, setUsers] = useState<AdminUserRow[]>([]);
-  const [selectedUid, setSelectedUid] = useState(initialUserId || '');
+  const [selectedUid, setSelectedUid] = useState(
+    () => initialUserId || readSelectMemory('admin_bank_uid', ''),
+  );
   const [setId, setSetId] = useState<number | null>(null);
   const [bankName, setBankName] = useState('');
   const [questions, setQuestions] = useState<Question[]>([]);
   const [mode, setMode] = useState<'visual' | 'json'>('visual');
   const [rawJson, setRawJson] = useState('');
   const [search, setSearch] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'all' | QuestionType>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | QuestionType>(
+    () =>
+      readSelectMemory('admin_bank_type', 'all', [
+        'all',
+        'mcq',
+        'multi',
+        'tf',
+        'fill',
+        'qa',
+      ]) as 'all' | QuestionType,
+  );
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     void adminApi.usersList(1, 100, '').then((r) => {
       setUsers(r.users);
-      if (!selectedUid && r.users.length) {
-        setSelectedUid(initialUserId || r.users[0].id);
+      const savedOrInitial = initialUserId || readSelectMemory('admin_bank_uid', '');
+      const valid = r.users.some((u) => u.id === savedOrInitial);
+      if (valid) {
+        setSelectedUid(savedOrInitial);
+      } else if (r.users.length) {
+        setSelectedUid(r.users[0].id);
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -188,7 +205,10 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
             fullWidth
             ariaLabel="选择用户"
             value={selectedUid}
-            onChange={setSelectedUid}
+            onChange={(v) => {
+              setSelectedUid(v);
+              writeSelectMemory('admin_bank_uid', v);
+            }}
             options={users.map((u) => ({ value: u.id, label: `${u.username} (${u.question_count} 题)` }))}
           />
         </div>
@@ -208,7 +228,11 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
             fullWidth
             ariaLabel="筛选题型"
             value={typeFilter}
-            onChange={(v) => setTypeFilter(v as 'all' | QuestionType)}
+            onChange={(v) => {
+              const next = v as 'all' | QuestionType;
+              setTypeFilter(next);
+              writeSelectMemory('admin_bank_type', next);
+            }}
             options={[
               { value: 'all', label: `全部题型 (${questions.length})` },
               { value: 'mcq', label: '单选 (mcq)' },

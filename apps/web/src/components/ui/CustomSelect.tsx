@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { useAnimatedPresence } from '@/hooks/useAnimatedPresence';
+import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 
 export interface SelectOption {
   value: string;
@@ -17,6 +18,8 @@ export interface CustomSelectProps {
   onChange: (value: string) => void;
   options?: SelectOption[];
   groups?: SelectOptionGroup[];
+  memoryKey?: string;
+  restoreMemory?: boolean;
   ariaLabel?: string;
   placeholder?: string;
   fullWidth?: boolean;
@@ -39,6 +42,8 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
   onChange,
   options,
   groups,
+  memoryKey,
+  restoreMemory = true,
   ariaLabel,
   placeholder = '',
   fullWidth = false,
@@ -61,6 +66,26 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
   );
   const { mounted, phase } = useAnimatedPresence(open, 150);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const restoredKeyRef = useRef<string | null>(null);
+
+  const flatOptions: SelectOption[] = groups
+    ? groups.flatMap((g) => g.options)
+    : options || [];
+
+  // Optional automatic dropdown memory restore when memoryKey is passed
+  useEffect(() => {
+    if (!memoryKey || !restoreMemory) return;
+    if (restoredKeyRef.current === memoryKey) return;
+    if (flatOptions.length === 0) return;
+
+    const validValues = flatOptions.map((o) => o.value);
+    const saved = readSelectMemory(memoryKey, '', validValues);
+    restoredKeyRef.current = memoryKey;
+    if (saved && saved !== value) {
+      onChange(saved);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [memoryKey, restoreMemory, flatOptions.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -68,19 +93,19 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      }
     };
     window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [open]);
 
-  const flatOptions: SelectOption[] = groups
-    ? groups.flatMap((g) => g.options)
-    : options || [];
   const currentLabel =
     flatOptions.find((o) => o.value === value)?.label ??
     flatOptions[0]?.label ??
@@ -117,6 +142,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
         aria-selected={isSel}
         data-testid={optionTestIdPrefix ? `${optionTestIdPrefix}${opt.value}` : undefined}
         onClick={() => {
+          if (memoryKey) writeSelectMemory(memoryKey, opt.value);
           onChange(opt.value);
           setOpen(false);
         }}
@@ -135,6 +161,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
   return (
     <div
       ref={wrapRef}
+      data-select-open={open ? 'true' : 'false'}
       className={`relative ${fullWidth ? 'w-full' : 'inline-block'} ${className}`}
     >
       <button

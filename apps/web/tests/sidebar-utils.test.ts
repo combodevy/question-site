@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatCompactCount,
+  isEditableEventTarget,
   LAB_BADGE_STORAGE_KEY,
   LAB_BADGE_TTL_MS,
   markLabNewBadgeClicked,
@@ -64,5 +65,17 @@ describe('sidebar helpers', () => {
     expect(shouldShowLabNewBadge(t0, storage)).toBe(true);
     markLabNewBadgeClicked(t0 + 5000, storage);
     expect(shouldShowLabNewBadge(t0 + 6000, storage)).toBe(false);
+  });
+
+  it('treats text inputs as editable but allows shortcuts when focus is on checkboxes', () => {
+    const textInput = document.createElement('input');
+    textInput.type = 'text';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    const textarea = document.createElement('textarea');
+
+    expect(isEditableEventTarget(textInput)).toBe(true);
+    expect(isEditableEventTarget(textarea)).toBe(true);
+    expect(isEditableEventTarget(checkbox)).toBe(false);
   });
 });

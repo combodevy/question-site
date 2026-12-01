@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Download, Printer } from 'lucide-react';
 import type { LocalQuestion } from '@/db';
 import { exportBankJson, openPrintableSheet } from '@/lib/parsers';
+import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
+import { useAuthStore } from '@/store/useAuthStore';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { Modal } from '@/components/ui/Modal';
@@ -22,11 +24,28 @@ export const PrintExportModal: React.FC<PrintExportModalProps> = ({
   onClose,
 }) => {
   const { bi } = useBi();
+  const user = useAuthStore((s) => s.user);
   const pushToast = useUiStore((s) => s.pushToast);
 
-  const [scopeSub, setScopeSub] = useState('all');
+  const scopeMemKey = `print_export_scope_${user?.id || 'anon'}`;
+  const [scopeSub, setScopeSub] = useState(() => readSelectMemory(scopeMemKey, 'all'));
   const [showAnswers, setShowAnswers] = useState(true);
   const [showExplanations, setShowExplanations] = useState(true);
+
+  useEffect(() => {
+    setScopeSub(readSelectMemory(scopeMemKey, 'all'));
+  }, [scopeMemKey]);
+
+  useEffect(() => {
+    if (subjects.length > 0 && scopeSub !== 'all' && !subjects.includes(scopeSub)) {
+      setScopeSub('all');
+    }
+  }, [subjects, scopeSub]);
+
+  const handleScopeChange = (nextScope: string) => {
+    setScopeSub(nextScope);
+    writeSelectMemory(scopeMemKey, nextScope);
+  };
 
   const filtered = scopeSub === 'all' ? questions : questions.filter((q) => q.sub === scopeSub);
 
@@ -68,7 +87,7 @@ export const PrintExportModal: React.FC<PrintExportModalProps> = ({
             fullWidth
             ariaLabel={bi('导出范围', 'Scope')}
             value={scopeSub}
-            onChange={setScopeSub}
+            onChange={handleScopeChange}
             options={[
               { value: 'all', label: bi(`全部科目 (${questions.length} 题)`, `All Subjects (${questions.length})`) },
               ...subjects.map((s) => ({ value: s, label: s })),

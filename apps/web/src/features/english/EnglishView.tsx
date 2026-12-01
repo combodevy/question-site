@@ -42,6 +42,7 @@ import {
   type PassageHighlight,
   type WordLookupResult,
 } from '@/lib/englishUtils';
+import { readNumericSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -225,7 +226,9 @@ export const EnglishView: React.FC<{
   const [timerMode, setTimerMode] = useState<TimerMode>('off');
   const [timerRunning, setTimerRunning] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [countdownLimitSec, setCountdownLimitSec] = useState(40 * 60);
+  const [countdownLimitSec, setCountdownLimitSec] = useState(
+    () => readNumericSelectMemory('english_countdown_min', 40, [30, 40, 60, 120]) * 60,
+  );
   const [countdownAlerted, setCountdownAlerted] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
 
@@ -1327,14 +1330,13 @@ export const EnglishView: React.FC<{
                       type="button"
                       onClick={() => {
                         setTimerMode('down');
-                        setCountdownLimitSec(40 * 60);
                         setElapsedSec(0);
                         setCountdownAlerted(false);
                         setTimerRunning(true);
                       }}
                       className="px-1.5 py-0.5 rounded-md hover:bg-surface-muted text-ink-muted hover:text-ink transition-colors cursor-pointer"
                     >
-                      {bi('倒计时 40分', '40m Timer')}
+                      {bi(`倒计时 ${Math.round(countdownLimitSec / 60)}分`, `${Math.round(countdownLimitSec / 60)}m Timer`)}
                     </button>
                   </>
                 ) : (
@@ -1347,6 +1349,7 @@ export const EnglishView: React.FC<{
                         ariaLabel={bi('倒计时长', 'Countdown duration')}
                         value={String(Math.round(countdownLimitSec / 60))}
                         onChange={(v) => {
+                          writeSelectMemory('english_countdown_min', v);
                           setCountdownLimitSec(Number(v) * 60);
                           setElapsedSec(0);
                           setCountdownAlerted(false);

@@ -9,6 +9,7 @@ import {
 } from '@qs/shared';
 import type { LocalQuestion } from '@/db';
 import { getSyncEngine } from '@/sync/engine';
+import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { Modal } from '@/components/ui/Modal';
@@ -39,7 +40,16 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
 
   const [sub, setSub] = useState('');
   const [chap, setChap] = useState('');
-  const [type, setType] = useState<QuestionType>('mcq');
+  const [type, setType] = useState<QuestionType>(
+    () =>
+      readSelectMemory('question_editor_new_type', 'mcq', [
+        'mcq',
+        'multi',
+        'tf',
+        'fill',
+        'qa',
+      ]) as QuestionType,
+  );
   const [stem, setStem] = useState('');
   const [options, setOptions] = useState<string[]>(['', '', '', '']);
   const [ansSet, setAnsSet] = useState<Set<string>>(new Set());
@@ -57,7 +67,14 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       setSub(defaultSub || existingSubjects[0] || '');
       const chaps = defaultSub ? chaptersBySubject.get(defaultSub) || [] : [];
       setChap(defaultChap || chaps[0] || '');
-      setType('mcq');
+      const rememberedType = readSelectMemory('question_editor_new_type', 'mcq', [
+        'mcq',
+        'multi',
+        'tf',
+        'fill',
+        'qa',
+      ]) as QuestionType;
+      setType(rememberedType);
       setStem('');
       setOptions(['', '', '', '']);
       setAnsSet(new Set());
@@ -93,6 +110,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
 
   const handleTypeSwitch = (nextType: QuestionType) => {
     setType(nextType);
+    writeSelectMemory('question_editor_new_type', nextType);
     if (nextType === 'mcq' && ansSet.size > 1) {
       const first = Array.from(ansSet)[0];
       setAnsSet(first ? new Set([first]) : new Set());

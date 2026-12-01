@@ -57,6 +57,14 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   const [trendRange, setTrendRange] = useState<TrendRange>('7d');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
+  useEffect(() => {
+    try {
+      setSubScope(localStorage.getItem(scopePrefKey) || 'all');
+    } catch {
+      setSubScope('all');
+    }
+  }, [scopePrefKey]);
+
   const subjects = useMemo(() => stats.subjectTree.map((s) => s.sub), [stats.subjectTree]);
 
   useEffect(() => {

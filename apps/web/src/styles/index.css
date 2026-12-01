@@ -84,6 +84,26 @@ html {
   outline-offset: 2px;
 }
 
+.lib-card-focus:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.lib-list.shift-held,
+.lib-list.dragging-select,
+.lib-list.dragging-select * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+.lib-list.dragging-select button {
+  pointer-events: none;
+}
+
+.lib-list.selecting .lib-card {
+  cursor: pointer;
+}
+
 /* Custom hairline scrollbars */
 .custom-scroll::-webkit-scrollbar {
   width: 6px;

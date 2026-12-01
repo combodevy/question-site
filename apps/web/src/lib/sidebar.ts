@@ -76,7 +76,11 @@ export function markLabNewBadgeClicked(
 export function isEditableEventTarget(target: EventTarget | null): boolean {
   if (!target || !(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const inputType = ((target as HTMLInputElement).type || 'text').toLowerCase();
+    return !['checkbox', 'radio', 'button', 'submit', 'reset'].includes(inputType);
+  }
   if (target.isContentEditable) return true;
   return Boolean(target.closest('[contenteditable="true"]'));
 }

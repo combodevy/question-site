@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { FileUp, Send } from 'lucide-react';
 import type { Question } from '@qs/shared';
 import { adminApi, type AdminUserRow } from '@/lib/api';
+import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 import {
   extractTextFromFile,
   parseLooseJson,
@@ -20,7 +21,7 @@ export const AdminBroadcastView: React.FC = () => {
 
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [target, setTarget] = useState<'all' | 'user' | 'multi'>('all');
-  const [singleUid, setSingleUid] = useState('');
+  const [singleUid, setSingleUid] = useState(() => readSelectMemory('admin_broadcast_uid', ''));
   const [multiUids, setMultiUids] = useState<Set<string>>(new Set());
   const [bankName, setBankName] = useState('官方推荐题库');
   const [rawInput, setRawInput] = useState('');
@@ -36,7 +37,12 @@ export const AdminBroadcastView: React.FC = () => {
   useEffect(() => {
     void adminApi.usersList(1, 100, '').then((r) => {
       setUsers(r.users);
-      if (r.users.length) setSingleUid(r.users[0].id);
+      const saved = readSelectMemory('admin_broadcast_uid', '');
+      if (saved && r.users.some((u) => u.id === saved)) {
+        setSingleUid(saved);
+      } else if (r.users.length) {
+        setSingleUid(r.users[0].id);
+      }
     });
   }, []);
 
@@ -156,7 +162,10 @@ export const AdminBroadcastView: React.FC = () => {
               fullWidth
               ariaLabel="选择接收用户"
               value={singleUid}
-              onChange={setSingleUid}
+              onChange={(v) => {
+                setSingleUid(v);
+                writeSelectMemory('admin_broadcast_uid', v);
+              }}
               options={users.map((u) => ({ value: u.id, label: u.username }))}
             />
           )}
