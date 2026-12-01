@@ -38,6 +38,7 @@ export const Modal: React.FC<ModalProps> = ({
     if (!open || !closeOnEsc) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector('[data-select-open="true"]')) return;
         e.stopPropagation();
         onClose();
       }
@@ -52,21 +53,21 @@ export const Modal: React.FC<ModalProps> = ({
   return (
     <div
       data-state={exiting ? 'closing' : 'open'}
-      className={`fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/45 backdrop-blur-[2px] ${
+      className={`fixed inset-0 z-50 flex items-end sm:items-center justify-center p-2 sm:p-5 bg-black/45 backdrop-blur-[2px] ${
         exiting ? 'anim-fade-out pointer-events-none' : 'anim-fade-in'
       }`}
-      onMouseDown={(e) => {
+      onPointerDown={(e) => {
         if (open && closeOnBackdrop && e.target === e.currentTarget) onClose();
       }}
     >
       <div
         role="dialog"
         aria-modal="true"
-        className={`w-full ${SIZE_CLS[size]} max-h-[90vh] flex flex-col bg-surface border border-line rounded-2xl shadow-2xl overflow-hidden ${
+        className={`w-full ${SIZE_CLS[size]} max-h-[90dvh] flex flex-col bg-surface border border-line rounded-2xl shadow-2xl overflow-hidden ${
           exiting ? 'anim-modal-out' : 'anim-modal-in'
         }`}
       >
-        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-line">
+        <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-3.5 sm:py-4 border-b border-line">
           <div className="min-w-0">
             <h3 className="text-base font-semibold text-ink truncate">{title}</h3>
             {subtitle && <div className="text-xs text-ink-muted mt-0.5">{subtitle}</div>}
@@ -76,15 +77,15 @@ export const Modal: React.FC<ModalProps> = ({
             onClick={() => {
               if (open) onClose();
             }}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-muted transition-all duration-200 hover:rotate-90 active:scale-90 flex-shrink-0"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-muted transition-all duration-200 hover:rotate-90 active:scale-90 flex-shrink-0 cursor-pointer"
             aria-label="Close"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="flex-1 min-h-0 overflow-y-auto custom-scroll px-5 py-4">{children}</div>
+        <div className="flex-1 min-h-0 overflow-y-auto custom-scroll px-4 sm:px-5 py-3.5 sm:py-4">{children}</div>
         {footer && (
-          <div className="px-5 py-3.5 border-t border-line bg-surface-muted/40 flex items-center justify-end gap-2">
+          <div className="px-4 sm:px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:py-3.5 border-t border-line bg-surface-muted/40 flex flex-wrap items-center justify-end gap-2">
             {footer}
           </div>
         )}

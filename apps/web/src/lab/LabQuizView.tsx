@@ -667,8 +667,8 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
   return (
     <div className="space-y-5">
       {/* Top Focus Header */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 min-w-0 flex-1 basis-44">
           <Button variant="ghost" size="sm" onClick={handleExit}>
             <ArrowLeft className="w-4 h-4" />
             <span className="hidden sm:inline">{bi('退出', 'Exit')}</span>
@@ -868,12 +868,12 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                   ? bi('选择把握度（必选）：', 'Confidence (Required):')
                   : bi('把握度：', 'Confidence:')}
               </span>
-              <div className="flex items-center gap-1.5">
+              <div className="grid grid-cols-3 sm:flex items-center gap-1.5 w-full sm:w-auto">
                 {(
                   [
-                    { val: 3 as LabConfidence, label: bi('很确定 [Z]', 'Certain [Z]'), cls: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' },
-                    { val: 2 as LabConfidence, label: bi('不确定 [X]', 'Unsure [X]'), cls: 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300' },
-                    { val: 1 as LabConfidence, label: bi('蒙的 [C]', 'Guess [C]'), cls: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300' },
+                    { val: 3 as LabConfidence, shortLabel: bi('很确定', 'Certain'), keyHint: 'Z', cls: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' },
+                    { val: 2 as LabConfidence, shortLabel: bi('不确定', 'Unsure'), keyHint: 'X', cls: 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300' },
+                    { val: 1 as LabConfidence, shortLabel: bi('蒙的', 'Guess'), keyHint: 'C', cls: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300' },
                   ] as const
                 ).map((c) => {
                   const active = confidence === c.val;
@@ -886,13 +886,14 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                         setConfidence(active ? undefined : c.val);
                         setConfHighlight(false);
                       }}
-                      className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-all ${
+                      className={`px-2 sm:px-2.5 py-1.5 sm:py-1 rounded-lg border text-xs font-medium transition-all text-center ${
                         active
                           ? `${c.cls} ring-1 ring-current font-semibold`
                           : 'border-line bg-canvas text-ink-muted hover:text-ink'
                       }`}
                     >
-                      {c.label}
+                      <span>{c.shortLabel}</span>
+                      <span className="hidden sm:inline ml-1 opacity-75">[{c.keyHint}]</span>
                     </button>
                   );
                 })}
@@ -1290,13 +1291,13 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
           )}
 
           {/* Bottom Nav */}
-          <div className="flex items-center justify-between pt-2">
+          <div className="flex items-center justify-between gap-2 pt-2 pb-[env(safe-area-inset-bottom)]">
             <Button variant="outline" disabled={idx === 0} onClick={() => setIndex(idx - 1)}>
               <ArrowLeft className="w-4 h-4" />
               {bi('上一题', 'Previous')}
             </Button>
 
-            <span className="hidden sm:inline text-[11px] text-ink-muted">
+            <span className="hidden md:inline text-[11px] text-ink-muted">
               {bi('快捷键：Z/X/C 把握度 | Space 展开 | Enter 下一题 | S 收藏', 'Keys: Z/X/C conf | Space reveal | Enter next | S star')}
             </span>
 
@@ -1322,9 +1323,9 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
             psgMobilePhase === 'exit' ? 'anim-sheet-out pointer-events-none' : 'anim-sheet-in'
           }`}
         >
-          <div className="px-4 py-3 border-b border-line flex items-center justify-between gap-2">
+          <div className="px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 border-b border-line flex items-center justify-between gap-2">
             <span className="text-sm font-semibold text-ink">{bi('阅读材料', 'Passage')}</span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={savePassageHighlight}
@@ -1335,6 +1336,20 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
               </button>
               <button
                 type="button"
+                onClick={() => setPsgFontSize((v) => Math.max(12, v - 1))}
+                className="px-2 py-1 rounded border border-line text-xs text-ink-muted hover:text-ink"
+              >
+                A-
+              </button>
+              <button
+                type="button"
+                onClick={() => setPsgFontSize((v) => Math.min(22, v + 1))}
+                className="px-2 py-1 rounded border border-line text-xs text-ink-muted hover:text-ink"
+              >
+                A+
+              </button>
+              <button
+                type="button"
                 onClick={() => setPsgOpenMobile(false)}
                 className="p-1 text-ink-muted hover:text-ink transition-transform duration-200 hover:rotate-90 active:scale-90"
               >
@@ -1342,7 +1357,10 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
               </button>
             </div>
           </div>
-          <div className="flex-1 overflow-y-auto p-4 font-serif text-sm leading-relaxed whitespace-pre-wrap text-ink">
+          <div
+            className="flex-1 overflow-y-auto p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] font-serif leading-relaxed whitespace-pre-wrap text-ink"
+            style={{ fontSize: `${psgFontSize}px` }}
+          >
             {renderPassageWithHighlights(q.psg, currentHighlights)}
           </div>
         </div>

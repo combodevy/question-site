@@ -476,8 +476,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Top Focus Header */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 min-w-0 flex-1 basis-44">
           <Button variant="ghost" size="sm" onClick={handleExit}>
             <ArrowLeft className="w-4 h-4" />
             <span className="hidden sm:inline">{bi('退出', 'Exit')}</span>
@@ -895,7 +895,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
           )}
 
           {/* Bottom Nav Controls */}
-          <div className="flex items-center justify-between pt-2">
+          <div className="flex items-center justify-between gap-2 pt-2 pb-[env(safe-area-inset-bottom)]">
             <Button
               variant="outline"
               disabled={idx === 0}
@@ -905,7 +905,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
               {bi('上一题', 'Previous')}
             </Button>
 
-            <span className="hidden sm:inline text-[11px] text-ink-muted">
+            <span className="hidden md:inline text-[11px] text-ink-muted">
               {bi('快捷键：1-4 / A-D 作答 | Enter 下一题 | S 收藏', 'Shortcuts: 1-4 / A-D | Enter next | S star')}
             </span>
 
@@ -927,13 +927,32 @@ export const QuizView: React.FC<QuizViewProps> = ({
       {/* Mobile Passage Drawer */}
       {q.psg && psgOpenMobile && (
         <div className="fixed inset-0 z-50 md:hidden flex flex-col bg-surface">
-          <div className="px-4 py-3 border-b border-line flex items-center justify-between">
+          <div className="px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 border-b border-line flex items-center justify-between gap-2">
             <span className="text-sm font-semibold text-ink">{bi('阅读材料', 'Passage')}</span>
-            <button type="button" onClick={() => setPsgOpenMobile(false)} className="p-1 text-ink-muted">
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPsgFontSize((v) => Math.max(12, v - 1))}
+                className="px-2 py-1 rounded border border-line text-xs text-ink-muted hover:text-ink"
+              >
+                A-
+              </button>
+              <button
+                type="button"
+                onClick={() => setPsgFontSize((v) => Math.min(22, v + 1))}
+                className="px-2 py-1 rounded border border-line text-xs text-ink-muted hover:text-ink"
+              >
+                A+
+              </button>
+              <button type="button" onClick={() => setPsgOpenMobile(false)} className="p-1.5 text-ink-muted hover:text-ink">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
-          <div className="flex-1 overflow-y-auto p-4 font-serif text-sm leading-relaxed whitespace-pre-wrap text-ink">
+          <div
+            className="flex-1 overflow-y-auto p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] font-serif leading-relaxed whitespace-pre-wrap text-ink"
+            style={{ fontSize: `${psgFontSize}px` }}
+          >
             {q.psg}
           </div>
         </div>

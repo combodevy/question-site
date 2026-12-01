@@ -287,7 +287,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // Close More dropdown on outside click / Escape
   useEffect(() => {
     if (!moreOpen) return;
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: PointerEvent | MouseEvent) => {
       if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
         setMoreOpen(false);
       }
@@ -298,10 +298,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         setMoreOpen(false);
       }
     };
-    window.addEventListener('mousedown', onDown);
+    window.addEventListener('pointerdown', onDown, true);
     window.addEventListener('keydown', onKey, true);
     return () => {
-      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('pointerdown', onDown, true);
       window.removeEventListener('keydown', onKey, true);
     };
   }, [moreOpen]);
@@ -1199,23 +1199,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   return (
-    <div className={`space-y-4 ${selectedIds.size > 0 ? 'pb-20' : ''}`}>
+    <div className={`space-y-4 ${selectedIds.size > 0 ? 'pb-36 sm:pb-24 md:pb-20' : ''}`}>
       {/* Clean 3-Action Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <span className="w-9 h-9 rounded-xl bg-accent-soft text-accent inline-flex items-center justify-center">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="w-9 h-9 rounded-xl bg-accent-soft text-accent inline-flex items-center justify-center flex-shrink-0">
             <LibraryIcon className="w-4 h-4" />
           </span>
-          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink">
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink truncate">
             {bi('题库管理', 'Question Library')}
           </h1>
-          <span className="px-2 py-0.5 rounded-full bg-surface-muted border border-line text-xs font-medium text-ink-muted tabular-nums inline-flex items-baseline gap-0.5">
+          <span className="px-2 py-0.5 rounded-full bg-surface-muted border border-line text-xs font-medium text-ink-muted tabular-nums inline-flex items-baseline gap-0.5 flex-shrink-0">
             <RollingNumber value={data.questions.length} />
             {bi(' 题', '')}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="relative" ref={moreMenuRef}>
             <Button
               variant="outline"
@@ -1231,7 +1231,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             {moreMounted && (
               <div
                 data-testid="lib-more-menu"
-                className={`absolute right-0 mt-1.5 w-44 rounded-xl bg-surface border border-line shadow-lg py-1 z-30 ${
+                className={`absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-44 rounded-xl bg-surface border border-line shadow-lg py-1 z-30 ${
                   morePhase === 'exit' ? 'anim-dropdown-out pointer-events-none' : 'anim-dropdown-in'
                 }`}
               >
@@ -1295,9 +1295,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       </div>
 
       {/* Unified Tabs & Secondary View Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5">
         <div
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-surface-muted/85 border border-line"
+          className="w-full sm:w-auto grid grid-cols-4 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-surface-muted/85 border border-line"
           title={bi('顶部数字为各分类总题数，筛选命中数见下方筛选栏', 'Tab numbers show total bucket counts')}
         >
           {(
@@ -1321,7 +1321,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     setSelection((prev) => clearSelectionState(prev));
                   }
                 }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all inline-flex items-center gap-1.5 cursor-pointer ${
+                className={`px-1.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-medium transition-all inline-flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer whitespace-nowrap min-w-0 ${
                   active ? 'bg-surface text-ink shadow-sm' : 'text-[#52525B] dark:text-[#94A3B8] hover:text-ink'
                 }`}
               >
@@ -1440,9 +1440,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
             {/* Subject */}
             <CustomSelect
+              mobileFullWidth
               ariaLabel={bi('科目筛选', 'Filter by subject')}
               value={subFilter}
               highlightWhenNot="all"
@@ -1458,6 +1459,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
             {/* Chapter */}
             <CustomSelect
+              mobileFullWidth
               ariaLabel={bi('章节筛选', 'Filter by chapter')}
               value={chapFilter}
               highlightWhenNot="all"
@@ -1470,6 +1472,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
             {/* Type */}
             <CustomSelect
+              mobileFullWidth
               ariaLabel={bi('题型筛选', 'Filter by type')}
               value={typeFilter}
               highlightWhenNot="all"
@@ -1486,6 +1489,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
             {/* Mastery Status Filter */}
             <CustomSelect
+              mobileFullWidth
               testId="lib-mastery-filter"
               ariaLabel={bi('掌握情况筛选', 'Filter by mastery')}
               value={masteryFilter}
@@ -1501,6 +1505,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
             {/* Custom Grouped Sort Dropdown */}
             <CustomSelect
+              mobileFullWidth
+              className="col-span-2 sm:col-span-1"
               testId="library-sort-trigger"
               dropdownTestId="library-sort-dropdown"
               optionTestIdPrefix="library-sort-opt-"
@@ -1509,7 +1515,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               highlightWhenNot="default"
               align="auto"
               icon={<ArrowUpDown className="w-3.5 h-3.5" />}
-              maxWidthClass="max-w-[145px]"
+              maxWidthClass="max-w-full sm:max-w-[155px]"
               menuClassName="w-56"
               onChange={(v) => setSortBy(v as LibrarySortKey)}
               groups={sortGroups}
@@ -1667,7 +1673,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 {groupedByChapter && (
                   <div
                     data-testid="lib-chapter-sticky-header"
-                    className="sticky top-1.5 z-10 -mx-1 px-3 py-2 rounded-xl ios-glass-sticky flex items-center justify-between gap-2 text-xs transition-colors"
+                    className="sticky top-[calc(3.25rem+env(safe-area-inset-top))] md:top-1.5 z-10 -mx-0.5 sm:-mx-1 px-3 py-2 rounded-xl ios-glass-sticky flex items-center justify-between gap-2 text-xs transition-colors"
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <label
@@ -2113,22 +2119,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {/* Floating Bottom Batch Action Bar (iOS frosted glass with integrated top shortcut hint) */}
       {batchBarMounted && (
         <div
-          className={`fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-5 left-0 right-0 z-40 flex justify-center px-3 md:pr-20 pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            sidebarCollapsed ? 'md:left-[68px]' : 'md:left-[216px] lg:left-[244px]'
+          className={`fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-5 left-0 right-0 z-40 flex justify-center px-2 sm:px-3 md:pr-20 pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            sidebarCollapsed ? 'md:left-[68px]' : 'md:left-[200px] lg:left-[244px]'
           }`}
         >
           <div
             data-testid="library-floating-batch-bar"
             data-state={batchBarPhase === 'exit' ? 'closing' : 'open'}
-            className={`pointer-events-auto max-w-full rounded-2xl ios-glass-bar overflow-hidden flex flex-col ${
+            className={`pointer-events-auto w-full sm:w-auto max-w-full rounded-2xl ios-glass-bar overflow-hidden flex flex-col ${
               batchBarPhase === 'exit' ? 'anim-sheet-out pointer-events-none' : 'anim-sheet-in'
             }`}
           >
-            {/* Integrated Shortcut Hint Strip inside top of the floating bar (Light & Dark calibrated) */}
+            {/* Integrated Shortcut Hint Strip inside top of the floating bar (desktop/iPad with keyboard) */}
             {hintVisible && batchBarPhase !== 'exit' && (
               <div
                 data-testid="lib-select-shortcut-hint"
-                className="px-3.5 py-1.5 border-b border-black/[0.07] dark:border-white/[0.1] bg-black/[0.025] dark:bg-white/[0.03] flex items-center justify-between gap-3 text-[11px] text-[#52525B] dark:text-[#CBD5E1]"
+                className="hidden md:flex px-3.5 py-1.5 border-b border-black/[0.07] dark:border-white/[0.1] bg-black/[0.025] dark:bg-white/[0.03] items-center justify-between gap-3 text-[11px] text-[#52525B] dark:text-[#CBD5E1]"
               >
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                   <span className="inline-flex items-center gap-1">

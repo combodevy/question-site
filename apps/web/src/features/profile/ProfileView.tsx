@@ -576,20 +576,20 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
         </div>
 
         <div className="divide-y divide-line">
-          <div className="py-3.5 flex items-center justify-between gap-3">
+          <div className="py-3.5 flex flex-wrap items-center justify-between gap-2.5">
             <span className="text-sm text-ink">{bi('清空全部刷题记录', 'Clear all attempt history')}</span>
             <Button size="sm" variant="outline" onClick={() => void handleClearHistory()}>
               {bi('清空记录', 'Clear History')}
             </Button>
           </div>
-          <div className="py-3.5 flex items-center justify-between gap-3">
+          <div className="py-3.5 flex flex-wrap items-center justify-between gap-2.5">
             <span className="text-sm text-ink">{bi('清空全部题目', 'Clear entire question bank')}</span>
             <Button size="sm" variant="outline" onClick={() => void handleClearBank()}>
               {bi('清空题库', 'Clear Bank')}
             </Button>
           </div>
           {!user?.isAdmin && (
-            <div className="pt-3.5 flex items-center justify-between gap-3">
+            <div className="pt-3.5 flex flex-wrap items-center justify-between gap-2.5">
               <span className="text-sm text-ink">{bi('永久注销账号及全部数据', 'Permanently delete account')}</span>
               <Button size="sm" variant="danger" onClick={() => void handleDeleteAccount()}>
                 <Trash2 className="w-3.5 h-3.5" />

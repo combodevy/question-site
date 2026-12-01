@@ -423,8 +423,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex p-0.5 rounded-xl bg-surface-muted border border-line text-xs">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
+          <div className="grid grid-cols-2 sm:inline-flex p-0.5 rounded-xl bg-surface-muted border border-line text-xs">
             <button
               type="button"
               onClick={() => setSubScope('all')}
@@ -447,6 +447,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           </div>
 
           <CustomSelect
+            mobileFullWidth
             ariaLabel={bi('科目视角', 'Subject Scope')}
             value={subScope}
             onChange={setSubScope}

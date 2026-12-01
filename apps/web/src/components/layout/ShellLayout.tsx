@@ -396,7 +396,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
         data-collapsed={sidebarCollapsed ? 'true' : 'false'}
         aria-label={bi('侧边导航栏', 'Sidebar navigation')}
         className={`hidden md:flex md:flex-col md:fixed md:inset-y-0 bg-surface border-r border-line/90 z-30 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          sidebarCollapsed ? 'md:w-[68px]' : 'md:w-[216px] lg:w-[244px]'
+          sidebarCollapsed ? 'md:w-[68px]' : 'md:w-[200px] lg:w-[244px]'
         }`}
       >
         {/* User Profile Header & Collapse Control */}
@@ -652,7 +652,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
       </aside>
 
       {/* Mobile Top Header */}
-      <header className="md:hidden sticky top-0 z-30 bg-surface/95 backdrop-blur border-b border-line px-4 py-2.5 flex items-center justify-between gap-2">
+      <header className="md:hidden sticky top-0 z-30 bg-surface/90 backdrop-blur-md border-b border-line px-3 sm:px-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setSwitcherOpen(true)}
@@ -660,19 +660,19 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
           title={bi('切换账号', 'Switch account')}
           aria-label={bi('切换账号', 'Switch account')}
         >
-          <div className="w-7 h-7 rounded-lg bg-accent text-accent-fg flex items-center justify-center font-semibold text-xs">
+          <div className="w-7 h-7 rounded-lg bg-accent text-accent-fg flex items-center justify-center font-semibold text-xs flex-shrink-0">
             {user?.username ? user.username[0].toUpperCase() : <BookOpenCheck className="w-4 h-4" strokeWidth={1.75} />}
           </div>
-          <span className="text-sm font-semibold text-ink truncate">{user?.username || '—'}</span>
+          <span className="text-sm font-semibold text-ink truncate max-w-[110px] sm:max-w-[180px]">{user?.username || '—'}</span>
           <ChevronsUpDown className="w-3.5 h-3.5 text-[#6B7280] dark:text-[#94A3B8] flex-shrink-0" strokeWidth={1.75} />
         </button>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-shrink-0">
           <a
             href="/lab.html"
             data-testid="mobile-enter-science-lab-link"
             onClick={handleLabLinkClick}
             title={bi('进入科学精练', 'Enter Science Lab')}
-            className="sidebar-focus h-8 px-2.5 rounded-lg border border-accent/25 bg-accent-soft text-accent text-xs font-medium inline-flex items-center gap-1"
+            className="sidebar-focus h-8 px-2.5 rounded-lg border border-accent/25 bg-accent-soft text-accent text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap"
           >
             <FlaskConical className="w-4 h-4" strokeWidth={1.75} />
             <span>{bi('精练', 'Lab')}</span>
@@ -707,7 +707,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
       {/* Main Content Area */}
       <div
         className={`flex-1 flex flex-col min-w-0 pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-8 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          sidebarCollapsed ? 'md:pl-[68px]' : 'md:pl-[216px] lg:pl-[244px]'
+          sidebarCollapsed ? 'md:pl-[68px]' : 'md:pl-[200px] lg:pl-[244px]'
         }`}
       >
         {sessionExpired && (
@@ -727,8 +727,8 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
         <main
           className={`flex-1 w-full mx-auto ${
             wideMode
-              ? 'max-w-[1440px] px-3 sm:px-5 py-3'
-              : 'max-w-6xl px-4 sm:px-6 lg:px-8 py-5 sm:py-7'
+              ? 'max-w-[1440px] px-2.5 sm:px-5 py-2.5 sm:py-3'
+              : 'max-w-6xl px-3 sm:px-6 lg:px-8 py-4 sm:py-7'
           }`}
         >
           {children}

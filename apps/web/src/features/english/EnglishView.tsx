@@ -1278,7 +1278,7 @@ export const EnglishView: React.FC<{
     return (
       <div
         data-testid="eng-exam-workspace"
-        className="flex flex-col gap-3 md:h-[calc(100vh-2.25rem)] md:overflow-hidden anim-page-in"
+        className="flex flex-col gap-3 md:h-[calc(100dvh-2.25rem)] md:overflow-hidden anim-page-in"
       >
         {/* Top Exam Header Bar */}
         <div className="flex-shrink-0 flex flex-wrap items-center justify-between gap-2 pb-1">
@@ -1429,7 +1429,7 @@ export const EnglishView: React.FC<{
         <div className="flex-shrink-0 flex flex-wrap items-center justify-between gap-2.5">
           <div
             data-testid="eng-section-tabs"
-            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-surface-muted/85 border border-line"
+            className="w-full sm:w-auto inline-flex flex-nowrap sm:flex-wrap items-center gap-1 overflow-x-auto max-w-full custom-scroll p-1 rounded-xl bg-surface-muted/85 border border-line"
           >
             {sess.secOrder.map((sec) => {
               const totalS = sess.questions.filter((q) => q.sec === sec).length;
@@ -1446,7 +1446,7 @@ export const EnglishView: React.FC<{
                     setActiveQNo(firstInSec);
                     setSelectionPopup(null);
                   }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all inline-flex items-center gap-1.5 cursor-pointer ${
+                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium transition-all inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap flex-shrink-0 ${
                     on ? 'bg-surface text-ink shadow-sm' : 'text-[#52525B] dark:text-[#94A3B8] hover:text-ink'
                   }`}
                 >
@@ -1544,7 +1544,7 @@ export const EnglishView: React.FC<{
               padding="md"
               className={`${
                 mobilePane === 'passage' ? 'flex' : 'hidden'
-              } md:flex md:col-span-6 flex-col h-[68vh] md:h-full min-h-0 relative overflow-hidden`}
+              } md:flex md:col-span-6 flex-col h-[62dvh] md:h-full min-h-0 relative overflow-hidden`}
             >
                 <div className="flex-shrink-0 flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-line">
                   <div className="flex items-center gap-2">
@@ -1911,7 +1911,7 @@ export const EnglishView: React.FC<{
               /* Section B (Compact 2-Row Matching Cards) & Section C (Careful Reading) */
               <div className="space-y-2 pb-4">
                 {!sess.graded && (
-                  <div className="flex items-center justify-between px-1 text-[11px] text-ink-muted">
+                  <div className="hidden md:flex items-center justify-between px-1 text-[11px] text-ink-muted">
                     <span>
                       {bi('键盘快捷键：按选项字母直接作答，方向键 / Tab 切题', 'Keyboard: press option letter to answer, Arrows/Tab to navigate')}
                     </span>
@@ -2003,8 +2003,8 @@ export const EnglishView: React.FC<{
                               }}
                               className={`${
                                 letterOnly
-                                  ? 'h-7 min-w-[28px] px-2 rounded-lg border text-xs font-mono inline-flex items-center justify-center'
-                                  : 'w-full text-left px-3 py-2 rounded-xl border text-xs flex items-start gap-2'
+                                  ? 'h-8 min-w-[32px] sm:h-7 sm:min-w-[28px] px-2 rounded-lg border text-xs font-mono inline-flex items-center justify-center'
+                                  : 'w-full text-left px-3 py-2.5 sm:py-2 rounded-xl border text-xs flex items-start gap-2'
                               } transition-all cursor-pointer ${cls}`}
                             >
                               <span className="font-mono font-semibold">{letter}</span>
@@ -2072,13 +2072,13 @@ export const EnglishView: React.FC<{
       </div>
 
       {/* Unified Category Tabs */}
-      <div className="inline-flex p-1 rounded-xl bg-surface-muted/85 border border-line">
+      <div className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex p-1 rounded-xl bg-surface-muted/85 border border-line">
         {CATS.map((c) => (
           <button
             key={c.key}
             type="button"
             onClick={() => setCat(c.key)}
-            className={`px-4 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+            className={`px-3 sm:px-4 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer text-center ${
               cat === c.key ? 'bg-surface text-ink shadow-sm' : 'text-[#52525B] dark:text-[#94A3B8] hover:text-ink'
             }`}
           >

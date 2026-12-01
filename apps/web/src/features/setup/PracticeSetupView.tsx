@@ -467,7 +467,7 @@ export const PracticeSetupView: React.FC<PracticeSetupViewProps> = ({
             </div>
           </div>
 
-          <div className="pt-3 border-t border-line flex items-center justify-between gap-3">
+          <div className="pt-3 border-t border-line flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="text-xs text-ink-muted tabular-nums inline-flex items-baseline gap-1">
                 <span>{bi('符合条件', '')}</span>
@@ -579,7 +579,7 @@ export const PracticeSetupView: React.FC<PracticeSetupViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-1 xl:grid-cols-2 gap-1.5 pl-0.5 sm:pl-1">
                     {s.chapters.map((c) => {
                       const key = `${s.sub}\u0001${c.chap}`;
                       const checked = selectedChaps.has(key);
@@ -597,7 +597,7 @@ export const PracticeSetupView: React.FC<PracticeSetupViewProps> = ({
                               type="checkbox"
                               checked={checked}
                               onChange={() => toggleChap(key)}
-                              className="accent-[var(--accent)] w-3.5 h-3.5 flex-shrink-0"
+                              className="accent-[var(--accent)] w-4 h-4 sm:w-3.5 sm:h-3.5 flex-shrink-0"
                             />
                             <span className="truncate text-ink">{c.chap}</span>
                           </label>
@@ -607,7 +607,7 @@ export const PracticeSetupView: React.FC<PracticeSetupViewProps> = ({
                           <button
                             type="button"
                             onClick={() => selectOnlyChapter(key, c.chap)}
-                            className="px-1.5 py-0.5 rounded text-[11px] text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors flex-shrink-0"
+                            className="px-2 py-1 sm:px-1.5 sm:py-0.5 rounded text-[11px] text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors flex-shrink-0"
                             title={bi('仅选中此章', 'Select only this chapter')}
                           >
                             {bi('仅此章', 'Only')}
@@ -615,7 +615,7 @@ export const PracticeSetupView: React.FC<PracticeSetupViewProps> = ({
                           <button
                             type="button"
                             onClick={() => launch([key], c.chap)}
-                            className="px-1.5 py-0.5 rounded bg-accent-soft text-accent text-[11px] font-medium hover:bg-accent hover:text-accent-fg transition-colors flex-shrink-0"
+                            className="px-2 py-1 sm:px-1.5 sm:py-0.5 rounded bg-accent-soft text-accent text-[11px] font-medium hover:bg-accent hover:text-accent-fg transition-colors flex-shrink-0"
                           >
                             {bi('直练', 'Go')}
                           </button>

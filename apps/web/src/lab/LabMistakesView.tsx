@@ -184,8 +184,8 @@ export const LabMistakesView: React.FC<LabMistakesViewProps> = ({ data, stats })
 
       {/* Filter Bar */}
       <Card padding="sm" className="space-y-3 anim-stagger" style={{ '--stagger-i': 0 } as React.CSSProperties}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex flex-wrap p-0.5 rounded-xl bg-surface-muted border border-line text-xs gap-0.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="w-full sm:w-auto grid grid-cols-2 sm:inline-flex sm:flex-wrap p-0.5 rounded-xl bg-surface-muted border border-line text-xs gap-0.5">
             {(
               [
                 { k: 'all', label: bi(`全部错题 (${stats.visibleMistakeIds.size})`, `All (${stats.visibleMistakeIds.size})`) },
@@ -199,7 +199,7 @@ export const LabMistakesView: React.FC<LabMistakesViewProps> = ({ data, stats })
                 type="button"
                 data-testid={`lab-track-${t.k}`}
                 onClick={() => setTrack(t.k)}
-                className={`px-3 py-1.5 rounded-lg font-medium transition-all duration-150 ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg font-medium transition-all duration-150 text-center whitespace-nowrap ${
                   track === t.k ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted hover:text-ink'
                 }`}
               >
@@ -208,7 +208,7 @@ export const LabMistakesView: React.FC<LabMistakesViewProps> = ({ data, stats })
             ))}
           </div>
 
-          <div className="flex items-center gap-2 flex-1 sm:flex-initial">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full lg:w-auto">
             <div className="relative flex-1 sm:w-56">
               <Search className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -220,6 +220,7 @@ export const LabMistakesView: React.FC<LabMistakesViewProps> = ({ data, stats })
               />
             </div>
             <CustomSelect
+              mobileFullWidth
               testId="lab-mistakes-sub-select"
               ariaLabel={bi('科目筛选', 'Filter by subject')}
               value={subFilter}

@@ -624,7 +624,7 @@ export const LabSetupView: React.FC<LabSetupViewProps> = ({ data, stats }) => {
               })}
 
               <div className="p-2.5 rounded-xl bg-canvas/70 border border-line space-y-1.5">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-ink">{bi('把握度标记', 'Confidence Tag')}</span>
                   <CustomSelect
                     size="sm"
@@ -742,7 +742,7 @@ export const LabSetupView: React.FC<LabSetupViewProps> = ({ data, stats }) => {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-1 xl:grid-cols-2 gap-1.5 pl-0.5 sm:pl-1">
                     {s.chapters.map((c) => {
                       const key = `${s.sub}\u0001${c.chap}`;
                       const checked = selectedChaps.has(key);
@@ -758,7 +758,7 @@ export const LabSetupView: React.FC<LabSetupViewProps> = ({ data, stats }) => {
                               type="checkbox"
                               checked={checked}
                               onChange={() => toggleChap(key)}
-                              className="accent-[var(--accent)] w-3.5 h-3.5 flex-shrink-0"
+                              className="accent-[var(--accent)] w-4 h-4 sm:w-3.5 sm:h-3.5 flex-shrink-0"
                             />
                             <span className="truncate text-ink">{c.chap}</span>
                           </label>
@@ -768,14 +768,14 @@ export const LabSetupView: React.FC<LabSetupViewProps> = ({ data, stats }) => {
                           <button
                             type="button"
                             onClick={() => selectOnlyChapter(key, c.chap)}
-                            className="px-1.5 py-0.5 rounded text-[11px] text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors flex-shrink-0"
+                            className="px-2 py-1 sm:px-1.5 sm:py-0.5 rounded text-[11px] text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors flex-shrink-0"
                           >
                             {bi('仅此章', 'Only')}
                           </button>
                           <button
                             type="button"
                             onClick={() => launch([key], c.chap)}
-                            className="px-1.5 py-0.5 rounded bg-accent-soft text-accent text-[11px] font-medium hover:bg-accent hover:text-accent-fg transition-all active:scale-95 flex-shrink-0"
+                            className="px-2 py-1 sm:px-1.5 sm:py-0.5 rounded bg-accent-soft text-accent text-[11px] font-medium hover:bg-accent hover:text-accent-fg transition-all active:scale-95 flex-shrink-0"
                           >
                             {bi('直练', 'Go')}
                           </button>

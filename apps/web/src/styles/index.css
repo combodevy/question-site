@@ -87,6 +87,7 @@
 
 html {
   scroll-behavior: smooth;
+  overflow-x: clip;
 }
 
 @layer base {
@@ -96,6 +97,7 @@ html {
     color: var(--text);
     transition: background-color 0.25s ease, color 0.2s ease;
     -webkit-tap-highlight-color: transparent;
+    overflow-x: clip;
   }
   button,
   a {

@@ -157,7 +157,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
         data-collapsed={collapsed ? 'true' : 'false'}
         aria-label={bi('精练侧边导航栏', 'Focused Lab navigation')}
         className={`hidden md:flex md:flex-col md:fixed md:inset-y-0 bg-surface border-r border-line/90 z-30 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          collapsed ? 'md:w-[68px]' : 'md:w-[216px] lg:w-[244px]'
+          collapsed ? 'md:w-[68px]' : 'md:w-[200px] lg:w-[244px]'
         }`}
       >
         <div
@@ -400,7 +400,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
       </aside>
 
       {/* Mobile Top Header */}
-      <header className="md:hidden sticky top-0 z-30 bg-surface/95 backdrop-blur border-b border-line px-4 py-2.5 flex items-center justify-between gap-2">
+      <header className="md:hidden sticky top-0 z-30 bg-surface/90 backdrop-blur-md border-b border-line px-3 sm:px-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setSwitcherOpen(true)}
@@ -408,16 +408,16 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
           aria-label={bi('切换账号', 'Switch account')}
           className="sidebar-focus flex items-center gap-2 min-w-0 rounded-lg px-1.5 py-1 hover:bg-[#F3F4F6] dark:hover:bg-surface-muted transition-colors cursor-pointer"
         >
-          <div className="w-7 h-7 rounded-lg bg-accent text-accent-fg flex items-center justify-center font-semibold text-xs">
+          <div className="w-7 h-7 rounded-lg bg-accent text-accent-fg flex items-center justify-center font-semibold text-xs flex-shrink-0">
             <FlaskConical className="w-3.5 h-3.5" strokeWidth={1.75} />
           </div>
-          <span className="text-sm font-semibold text-ink truncate">{user?.username || '—'}</span>
+          <span className="text-sm font-semibold text-ink truncate max-w-[110px] sm:max-w-[180px]">{user?.username || '—'}</span>
           <ChevronsUpDown className="w-3.5 h-3.5 text-[#6B7280] dark:text-[#94A3B8] flex-shrink-0" strokeWidth={1.75} />
         </button>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-shrink-0">
           <a
             href="/"
-            className="sidebar-focus h-8 px-2.5 rounded-lg border border-teal-600/30 bg-teal-600/10 text-teal-800 dark:border-teal-400/35 dark:bg-teal-400/15 dark:text-teal-300 text-xs font-medium inline-flex items-center gap-1"
+            className="sidebar-focus h-8 px-2.5 rounded-lg border border-teal-600/30 bg-teal-600/10 text-teal-800 dark:border-teal-400/35 dark:bg-teal-400/15 dark:text-teal-300 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap"
           >
             <ArrowLeft className="w-3.5 h-3.5" strokeWidth={1.9} />
             {bi('经典版', 'Classic')}
@@ -452,7 +452,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
       {/* Main Workspace */}
       <div
         className={`flex-1 flex flex-col min-w-0 pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-8 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          collapsed ? 'md:pl-[68px]' : 'md:pl-[216px] lg:pl-[244px]'
+          collapsed ? 'md:pl-[68px]' : 'md:pl-[200px] lg:pl-[244px]'
         }`}
       >
         {sessionExpired && (
@@ -469,7 +469,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
           </div>
         )}
 
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7">
+        <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-7">
           {children}
         </main>
       </div>
