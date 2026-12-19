@@ -262,4 +262,83 @@ describe('Normalized v2 incremental sync protocol (/api/sync/push & /api/sync/pu
         expect(fill?.type).toBe('fill');
         expect(fill?.a).toBe('HTTPS|超文本传输安全协议;;443|四四三');
     });
+
+    it('returns full version and deletedAt metadata in conflict serverQuestion', async () => {
+        const { db, app } = createTestContext();
+        cleanups.push(() => db.close());
+
+        const su = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'conflict_meta', password: 'Password123' },
+        });
+        const token = su.json?.token as string;
+
+        await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'cm-1',
+                        op: 'upsert_question',
+                        question: {
+                            id: 'q-meta',
+                            type: 'tf',
+                            q: 'V1',
+                            o: [],
+                            a: 'T',
+                            sub: 'S',
+                            chap: 'C',
+                            d: '',
+                        },
+                    },
+                    {
+                        opId: 'cm-2',
+                        op: 'delete_question',
+                        questionId: 'q-meta',
+                        reason: 'manual-delete',
+                    },
+                ],
+            },
+        });
+
+        const conflict = await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'cm-3',
+                        op: 'upsert_question',
+                        baseVersion: 1,
+                        question: {
+                            id: 'q-meta',
+                            type: 'tf',
+                            q: 'Stale edit',
+                            o: [],
+                            a: 'F',
+                            sub: 'S',
+                            chap: 'C',
+                            d: '',
+                        },
+                    },
+                ],
+            },
+        });
+        expect(conflict.status).toBe(200);
+        const item = (
+            conflict.json?.results as Array<{
+                status: string;
+                serverVersion: number;
+                serverDeleted: boolean;
+                serverQuestion: { version: number; deletedAt: number | null; updatedAt: number };
+            }>
+        )[0];
+        expect(item.status).toBe('conflict');
+        expect(item.serverVersion).toBe(2);
+        expect(item.serverDeleted).toBe(true);
+        expect(item.serverQuestion.version).toBe(2);
+        expect(typeof item.serverQuestion.deletedAt).toBe('number');
+        expect(typeof item.serverQuestion.updatedAt).toBe('number');
+    });
 });

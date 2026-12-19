@@ -1,5 +1,5 @@
 import type { HistoryEntry, Question, SyncMutation } from '@qs/shared';
-import { ApiError, syncApi } from '@/lib/api';
+import { ApiError, getStoredToken, parseJwtSub, syncApi } from '@/lib/api';
 import {
   closeUserDb,
   getUserDb,
@@ -99,6 +99,7 @@ export class SyncEngine {
       this.db.meta.get('cursor'),
       this.db.meta.get('version'),
     ]);
+    if (this.destroyed) return;
     useSyncStore.getState().setStatus({
       pendingCount,
       cursor: typeof cursorMeta?.value === 'number' ? cursorMeta.value : 0,
@@ -274,16 +275,79 @@ export class SyncEngine {
     }
   }
 
-  async destroyQuestion(questionId: string): Promise<void> {
+  async restoreQuestionsBatch(questionIds: string[]): Promise<void> {
+    if (!questionIds.length) return;
     const now = Date.now();
+    const mutations: SyncMutation[] = [];
+
     await this.db.transaction('rw', this.db.questions, this.db.flags, this.db.outbox, async () => {
-      await this.db.questions.delete(questionId);
-      const flag = await this.db.flags.get(questionId);
-      if (flag?.starred) {
-        await this.db.flags.put({ ...flag, starred: false, updatedAt: now });
+      for (const questionId of questionIds) {
+        const existing = await this.db.questions.get(questionId);
+        if (!existing) continue;
+        const nextSub = existing.originalPath?.sub || existing.sub;
+        const nextChap = existing.originalPath?.chap || existing.chap;
+        await this.db.questions.put({
+          ...existing,
+          sub: nextSub,
+          chap: nextChap,
+          deletedAt: null,
+          deleteReason: null,
+          originalPath: undefined,
+          wasStarred: false,
+          version: existing.version + 1,
+          updatedAt: now,
+        });
+        if (existing.wasStarred) {
+          const flag = await this.db.flags.get(questionId);
+          await this.db.flags.put({
+            questionId,
+            starred: true,
+            mistakeHidden: flag?.mistakeHidden ?? false,
+            updatedAt: now,
+          });
+        }
+        mutations.push({
+          opId: makeOpId(),
+          op: 'restore_question',
+          questionId,
+          sub: nextSub,
+          chap: nextChap,
+        });
       }
-      const m: SyncMutation = { opId: makeOpId(), op: 'destroy_question', questionId };
-      await this.db.outbox.add({ opId: m.opId, op: m.op, mutation: m, createdAt: now });
+      if (mutations.length) {
+        await this.db.outbox.bulkAdd(
+          mutations.map((m) => ({ opId: m.opId, op: m.op, mutation: m, createdAt: now })),
+        );
+      }
+    });
+
+    if (mutations.length) {
+      await this.refreshMetaAndNotify();
+      this.broadcast();
+      this.schedulePush();
+    }
+  }
+
+  async destroyQuestion(questionId: string): Promise<void> {
+    await this.destroyQuestionsBatch([questionId]);
+  }
+
+  async destroyQuestionsBatch(questionIds: string[]): Promise<void> {
+    if (!questionIds.length) return;
+    const now = Date.now();
+    const mutations: SyncMutation[] = [];
+    await this.db.transaction('rw', this.db.questions, this.db.flags, this.db.outbox, async () => {
+      await this.db.questions.bulkDelete(questionIds);
+      for (const questionId of questionIds) {
+        const flag = await this.db.flags.get(questionId);
+        if (flag?.starred) {
+          await this.db.flags.put({ ...flag, starred: false, updatedAt: now });
+        }
+        mutations.push({ opId: makeOpId(), op: 'destroy_question', questionId });
+      }
+      await this.db.outbox.bulkAdd(
+        mutations.map((m) => ({ opId: m.opId, op: m.op, mutation: m, createdAt: now })),
+      );
     });
     await this.refreshMetaAndNotify();
     this.broadcast();
@@ -378,26 +442,41 @@ export class SyncEngine {
     questionId: string,
     patch: { starred?: boolean; mistakeHidden?: boolean },
   ): Promise<void> {
+    await this.setFlagsBatch([questionId], patch);
+  }
+
+  async setFlagsBatch(
+    questionIds: string[],
+    patch: { starred?: boolean; mistakeHidden?: boolean },
+  ): Promise<void> {
+    if (!questionIds.length) return;
     const now = Date.now();
+    const mutations: SyncMutation[] = [];
     await this.db.transaction('rw', this.db.flags, this.db.outbox, async () => {
-      const existing = await this.db.flags.get(questionId);
-      const next = {
-        questionId,
-        starred: patch.starred !== undefined ? patch.starred : (existing?.starred ?? false),
-        mistakeHidden:
-          patch.mistakeHidden !== undefined ? patch.mistakeHidden : (existing?.mistakeHidden ?? false),
-        updatedAt: now,
-      };
-      await this.db.flags.put(next);
-      const m: SyncMutation = {
-        opId: makeOpId(),
-        op: 'set_flag',
-        questionId,
-        ...(patch.starred !== undefined ? { starred: patch.starred } : {}),
-        ...(patch.mistakeHidden !== undefined ? { mistakeHidden: patch.mistakeHidden } : {}),
-        updatedAt: now,
-      };
-      await this.db.outbox.add({ opId: m.opId, op: m.op, mutation: m, createdAt: now });
+      for (const questionId of questionIds) {
+        const existing = await this.db.flags.get(questionId);
+        const next = {
+          questionId,
+          starred: patch.starred !== undefined ? patch.starred : (existing?.starred ?? false),
+          mistakeHidden:
+            patch.mistakeHidden !== undefined
+              ? patch.mistakeHidden
+              : (existing?.mistakeHidden ?? false),
+          updatedAt: now,
+        };
+        await this.db.flags.put(next);
+        mutations.push({
+          opId: makeOpId(),
+          op: 'set_flag',
+          questionId,
+          ...(patch.starred !== undefined ? { starred: patch.starred } : {}),
+          ...(patch.mistakeHidden !== undefined ? { mistakeHidden: patch.mistakeHidden } : {}),
+          updatedAt: now,
+        });
+      }
+      await this.db.outbox.bulkAdd(
+        mutations.map((m) => ({ opId: m.opId, op: m.op, mutation: m, createdAt: now })),
+      );
     });
     await this.refreshMetaAndNotify();
     this.broadcast();
@@ -595,6 +674,12 @@ export class SyncEngine {
 
   private async _doSyncNow(opts?: { quiet?: boolean }): Promise<boolean> {
     if (this.destroyed) return false;
+    const currentToken = getStoredToken();
+    const tokenClaims = currentToken ? parseJwtSub(currentToken) : null;
+    if (tokenClaims && tokenClaims.id !== this.userId) {
+      return false;
+    }
+
     const syncStore = useSyncStore.getState();
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -610,31 +695,48 @@ export class SyncEngine {
         const batch = await this.db.outbox.orderBy('seq').limit(PUSH_BATCH_SIZE).toArray();
         if (!batch.length) break;
 
-        const res = await syncApi.push(batch.map((b) => b.mutation));
+        const res = await syncApi.push(
+          batch.map((b) => b.mutation),
+          this.userId,
+        );
+        if (this.destroyed) return false;
+
         let conflictNotified = false;
+        let removedCount = 0;
 
         await this.db.transaction('rw', this.db.outbox, this.db.questions, async () => {
           const opsToRemove: string[] = [];
           for (const item of res.results) {
             if (item.status === 'conflict' && item.serverQuestion) {
-              await this.db.questions.put({
-                ...item.serverQuestion,
-                version: item.serverQuestion.version ?? 1,
-                deletedAt: item.serverQuestion.deletedAt ?? null,
-                updatedAt: item.serverQuestion.updatedAt ?? Date.now(),
-              });
+              if (item.serverQuestion.purged) {
+                await this.db.questions.delete(item.serverQuestion.id);
+              } else {
+                await this.db.questions.put({
+                  ...item.serverQuestion,
+                  version: item.serverQuestion.version ?? item.serverVersion ?? 1,
+                  deletedAt:
+                    item.serverQuestion.deletedAt !== undefined
+                      ? item.serverQuestion.deletedAt
+                      : item.serverDeleted
+                        ? Date.now()
+                        : null,
+                  updatedAt: item.serverQuestion.updatedAt ?? Date.now(),
+                });
+              }
               conflictNotified = true;
             }
             opsToRemove.push(item.opId);
           }
+          removedCount = opsToRemove.length;
           if (opsToRemove.length) {
             await this.db.outbox.where('opId').anyOf(opsToRemove).delete();
           }
         });
 
-        if (conflictNotified && !opts?.quiet) {
+        if (conflictNotified && !opts?.quiet && !this.destroyed) {
           useUiStore.getState().pushToast('检测到云端较新版本，已自动合并更新', 'warning');
         }
+        if (removedCount === 0) break;
       }
 
       if (this.destroyed) return false;
@@ -642,7 +744,8 @@ export class SyncEngine {
       // 2. Pull incremental changes since cursor
       const cursorRow = await this.db.meta.get('cursor');
       const curCursor = typeof cursorRow?.value === 'number' ? cursorRow.value : 0;
-      const pull = await syncApi.pull(curCursor);
+      const pull = await syncApi.pull(curCursor, this.userId);
+      if (this.destroyed) return false;
       this.lastPullAt = Date.now();
 
       await this.db.transaction(
@@ -650,10 +753,16 @@ export class SyncEngine {
         [this.db.questions, this.db.history, this.db.flags, this.db.englishProgress, this.db.meta, this.db.outbox],
         async () => {
           // Guard against overwriting any items created/modified *while* pull was in flight
-          const stillPending = await this.db.outbox.toArray();
+          const stillPending = await this.db.outbox.orderBy('seq').toArray();
           const pendingQuestionIds = new Set<string>();
           const pendingFlagIds = new Set<string>();
           const pendingEnglishIds = new Set<string>();
+          let hasPendingClearBank = false;
+          let hasPendingEmptyTrash = false;
+          let hasPendingClearHistory = false;
+          let hasPendingRestoreHidden = false;
+          let pendingHistoryEntries: HistoryEntry[] = [];
+
           for (const p of stillPending) {
             if (p.mutation.op === 'upsert_question') pendingQuestionIds.add(p.mutation.question.id);
             else if (
@@ -666,6 +775,17 @@ export class SyncEngine {
               pendingFlagIds.add(p.mutation.questionId);
             } else if (p.mutation.op === 'upsert_english_progress') {
               pendingEnglishIds.add(p.mutation.paperId);
+            } else if (p.mutation.op === 'clear_bank') {
+              hasPendingClearBank = true;
+            } else if (p.mutation.op === 'empty_trash') {
+              hasPendingEmptyTrash = true;
+            } else if (p.mutation.op === 'clear_history') {
+              hasPendingClearHistory = true;
+              pendingHistoryEntries = [];
+            } else if (p.mutation.op === 'restore_hidden_mistakes') {
+              hasPendingRestoreHidden = true;
+            } else if (p.mutation.op === 'append_history') {
+              pendingHistoryEntries.push(...p.mutation.entries);
             }
           }
 
@@ -675,6 +795,8 @@ export class SyncEngine {
 
           for (const q of pull.questions) {
             if (pendingQuestionIds.has(q.id)) continue;
+            if (hasPendingClearBank && !q.purged && q.deletedAt === null) continue;
+            if (hasPendingEmptyTrash && !q.purged && q.deletedAt !== null) continue;
             if (q.purged) {
               await this.db.questions.delete(q.id);
             } else {
@@ -687,7 +809,7 @@ export class SyncEngine {
             }
           }
 
-          if (pull.history.length > 0) {
+          if (!hasPendingClearHistory && pull.history.length > 0) {
             await this.db.history.bulkPut(
               pull.history.map((h) => ({
                 rid: h.rid,
@@ -700,12 +822,17 @@ export class SyncEngine {
             );
           }
 
+          if (pull.historyResetRequired && pendingHistoryEntries.length > 0) {
+            await this.db.history.bulkPut(pendingHistoryEntries);
+          }
+
           for (const f of pull.flags) {
             if (pendingFlagIds.has(f.questionId)) continue;
             await this.db.flags.put({
               questionId: f.questionId,
-              starred: f.starred,
-              mistakeHidden: f.mistakeHidden,
+              starred: hasPendingClearBank ? false : f.starred,
+              mistakeHidden:
+                hasPendingRestoreHidden || hasPendingClearHistory ? false : f.mistakeHidden,
               updatedAt: f.updatedAt,
             });
           }
@@ -726,17 +853,20 @@ export class SyncEngine {
           if (pull.meta.bankName !== undefined) {
             await this.db.meta.put({ key: 'bankName', value: pull.meta.bankName });
           }
-          if (pull.meta.lastPracticeTime !== undefined) {
+          if (!hasPendingClearHistory && pull.meta.lastPracticeTime !== undefined) {
             await this.db.meta.put({ key: 'lastPracticeTime', value: pull.meta.lastPracticeTime });
           }
         },
       );
 
+      if (this.destroyed) return false;
       await this.migrateLegacyEnglishLocalStorage();
+      if (this.destroyed) return false;
 
       const pendingCount = await this.db.outbox.count();
       const cursorNow = (await this.db.meta.get('cursor'))?.value;
       const versionNow = (await this.db.meta.get('version'))?.value;
+      if (this.destroyed) return false;
 
       useSyncStore.getState().setStatus({
         status: 'synced',
@@ -749,7 +879,12 @@ export class SyncEngine {
       useSyncStore.getState().bumpRevision();
       return true;
     } catch (err) {
+      if (this.destroyed) return false;
+      if (err instanceof ApiError && err.status === 409 && err.message === 'ACCOUNT_MISMATCH') {
+        return false;
+      }
       const pendingCount = await this.db.outbox.count().catch(() => 0);
+      if (this.destroyed) return false;
       if (err instanceof ApiError && err.status === 401) {
         useSyncStore.getState().setStatus({
           status: 'auth_expired',

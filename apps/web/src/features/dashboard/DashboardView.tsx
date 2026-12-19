@@ -55,6 +55,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [resumeDismissed, setResumeDismissed] = useState(false);
 
   useEffect(() => {
+    setUnfinishedSnap(null);
+    setResumeDismissed(false);
+  }, [user?.id]);
+
+  useEffect(() => {
     if (resumeDismissed || data.loading || data.questions.length === 0) return;
     const snap = readUnfinishedQuizSnapshot(user?.id);
     if (!snap) return;
@@ -228,10 +233,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     {bi('今日到期复习已完成', 'All scheduled reviews cleared')}
                   </h2>
                   <p className="text-sm text-ink-muted">
-                    {bi(
-                      `当前题库共 ${stats.totalQuestions} 题，可以再来一组 20 题随机练习保持手感。`,
-                      `${stats.totalQuestions} active questions ready for a fresh random set.`,
-                    )}
+                    {defaultLimit === 'all'
+                      ? bi(
+                          `当前题库共 ${stats.totalQuestions} 题，可以随时开始随机练习保持手感。`,
+                          `${stats.totalQuestions} active questions ready for a fresh random set.`,
+                        )
+                      : bi(
+                          `当前题库共 ${stats.totalQuestions} 题，可以再来一组 ${Math.max(1, Number(defaultLimit) || 20)} 题随机练习保持手感。`,
+                          `${stats.totalQuestions} active questions ready for a fresh ${Math.max(1, Number(defaultLimit) || 20)}-question set.`,
+                        )}
                   </p>
                 </>
               )}
@@ -246,7 +256,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               ) : (
                 <Button variant="primary" size="lg" onClick={() => launchRandom()}>
                   <Play className="w-4 h-4" />
-                  {bi('随机来 20 题', 'Quick 20-Q Practice')}
+                  {defaultLimit === 'all'
+                    ? bi('随机练习', 'Quick Practice')
+                    : bi(
+                        `随机来 ${Math.max(1, Number(defaultLimit) || 20)} 题`,
+                        `Quick ${Math.max(1, Number(defaultLimit) || 20)}-Q Practice`,
+                      )}
                 </Button>
               )}
               {stats.visibleMistakeIds.size > 0 && (

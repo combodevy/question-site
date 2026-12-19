@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import type { LiveStudySnapshot } from '@/sync/hooks';
 import { getSyncEngine } from '@/sync/engine';
+import { useAuthStore } from '@/store/useAuthStore';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { isEditableEventTarget } from '@/lib/sidebar';
@@ -39,6 +40,7 @@ import {
   findNextTargetQuestion,
   formatTimerSeconds,
   lookupEnglishWord,
+  parseParagraphMarker,
   readEnglishFontSize,
   readPaperAttemptHistory,
   readPaperFlags,
@@ -200,6 +202,7 @@ export const EnglishView: React.FC<{
   onExamModeChange?: (active: boolean) => void;
 }> = ({ data, onExamModeChange }) => {
   const { bi } = useBi();
+  const userId = useAuthStore((s) => s.user?.id);
   const { confirm, pushToast, sidebarCollapsed, setSidebarCollapsed } = useUiStore();
 
   const [cat, setCat] = useState<EngCat>('cet4');
@@ -246,6 +249,20 @@ export const EnglishView: React.FC<{
   const [passageHasMoreBelow, setPassageHasMoreBelow] = useState(false);
   const [flashedPara, setFlashedPara] = useState<string | null>(null);
   const flashTimerRef = useRef<number | null>(null);
+  const lookupReqSeqRef = useRef(0);
+  const prevUserIdRef = useRef<string | undefined>(userId);
+
+  // Close open paper cleanly if account switches in another tab or session
+  useEffect(() => {
+    if (prevUserIdRef.current !== userId) {
+      prevUserIdRef.current = userId;
+      lookupReqSeqRef.current += 1;
+      setSess(null);
+      setShowResultReport(false);
+      setWordLookup(null);
+      setSelectionPopup(null);
+    }
+  }, [userId]);
 
   // Track responsive mobile viewport (< 768px)
   useEffect(() => {
@@ -288,6 +305,11 @@ export const EnglishView: React.FC<{
 
   useEffect(() => {
     return () => {
+      if (flashTimerRef.current) {
+        window.clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = null;
+      }
+      lookupReqSeqRef.current += 1;
       onExamModeChange?.(false);
       if (prevSidebarCollapsedRef.current !== null) {
         setSidebarCollapsed(prevSidebarCollapsedRef.current);
@@ -501,9 +523,10 @@ export const EnglishView: React.FC<{
         result: (saved?.result as ActiveSession['result']) || null,
         curSec: firstSec,
       });
+      lookupReqSeqRef.current += 1;
       setActiveQNo(firstQ);
-      setFlaggedNos(new Set(readPaperFlags(meta.id)));
-      setHighlightsMap(readPaperHighlights(meta.id));
+      setFlaggedNos(new Set(readPaperFlags(meta.id, userId)));
+      setHighlightsMap(readPaperHighlights(meta.id, userId));
       setShowResultReport(Boolean(saved?.graded && saved?.result));
       setSelectionPopup(null);
       setWordLookup(null);
@@ -529,7 +552,7 @@ export const EnglishView: React.FC<{
       const next = new Set(prev);
       if (next.has(no)) next.delete(no);
       else next.add(no);
-      savePaperFlags(sess.id, Array.from(next));
+      savePaperFlags(sess.id, Array.from(next), userId);
       return next;
     });
   };
@@ -612,6 +635,10 @@ export const EnglishView: React.FC<{
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditableEventTarget(e.target)) return;
+      const ui = useUiStore.getState();
+      if (ui.dialog || document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        return;
+      }
 
       const curNo =
         activeQNo !== null && secQs.some((q) => q.no === activeQNo)
@@ -658,15 +685,21 @@ export const EnglishView: React.FC<{
     if (!sess.graded && answered > 0) {
       const ok = await confirm({
         title: bi('退出当前作答', 'Leave Current Paper'),
-        message: bi(
-          `当前已作答 ${answered}/${sess.questions.length} 题，进度已自动保存。确定返回真题列表吗？`,
-          `${answered}/${sess.questions.length} answered (auto-saved). Return to paper list?`,
-        ),
-        confirmText: bi('保存并返回', 'Save & Leave'),
+        message: sess.retryWrongOnly
+          ? bi(
+              `当前错题重练已作答 ${answered}/${sess.questions.length} 题（重练进度不覆盖原卷成绩）。确定返回真题列表吗？`,
+              `${answered}/${sess.questions.length} answered in wrong-only practice (does not overwrite full exam). Leave now?`,
+            )
+          : bi(
+              `当前已作答 ${answered}/${sess.questions.length} 题，进度已自动保存。确定返回真题列表吗？`,
+              `${answered}/${sess.questions.length} answered (auto-saved). Return to paper list?`,
+            ),
+        confirmText: sess.retryWrongOnly ? bi('退出返回', 'Leave') : bi('保存并返回', 'Save & Leave'),
         cancelText: bi('继续作答', 'Keep Practicing'),
       });
       if (!ok) return;
     }
+    lookupReqSeqRef.current += 1;
     setSess(null);
     setShowResultReport(false);
     setWordLookup(null);
@@ -716,7 +749,7 @@ export const EnglishView: React.FC<{
         elapsedSec: timerMode !== 'off' ? elapsedSec : undefined,
         selfCheck: true,
       };
-      const attempts = appendPaperAttemptHistory(sess.id, attemptRec, sess.result as Record<string, unknown> | null);
+      const attempts = appendPaperAttemptHistory(sess.id, attemptRec, sess.result as Record<string, unknown> | null, userId);
       persistSession({
         ...sess,
         graded: true,
@@ -763,8 +796,8 @@ export const EnglishView: React.FC<{
     };
 
     const attempts = sess.retryWrongOnly
-      ? readPaperAttemptHistory(sess.id, sess.result as Record<string, unknown> | null)
-      : appendPaperAttemptHistory(sess.id, attemptRec, sess.result as Record<string, unknown> | null);
+      ? readPaperAttemptHistory(sess.id, sess.result as Record<string, unknown> | null, userId)
+      : appendPaperAttemptHistory(sess.id, attemptRec, sess.result as Record<string, unknown> | null, userId);
 
     const result = {
       correct,
@@ -793,7 +826,7 @@ export const EnglishView: React.FC<{
     for (const q of allQs) if (!secOrder.includes(q.sec)) secOrder.push(q.sec);
     const firstSec = secOrder[0] || '';
     const firstQ = allQs.find((q) => q.sec === firstSec)?.no ?? null;
-    const historyAttempts = readPaperAttemptHistory(sess.id, sess.result as Record<string, unknown> | null);
+    const historyAttempts = readPaperAttemptHistory(sess.id, sess.result as Record<string, unknown> | null, userId);
 
     persistSession({
       ...sess,
@@ -893,10 +926,12 @@ export const EnglishView: React.FC<{
   const triggerWordLookup = useCallback(async (word: string) => {
     const clean = word.trim();
     if (!clean) return;
+    const reqSeq = ++lookupReqSeqRef.current;
     setSelectionPopup(null);
     setManualLookupInput(clean);
     setWordLookup({ word: clean, loading: true, data: null });
     const res = await lookupEnglishWord(clean);
+    if (lookupReqSeqRef.current !== reqSeq) return;
     setWordLookup({ word: res.word || clean, loading: false, data: res });
   }, []);
 
@@ -978,7 +1013,7 @@ export const EnglishView: React.FC<{
       [sess.curSec]: [...filtered, { id: `${Date.now()}`, text, style }].slice(-40),
     };
     setHighlightsMap(nextMap);
-    savePaperHighlights(sess.id, nextMap);
+    savePaperHighlights(sess.id, nextMap, userId);
     setSelectionPopup(null);
     window.getSelection?.()?.removeAllRanges();
   };
@@ -988,7 +1023,7 @@ export const EnglishView: React.FC<{
     const nextMap = { ...highlightsMap };
     delete nextMap[sess.curSec];
     setHighlightsMap(nextMap);
-    savePaperHighlights(sess.id, nextMap);
+    savePaperHighlights(sess.id, nextMap, userId);
   };
 
   const groupedPapers = useMemo(() => {
@@ -1094,11 +1129,9 @@ export const EnglishView: React.FC<{
     return (
       <div className="space-y-3.5">
         {paragraphs.map((para, pIdx) => {
-          const match = para.match(/^(\[?([A-O])\]?[.)])\s+([\s\S]*)$/);
-          if (match) {
-            const badgeText = match[1];
-            const paraLetter = match[2].toUpperCase();
-            const body = match[3];
+          const parsed = parseParagraphMarker(para);
+          if (parsed) {
+            const { badgeText, letter: paraLetter, body } = parsed;
             const isFlashed = flashedPara === paraLetter;
             return (
               <p
@@ -1140,7 +1173,7 @@ export const EnglishView: React.FC<{
       ? buildWordUsageMap(sess.answers, secQs.map((q) => q.no))
       : new Map<string, number[]>();
 
-    const attemptHistory = readPaperAttemptHistory(sess.id, sess.result as Record<string, unknown> | null);
+    const attemptHistory = readPaperAttemptHistory(sess.id, sess.result as Record<string, unknown> | null, userId);
     const wrongCountInPaper = sess.graded
       ? sess.questions.filter((q) => {
           const t = (keyMap[String(q.no)] || '').toUpperCase();
@@ -1414,13 +1447,13 @@ export const EnglishView: React.FC<{
       );
     }
 
-    // Detect paragraph letters [A]..[O] for Section B quick jump strip
+    // Detect paragraph letters [A]..[O] or A. / A) for Section B quick jump strip
     const paraLetters = curPsg
       ? Array.from(
           new Set(
             curPsg
               .split(/\n{2,}/)
-              .map((p) => p.match(/^\[?([A-O])\]?[.)]\s+/)?.[1]?.toUpperCase() || '')
+              .map((p) => parseParagraphMarker(p)?.letter || '')
               .filter(Boolean),
           ),
         )
@@ -1795,7 +1828,9 @@ export const EnglishView: React.FC<{
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <span className="text-sm font-bold text-ink truncate">{wordLookup.word}</span>
+                <span className="text-sm font-bold text-ink truncate">
+                  {wordLookup.word.trim() || bi('手动查词', 'Manual Word Lookup')}
+                </span>
                 {wordLookup.data?.matchedLemma && (
                   <span className="text-[11px] text-ink-muted">
                     ({wordLookup.data.matchedLemma})
@@ -1804,47 +1839,56 @@ export const EnglishView: React.FC<{
                 {wordLookup.data?.phonetic && (
                   <span className="font-mono text-ink-muted text-[11px]">{wordLookup.data.phonetic}</span>
                 )}
-                <button
-                  type="button"
-                  onClick={() => speakEnglishWord(wordLookup.word, wordLookup.data?.audioUrl)}
-                  title={bi('朗读发音', 'Pronounce')}
-                  aria-label={bi('朗读发音', 'Pronounce')}
-                  className="p-1 rounded-lg bg-accent-soft text-accent hover:bg-accent hover:text-accent-fg transition-colors cursor-pointer flex-shrink-0"
-                >
-                  <Volume2 className="w-3.5 h-3.5" />
-                </button>
+                {wordLookup.word.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => speakEnglishWord(wordLookup.word, wordLookup.data?.audioUrl)}
+                    title={bi('朗读发音', 'Pronounce')}
+                    aria-label={bi('朗读发音', 'Pronounce')}
+                    className="p-1 rounded-lg bg-accent-soft text-accent hover:bg-accent hover:text-accent-fg transition-colors cursor-pointer flex-shrink-0"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
               <div className="flex items-center gap-2 flex-shrink-0">
-                <a
-                  href={`https://dict.youdao.com/result?word=${encodeURIComponent(wordLookup.word)}&lang=en`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-0.5 text-accent hover:underline font-medium"
-                >
-                  {bi('有道', 'Youdao')}
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-                <a
-                  href={`https://www.collinsdictionary.com/dictionary/english/${encodeURIComponent(wordLookup.word)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-0.5 text-ink-muted hover:text-ink hover:underline"
-                >
-                  Collins
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-                <a
-                  href={`https://dictionary.cambridge.org/dictionary/english-chinese-simplified/${encodeURIComponent(wordLookup.word)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="hidden sm:inline-flex items-center gap-0.5 text-ink-muted hover:text-ink hover:underline"
-                >
-                  {bi('剑桥', 'Cambridge')}
-                  <ExternalLink className="w-3 h-3" />
-                </a>
+                {wordLookup.word.trim() && (
+                  <>
+                    <a
+                      href={`https://dict.youdao.com/result?word=${encodeURIComponent(wordLookup.word)}&lang=en`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-0.5 text-accent hover:underline font-medium"
+                    >
+                      {bi('有道', 'Youdao')}
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <a
+                      href={`https://www.collinsdictionary.com/dictionary/english/${encodeURIComponent(wordLookup.word)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-0.5 text-ink-muted hover:text-ink hover:underline"
+                    >
+                      Collins
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <a
+                      href={`https://dictionary.cambridge.org/dictionary/english-chinese-simplified/${encodeURIComponent(wordLookup.word)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="hidden sm:inline-flex items-center gap-0.5 text-ink-muted hover:text-ink hover:underline"
+                    >
+                      {bi('剑桥', 'Cambridge')}
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </>
+                )}
                 <button
                   type="button"
-                  onClick={() => setWordLookup(null)}
+                  onClick={() => {
+                    lookupReqSeqRef.current += 1;
+                    setWordLookup(null);
+                  }}
                   className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
                   aria-label="Close lookup"
                 >
@@ -1853,7 +1897,11 @@ export const EnglishView: React.FC<{
               </div>
             </div>
 
-            {wordLookup.loading ? (
+            {!wordLookup.word.trim() ? (
+              <div className="text-ink-muted">
+                {bi('在下方输入英文单词或短语后点击查词即可获取中英释义。', 'Enter an English word or phrase below to look up its definition.')}
+              </div>
+            ) : wordLookup.loading ? (
               <div className="text-ink-muted">{bi('正在查询中英释义…', 'Looking up definition…')}</div>
             ) : (
               <div className="space-y-1.5">
@@ -2634,9 +2682,10 @@ export const EnglishView: React.FC<{
                     const dx = touch.clientX - swipeTouchRef.current.x;
                     const dy = touch.clientY - swipeTouchRef.current.y;
                     swipeTouchRef.current = null;
+                    if (window.getSelection?.()?.toString().trim()) return;
                     if (Math.abs(dx) > 54 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-                      if (dx < 0) goNextQuestion();
-                      else goPrevQuestion();
+                      if (dx < 0 && currentActiveIdx < secQs.length - 1) goNextQuestion();
+                      else if (dx > 0 && currentActiveIdx > 0) goPrevQuestion();
                     }
                   }}
                 >
@@ -2951,7 +3000,7 @@ export const EnglishView: React.FC<{
                     | { selfCheck?: boolean; correct?: number; total?: number }
                     | undefined;
                   const answeredN = prog ? Object.keys(prog.answers || {}).length : 0;
-                  const attemptsCount = readPaperAttemptHistory(p.id, prog?.result || null).length;
+                  const attemptsCount = readPaperAttemptHistory(p.id, prog?.result || null, userId).length;
 
                   const isDone = Boolean(prog?.graded && res);
                   const isInProgress = !isDone && answeredN > 0;

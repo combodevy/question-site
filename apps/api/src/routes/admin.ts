@@ -237,7 +237,12 @@ export function createAdminRouter(): Hono<AppEnv> {
             .get(targetUid) as { c: number } | undefined;
 
         const starCountRow = rawDb
-            .prepare('SELECT COUNT(*) AS c FROM v2_question_flags WHERE user_id = ? AND starred = 1')
+            .prepare(
+                `SELECT COUNT(*) AS c
+                 FROM v2_question_flags f
+                 JOIN v2_questions q ON q.user_id = f.user_id AND q.id = f.question_id
+                 WHERE f.user_id = ? AND f.starred = 1 AND q.deleted_at IS NULL AND q.purged = 0`
+            )
             .get(targetUid) as { c: number } | undefined;
 
         const hRows = rawDb
@@ -956,9 +961,15 @@ export function createAdminRouter(): Hono<AppEnv> {
                  SET purged = 1, deleted_at = ?, version = version + 1, updated_at = ?, sync_seq = ?
                  WHERE user_id = ? AND id = ?`
             );
+            const clearStarFlag = rawDb.prepare(
+                `UPDATE v2_question_flags
+                 SET starred = 0, updated_at = ?, sync_seq = ?
+                 WHERE user_id = ? AND question_id = ? AND starred = 1`
+            );
             for (const row of existingActive) {
                 if (!keptIds.has(row.id)) {
                     markPurged.run(now, now, nextSeq, targetUid, row.id);
+                    clearStarFlag.run(now, nextSeq, targetUid, row.id);
                 }
             }
 

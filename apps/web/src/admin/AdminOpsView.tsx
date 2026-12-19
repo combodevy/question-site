@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Archive,
@@ -30,26 +30,46 @@ export const AdminOpsView: React.FC = () => {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-
-  const loadAll = useCallback(async () => {
-    try {
-      const [sRes, mRes] = await Promise.all([adminApi.overviewStats(), adminApi.opsMetrics()]);
-      setStats(sRes.stats);
-      setMetrics(mRes.metrics);
-    } catch (e) {
-      pushToast(e instanceof Error ? e.message : String(e), 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [pushToast]);
+  const mountedRef = useRef(true);
+  const loadingRef = useRef(false);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    void loadAll();
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    };
+  }, []);
+
+  const loadAll = useCallback(
+    async (silent = false) => {
+      if (loadingRef.current) return;
+      loadingRef.current = true;
+      try {
+        const [sRes, mRes] = await Promise.all([adminApi.overviewStats(), adminApi.opsMetrics()]);
+        if (!mountedRef.current) return;
+        setStats(sRes.stats);
+        setMetrics(mRes.metrics);
+      } catch (e) {
+        if (mountedRef.current && !silent) {
+          pushToast(e instanceof Error ? e.message : String(e), 'error');
+        }
+      } finally {
+        loadingRef.current = false;
+        if (mountedRef.current) setLoading(false);
+      }
+    },
+    [pushToast],
+  );
+
+  useEffect(() => {
+    void loadAll(false);
   }, [loadAll]);
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const t = setInterval(() => void loadAll(), 5000);
+    const t = setInterval(() => void loadAll(true), 5000);
     return () => clearInterval(t);
   }, [autoRefresh, loadAll]);
 
@@ -67,11 +87,15 @@ export const AdminOpsView: React.FC = () => {
     try {
       const res = await adminApi.opsAction(action);
       pushToast(res.message || '操作完成', 'success');
-      setTimeout(() => void loadAll(), action === 'restart-api' ? 1800 : 300);
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = setTimeout(() => {
+        retryTimerRef.current = null;
+        void loadAll(true);
+      }, action === 'restart-api' ? 1800 : 300);
     } catch (e) {
       pushToast(e instanceof Error ? e.message : String(e), 'error');
     } finally {
-      setBusyAction(null);
+      if (mountedRef.current) setBusyAction(null);
     }
   };
 

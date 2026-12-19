@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  appendPaperAttemptHistory,
   buildWordUsageMap,
   extractEnglishWordFromTextAtOffset,
   findNextTargetQuestion,
   formatTimerSeconds,
   getWordCandidatesForLookup,
+  parseParagraphMarker,
+  readPaperAttemptHistory,
+  readPaperFlags,
+  readPaperHighlights,
+  savePaperFlags,
+  savePaperHighlights,
 } from '../src/lib/englishUtils';
 import {
   matchesMasteryFilter,
@@ -49,6 +56,68 @@ describe('english past paper UX helpers', () => {
     expect(getWordCandidatesForLookup('studies')).toContain('study');
     expect(getWordCandidatesForLookup('running')).toContain('run');
     expect(getWordCandidatesForLookup('quickly')).toContain('quick');
+  });
+
+  it('parses Section B paragraph markers in [A], A., and A) formats without false positives', () => {
+    expect(parseParagraphMarker('[A] The study shows a clear trend.')).toEqual({
+      badgeText: '[A]',
+      letter: 'A',
+      body: 'The study shows a clear trend.',
+    });
+    expect(parseParagraphMarker('[O] Final paragraph content.')).toEqual({
+      badgeText: '[O]',
+      letter: 'O',
+      body: 'Final paragraph content.',
+    });
+    expect(parseParagraphMarker('B. Second paragraph.')).toEqual({
+      badgeText: 'B.',
+      letter: 'B',
+      body: 'Second paragraph.',
+    });
+    expect(parseParagraphMarker('C) Third paragraph.')).toEqual({
+      badgeText: 'C)',
+      letter: 'C',
+      body: 'Third paragraph.',
+    });
+    expect(parseParagraphMarker('A regular English sentence starting with A.')).toBeNull();
+  });
+
+  it('isolates paper highlights, flags, and attempt history by userId', () => {
+    const store = new Map<string, string>();
+    const orig = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+    });
+    try {
+      savePaperFlags('cet4-test', [26, 27], 'user-a');
+      savePaperFlags('cet4-test', [46], 'user-b');
+      expect(readPaperFlags('cet4-test', 'user-a')).toEqual([26, 27]);
+      expect(readPaperFlags('cet4-test', 'user-b')).toEqual([46]);
+
+      savePaperHighlights(
+        'cet4-test',
+        { secA: [{ id: '1', text: 'important', style: 'highlight' }] },
+        'user-a',
+      );
+      expect(readPaperHighlights('cet4-test', 'user-a').secA?.length).toBe(1);
+      expect(readPaperHighlights('cet4-test', 'user-b')).toEqual({});
+
+      appendPaperAttemptHistory(
+        'cet4-test',
+        { ts: 1000, correct: 20, total: 30, answeredCount: 30 },
+        null,
+        'user-a',
+      );
+      expect(readPaperAttemptHistory('cet4-test', null, 'user-a').length).toBe(1);
+      expect(readPaperAttemptHistory('cet4-test', null, 'user-b').length).toBe(0);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: orig });
+    }
   });
 });
 

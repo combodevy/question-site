@@ -630,6 +630,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return rects;
   };
 
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
+
   const handleGutterMouseDown = (e: React.MouseEvent, id: string) => {
     if (e.button !== 0) return;
     if (e.shiftKey) {
@@ -637,6 +646,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       e.preventDefault();
       return;
     }
+    dragCleanupRef.current?.();
     const startIdx = filteredIdsRef.current.indexOf(id);
     if (startIdx === -1) return;
 
@@ -737,8 +747,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         window.cancelAnimationFrame(sess.rafId);
       }
       dragSessionRef.current = null;
+      if (dragCleanupRef.current === cleanupDrag) {
+        dragCleanupRef.current = null;
+      }
       setDragBadge(null);
     };
+
+    dragCleanupRef.current = cleanupDrag;
 
     const onMouseUp = () => {
       const sess = dragSessionRef.current;
@@ -960,7 +975,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         label: bi('撤销', 'Undo'),
         onClick: () => {
           void (async () => {
-            for (const id of ids) await engine.restoreQuestion(id);
+            await engine.restoreQuestionsBatch(ids);
             pushToast(bi(`已恢复 ${count} 道题目`, `Restored ${count} questions`), 'success');
           })();
         },
@@ -1097,13 +1112,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const handleBatchStar = async (starred: boolean) => {
     const engine = getSyncEngine();
     if (!engine || selectedQuestions.length === 0) return;
-    for (const q of selectedQuestions) {
-      await engine.setFlag(q.id, { starred });
-    }
+    const ids = selectedQuestions.map((q) => q.id);
+    await engine.setFlagsBatch(ids, { starred });
     pushToast(
       starred
-        ? bi(`已收藏 ${selectedQuestions.length} 道题目`, `Starred ${selectedQuestions.length} questions`)
-        : bi(`已取消收藏 ${selectedQuestions.length} 道题目`, `Unstarred ${selectedQuestions.length} questions`),
+        ? bi(`已收藏 ${ids.length} 道题目`, `Starred ${ids.length} questions`)
+        : bi(`已取消收藏 ${ids.length} 道题目`, `Unstarred ${ids.length} questions`),
       'success',
     );
   };
@@ -1111,10 +1125,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const handleBatchTrashRestore = async () => {
     const engine = getSyncEngine();
     if (!engine || selectedQuestions.length === 0) return;
-    const count = selectedQuestions.length;
-    for (const q of selectedQuestions) {
-      await engine.restoreQuestion(q.id);
-    }
+    const ids = selectedQuestions.map((q) => q.id);
+    const count = ids.length;
+    await engine.restoreQuestionsBatch(ids);
     setSelection((prev) => clearSelectionState(prev));
     pushToast(bi(`已恢复 ${count} 道题目`, `Restored ${count} questions`), 'success');
   };
@@ -1122,7 +1135,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const handleBatchTrashPurge = async () => {
     const engine = getSyncEngine();
     if (!engine || selectedQuestions.length === 0) return;
-    const count = selectedQuestions.length;
+    const ids = selectedQuestions.map((q) => q.id);
+    const count = ids.length;
     const ok = await confirm({
       title: bi('批量彻底删除', 'Batch Purge Permanently'),
       message: bi(
@@ -1132,9 +1146,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       danger: true,
     });
     if (!ok) return;
-    for (const q of selectedQuestions) {
-      await engine.destroyQuestion(q.id);
-    }
+    await engine.destroyQuestionsBatch(ids);
     setSelection((prev) => clearSelectionState(prev));
     pushToast(bi(`已彻底删除 ${count} 道题目`, `Purged ${count} questions`), 'info');
   };

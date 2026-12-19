@@ -51,6 +51,7 @@ export interface FloatingPopoverStyle {
 
 export const MOBILE_SHEET_BREAKPOINT = 640;
 const VIEWPORT_PAD = 12;
+const SELECT_MEMORY_NOT_FOUND = '__QS_SELECT_MEMORY_NOT_FOUND__';
 
 export function computeSelectPopoverPosition(params: {
   rect: { left: number; right: number; top: number; bottom: number; width: number };
@@ -144,14 +145,20 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
     if (restoredKeyRef.current === memoryKey) return;
     if (flatOptions.length === 0) return;
 
+    const rawSaved = readSelectMemory(memoryKey, SELECT_MEMORY_NOT_FOUND);
+    if (rawSaved === SELECT_MEMORY_NOT_FOUND) {
+      restoredKeyRef.current = memoryKey;
+      return;
+    }
     const validValues = flatOptions.map((o) => o.value);
-    const saved = readSelectMemory(memoryKey, '', validValues);
-    restoredKeyRef.current = memoryKey;
-    if (saved && saved !== value) {
-      onChange(saved);
+    if (validValues.includes(rawSaved)) {
+      restoredKeyRef.current = memoryKey;
+      if (rawSaved !== value) {
+        onChange(rawSaved);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [memoryKey, restoreMemory, flatOptions.length]);
+  }, [memoryKey, restoreMemory, flatOptions]);
 
   const computePosition = useCallback((closeIfOffscreen = false) => {
     if (typeof window === 'undefined' || !triggerRef.current) return;
@@ -297,7 +304,10 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
         aria-selected={isSel}
         data-testid={optionTestIdPrefix ? `${optionTestIdPrefix}${opt.value}` : undefined}
         onClick={() => {
-          if (memoryKey) writeSelectMemory(memoryKey, opt.value);
+          if (memoryKey) {
+            restoredKeyRef.current = memoryKey;
+            writeSelectMemory(memoryKey, opt.value);
+          }
           onChange(opt.value);
           setOpen(false);
         }}

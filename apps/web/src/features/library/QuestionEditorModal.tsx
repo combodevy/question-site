@@ -131,6 +131,19 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     }
   };
 
+  const removeOptionAt = (idx: number) => {
+    setOptions((prev) => prev.filter((_, i) => i !== idx));
+    setAnsSet((prev) => {
+      const next = new Set<string>();
+      for (const letter of prev) {
+        const code = letter.charCodeAt(0) - 65;
+        if (code < idx) next.add(letter);
+        else if (code > idx) next.add(String.fromCharCode(65 + code - 1));
+      }
+      return next;
+    });
+  };
+
   const handleSave = async (keepOpenForNext: boolean) => {
     setErr('');
     const cleanSub = sub.trim();
@@ -174,16 +187,20 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       }
       finalAns = cleanQa;
     } else {
+      let optionErr = '';
       const packed: Array<{ text: string; checked: boolean }> = [];
       options.forEach((raw, idx) => {
         const letter = String.fromCharCode(65 + idx);
         const text = raw.trim();
         if (text) packed.push({ text, checked: ansSet.has(letter) });
-        else if (ansSet.has(letter)) {
-          setErr(bi(`选项 ${letter} 为空但被勾选为正确答案。`, `Option ${letter} is empty.`));
+        else if (ansSet.has(letter) && !optionErr) {
+          optionErr = bi(`选项 ${letter} 为空但被勾选为正确答案。`, `Option ${letter} is empty.`);
         }
       });
-      if (err) return;
+      if (optionErr) {
+        setErr(optionErr);
+        return;
+      }
       if (packed.length < 2) {
         setErr(bi('选择题至少需要 2 个非空选项。', 'At least 2 non-empty options required.'));
         return;
@@ -406,7 +423,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                     {options.length > 2 && (
                       <button
                         type="button"
-                        onClick={() => setOptions((prev) => prev.filter((_, i) => i !== idx))}
+                        onClick={() => removeOptionAt(idx)}
                         className="p-1.5 text-ink-muted hover:text-red-500"
                         aria-label="Remove option"
                       >

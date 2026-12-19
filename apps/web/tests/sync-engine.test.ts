@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Question } from '@qs/shared';
 import { deleteUserDb } from '../src/db';
 import { SyncEngine } from '../src/sync/engine';
-import { syncApi } from '../src/lib/api';
+import { setStoredToken, syncApi } from '../src/lib/api';
+import { useSyncStore } from '../src/store/useSyncStore';
 
 describe('SyncEngine (Dexie + Outbox)', () => {
   const uid = 'test-user-sync';
@@ -58,7 +59,7 @@ describe('SyncEngine (Dexie + Outbox)', () => {
     const ok = await engine.syncNow({ quiet: true });
     expect(ok).toBe(true);
     expect(pushSpy).toHaveBeenCalledTimes(1);
-    expect(pullSpy).toHaveBeenCalledWith(0);
+    expect(pullSpy).toHaveBeenCalledWith(0, uid);
     expect(await engine.db.outbox.count()).toBe(0);
     expect((await engine.db.meta.get('cursor'))?.value).toBe(10);
     expect((await engine.db.meta.get('bankName'))?.value).toBe('Cloud Bank');
@@ -142,5 +143,98 @@ describe('SyncEngine (Dexie + Outbox)', () => {
     const ok = await engine.syncNow({ quiet: true });
     expect(ok).toBe(false);
     expect(await engine.db.outbox.count()).toBe(1);
+  });
+
+  it('aborts sync if stored JWT belongs to a different account', async () => {
+    const payloadB64 = Buffer.from(
+      JSON.stringify({ sub: 'different-user', username: 'other', role: 'user' }),
+    ).toString('base64url');
+    setStoredToken(`hdr.${payloadB64}.sig`);
+    try {
+      const pushSpy = vi.spyOn(syncApi, 'push');
+      const pullSpy = vi.spyOn(syncApi, 'pull');
+      const ok = await engine.syncNow({ quiet: true });
+      expect(ok).toBe(false);
+      expect(pushSpy).not.toHaveBeenCalled();
+      expect(pullSpy).not.toHaveBeenCalled();
+    } finally {
+      setStoredToken(null);
+    }
+  });
+
+  it('does not overwrite store state if destroyed while pull is in flight', async () => {
+    let resolvePull!: (v: Awaited<ReturnType<typeof syncApi.pull>>) => void;
+    vi.spyOn(syncApi, 'pull').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePull = resolve;
+        }),
+    );
+
+    const p = engine.syncNow({ quiet: true });
+    await new Promise((r) => setTimeout(r, 10));
+    engine.destroy();
+    useSyncStore.getState().reset();
+
+    resolvePull({
+      ok: true,
+      cursor: 99,
+      version: 9,
+      historyResetRequired: false,
+      meta: { bankName: 'Stale', lastPracticeTime: null },
+      questions: [],
+      history: [],
+      flags: [],
+      englishProgress: [],
+    });
+
+    const ok = await p;
+    expect(ok).toBe(false);
+    expect(useSyncStore.getState().cursor).toBe(0);
+  });
+
+  it('supports atomic batch flag, restore, and destroy mutations', async () => {
+    await engine.upsertQuestions([
+      { id: 'b1', type: 'tf', q: 'B1', o: [], a: 'T', sub: 'S', chap: 'C', d: '' },
+      { id: 'b2', type: 'tf', q: 'B2', o: [], a: 'F', sub: 'S', chap: 'C', d: '' },
+    ]);
+    await engine.setFlagsBatch(['b1', 'b2'], { starred: true });
+    expect((await engine.db.flags.get('b1'))?.starred).toBe(true);
+    expect((await engine.db.flags.get('b2'))?.starred).toBe(true);
+
+    await engine.softDeleteQuestions(['b1', 'b2']);
+    expect((await engine.db.questions.get('b1'))?.deletedAt).not.toBeNull();
+    expect((await engine.db.flags.get('b1'))?.starred).toBe(false);
+
+    await engine.restoreQuestionsBatch(['b1', 'b2']);
+    expect((await engine.db.questions.get('b1'))?.deletedAt).toBeNull();
+    expect((await engine.db.flags.get('b1'))?.starred).toBe(true);
+
+    await engine.destroyQuestionsBatch(['b1', 'b2']);
+    expect(await engine.db.questions.get('b1')).toBeUndefined();
+    expect((await engine.db.flags.get('b1'))?.starred).toBe(false);
+  });
+
+  it('preserves newly queued append_history entries when pull triggers historyResetRequired', async () => {
+    vi.spyOn(syncApi, 'pull').mockImplementation(async () => {
+      // Simulate user answering a new question while pull is in flight
+      await engine.appendHistory([{ rid: 'inflight-r', id: 'q-live', r: true, t: 9999 }]);
+      return {
+        ok: true,
+        cursor: 30,
+        version: 6,
+        historyResetRequired: true,
+        meta: { bankName: null, lastPracticeTime: null },
+        questions: [],
+        history: [{ rid: 'server-r', id: 'q-srv', r: true, t: 5000, syncSeq: 30 }],
+        flags: [],
+        englishProgress: [],
+      };
+    });
+
+    const ok = await engine.syncNow({ quiet: true });
+    expect(ok).toBe(true);
+    const rids = (await engine.db.history.toArray()).map((h) => h.rid).sort();
+    expect(rids).toEqual(['inflight-r', 'server-r']);
   });
 });

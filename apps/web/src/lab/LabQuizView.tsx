@@ -427,10 +427,24 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
     exitSession();
   };
 
+  const handleRetryCurrent = () => {
+    retryCurrentItem();
+    setMultiDraft(new Set());
+    setQaRevealed(false);
+    setHintsUsed(0);
+    setRequeueNotice(false);
+    setConfidence(undefined);
+    setConfHighlight(false);
+    if (q && settings.blindRecall && (q.type === 'mcq' || q.type === 'multi')) {
+      setOptionsRevealed(false);
+    }
+  };
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (finished || sheetOpen || anyModalOpen || !item || !q) return;
+      const ui = useUiStore.getState();
+      if (finished || sheetOpen || anyModalOpen || ui.dialog || !item || !q) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -519,8 +533,9 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
         if (/^[1-9]$/.test(e.key)) visIdx = parseInt(e.key, 10) - 1;
         else if (/^[a-iA-I]$/.test(e.key)) visIdx = e.key.toUpperCase().charCodeAt(0) - 65;
         if (visIdx >= 0 && visIdx < item.optionOrder.length) {
-          e.preventDefault();
           const origIdx = item.optionOrder[visIdx];
+          if (origIdx === eliminatedOrigIndex) return;
+          e.preventDefault();
           submitChoice(String.fromCharCode(65 + origIdx));
         }
       } else if (!isAnswered && q.type === 'tf') {
@@ -1261,7 +1276,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                   <span className="text-[11px] font-mono text-ink-muted tabular-nums">
                     {Math.round((saved?.durationMs || 0) / 100) / 10}s
                   </span>
-                  <Button size="sm" variant="ghost" onClick={retryCurrentItem}>
+                  <Button size="sm" variant="ghost" onClick={handleRetryCurrent}>
                     <RotateCcw className="w-3.5 h-3.5" />
                     {bi('重做', 'Retry')}
                   </Button>

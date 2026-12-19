@@ -6,7 +6,23 @@ import type {
   SyncMutation,
 } from '@qs/shared';
 
-const TOKEN_STORAGE_KEY = 'qs-auth-token';
+export const TOKEN_STORAGE_KEY = 'qs-auth-token';
+
+export function parseJwtSub(
+  token: string,
+): { id: string; username: string; isAdmin: boolean } | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const json = JSON.parse(atob(padded)) as { sub?: string; username?: string; role?: string };
+    if (!json.sub || !json.username) return null;
+    return { id: json.sub, username: json.username, isAdmin: json.role === 'admin' };
+  } catch {
+    return null;
+  }
+}
 
 export class ApiError extends Error {
   status: number;
@@ -56,30 +72,85 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
-let refreshInFlight: Promise<string | null> | null = null;
+interface RefreshedSession {
+  token: string;
+  user?: { id: string; username: string; isAdmin?: boolean };
+}
 
-async function refreshAccessToken(): Promise<string | null> {
-  if (refreshInFlight) return refreshInFlight;
-  refreshInFlight = (async () => {
+let refreshInFlight: Promise<RefreshedSession | null> | null = null;
+
+async function withCrossTabRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks =
+    typeof navigator !== 'undefined'
+      ? (
+          navigator as Navigator & {
+            locks?: { request: <R>(name: string, cb: () => Promise<R>) => Promise<R> };
+          }
+        ).locks
+      : undefined;
+  if (locks && typeof locks.request === 'function') {
     try {
+      return await locks.request('qs-auth-refresh', fn);
+    } catch {
+      return fn();
+    }
+  }
+  return fn();
+}
+
+async function refreshAccessToken(failedToken: string | null): Promise<RefreshedSession | null> {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = withCrossTabRefreshLock(async () => {
+    try {
+      // Another tab may have already rotated the token while we waited for the lock
+      const currentStored = getStoredToken();
+      if (currentStored && currentStored !== failedToken) {
+        const claims = parseJwtSub(currentStored);
+        if (claims) {
+          return {
+            token: currentStored,
+            user: { id: claims.id, username: claims.username, isAdmin: claims.isAdmin },
+          };
+        }
+      }
+
       const res = await fetch('/api/auth/refresh', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
       });
-      if (!res.ok) return null;
-      const data = (await res.json().catch(() => null)) as { ok?: boolean; token?: string } | null;
-      if (data?.ok && data.token) {
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        token?: string;
+        code?: string;
+        user?: { id: string; username: string; isAdmin?: boolean };
+      } | null;
+      if (res.ok && data?.ok && data.token) {
         setStoredToken(data.token);
-        return data.token;
+        return { token: data.token, user: data.user };
+      }
+
+      // Concurrent multi-tab rotation fallback when Web Locks API is unavailable
+      if (res.status === 401 && data?.code === 'REFRESH_ROTATED') {
+        await new Promise((r) => setTimeout(r, 150));
+        const afterWait = getStoredToken();
+        if (afterWait && afterWait !== failedToken) {
+          const claims = parseJwtSub(afterWait);
+          if (claims) {
+            return {
+              token: afterWait,
+              user: { id: claims.id, username: claims.username, isAdmin: claims.isAdmin },
+            };
+          }
+        }
       }
       return null;
     } catch {
       return null;
-    } finally {
-      refreshInFlight = null;
     }
-  })();
+  }).finally(() => {
+    refreshInFlight = null;
+  });
   return refreshInFlight;
 }
 
@@ -96,13 +167,14 @@ const NO_REFRESH_PATHS = new Set([
 export interface ApiFetchOptions extends Omit<RequestInit, 'body'> {
   body?: unknown;
   skipAuth?: boolean;
+  expectedUserId?: string;
 }
 
 export async function apiFetch<T = unknown>(
   path: string,
   opts: ApiFetchOptions = {},
 ): Promise<T> {
-  const { body, skipAuth, headers: customHeaders, ...rest } = opts;
+  const { body, skipAuth, expectedUserId, headers: customHeaders, ...rest } = opts;
 
   const exec = async (token: string | null): Promise<Response> => {
     const headers = new Headers(customHeaders);
@@ -125,13 +197,27 @@ export async function apiFetch<T = unknown>(
     });
   };
 
-  let res = await exec(getStoredToken());
+  const initialToken = getStoredToken();
+  if (!skipAuth && expectedUserId) {
+    const initialClaims = initialToken ? parseJwtSub(initialToken) : null;
+    if (initialClaims && initialClaims.id !== expectedUserId) {
+      throw new ApiError(409, 'ACCOUNT_MISMATCH');
+    }
+  }
+
+  let res = await exec(initialToken);
 
   if (res.status === 401 && !skipAuth && !NO_REFRESH_PATHS.has(path)) {
-    const nextToken = await refreshAccessToken();
-    if (nextToken) {
-      res = await exec(nextToken);
-    } else {
+    const refreshed = await refreshAccessToken(initialToken);
+    if (refreshed?.token) {
+      if (expectedUserId) {
+        const nextClaims = parseJwtSub(refreshed.token);
+        if (!nextClaims || nextClaims.id !== expectedUserId) {
+          throw new ApiError(409, 'ACCOUNT_MISMATCH');
+        }
+      }
+      res = await exec(refreshed.token);
+    } else if (getStoredToken() === initialToken) {
       setStoredToken(null);
       notifySessionExpired();
     }
@@ -285,10 +371,12 @@ export const authApi = {
     }),
   refresh: async (): Promise<AuthLoginResponse | null> => {
     try {
-      return await apiFetch<AuthLoginResponse>('/api/auth/refresh', {
-        method: 'POST',
-        skipAuth: true,
-      });
+      const refreshed = await refreshAccessToken(getStoredToken());
+      if (!refreshed?.token) return null;
+      const claims = parseJwtSub(refreshed.token);
+      const user = refreshed.user || (claims ? { id: claims.id, username: claims.username, isAdmin: claims.isAdmin } : null);
+      if (!user) return null;
+      return { ok: true, token: refreshed.token, user };
     } catch {
       return null;
     }
@@ -332,13 +420,16 @@ export const authApi = {
 };
 
 export const syncApi = {
-  push: (mutations: SyncMutation[]) =>
+  push: (mutations: SyncMutation[], expectedUserId?: string) =>
     apiFetch<SyncPushResponse>('/api/sync/push', {
       method: 'POST',
       body: { mutations },
+      expectedUserId,
     }),
-  pull: (cursor: number) =>
-    apiFetch<SyncPullResponse>(`/api/sync/pull?cursor=${Math.max(0, Math.floor(cursor))}`),
+  pull: (cursor: number, expectedUserId?: string) =>
+    apiFetch<SyncPullResponse>(`/api/sync/pull?cursor=${Math.max(0, Math.floor(cursor))}`, {
+      expectedUserId,
+    }),
   listLogs: () => apiFetch<{ ok: true; logs: SyncLogEntry[] }>('/api/sync-logs'),
   listBackups: (type?: 'bank' | 'history') =>
     apiFetch<{ ok: true; backups: BackupSummary[] }>(
@@ -380,7 +471,7 @@ export interface LabSyncPullResponse {
 }
 
 export const labSyncApi = {
-  push: (mutations: LabSyncMutation[]) =>
+  push: (mutations: LabSyncMutation[], expectedUserId?: string) =>
     apiFetch<{
       ok: true;
       cursor: number;
@@ -389,10 +480,12 @@ export const labSyncApi = {
     }>('/api/lab/sync/push', {
       method: 'POST',
       body: { mutations },
+      expectedUserId,
     }),
-  pull: (cursor: number, bankCursor: number) =>
+  pull: (cursor: number, bankCursor: number, expectedUserId?: string) =>
     apiFetch<LabSyncPullResponse>(
       `/api/lab/sync/pull?cursor=${Math.max(0, Math.floor(cursor))}&bankCursor=${Math.max(0, Math.floor(bankCursor))}`,
+      { expectedUserId },
     ),
 };
 

@@ -1,8 +1,10 @@
 import { create } from 'zustand';
 import {
+  TOKEN_STORAGE_KEY,
   authApi,
   getStoredToken,
   onSessionExpired,
+  parseJwtSub,
   setStoredToken,
   type AuthUserSummary,
   type SavedAccountItem,
@@ -27,19 +29,6 @@ interface AuthState {
   fetchSavedAccounts: () => Promise<SavedAccountItem[]>;
   switchAccount: (targetUserId: string) => Promise<void>;
   removeSavedAccount: (targetUserId: string) => Promise<void>;
-}
-
-function parseJwtSub(token: string): { id: string; username: string; isAdmin: boolean } | null {
-  try {
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const json = JSON.parse(atob(b64)) as { sub?: string; username?: string; role?: string };
-    if (!json.sub || !json.username) return null;
-    return { id: json.sub, username: json.username, isAdmin: json.role === 'admin' };
-  } catch {
-    return null;
-  }
 }
 
 export const useAuthStore = create<AuthState>((set, get) => ({
@@ -94,12 +83,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   login: async (username, password) => {
-    const res = await authApi.login(username, password);
     try {
       await getSyncEngine()?.syncNow({ quiet: true });
     } catch {
       // ignore flush error before switch
     }
+    const res = await authApi.login(username, password);
     useQuizStore.getState().detachSession();
     stopSyncEngine();
     setStoredToken(res.token);
@@ -116,12 +105,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   signup: async (username, password) => {
-    const res = await authApi.signup(username, password);
     try {
       await getSyncEngine()?.syncNow({ quiet: true });
     } catch {
       // ignore flush error before switch
     }
+    const res = await authApi.signup(username, password);
     useQuizStore.getState().detachSession();
     stopSyncEngine();
     setStoredToken(res.token);
@@ -215,3 +204,36 @@ onSessionExpired(() => {
     useAuthStore.setState({ sessionExpired: true });
   }
 });
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (ev) => {
+    if (ev.key !== TOKEN_STORAGE_KEY) return;
+    const nextToken = ev.newValue;
+    const st = useAuthStore.getState();
+    if (!nextToken) {
+      if (st.status === 'authenticated') {
+        useQuizStore.getState().detachSession();
+        stopSyncEngine();
+        useAuthStore.setState({ status: 'unauthenticated', user: null, sessionExpired: false });
+        void useAuthStore.getState().fetchSavedAccounts();
+      }
+      return;
+    }
+    const claims = parseJwtSub(nextToken);
+    if (!claims) return;
+    if (st.user?.id !== claims.id || st.status !== 'authenticated') {
+      useQuizStore.getState().detachSession();
+      stopSyncEngine();
+      useAuthStore.setState({
+        status: 'authenticated',
+        user: { id: claims.id, username: claims.username, isAdmin: claims.isAdmin },
+        sessionExpired: false,
+      });
+      startSyncEngine(claims.id);
+      void useAuthStore.getState().refreshMe();
+      void useAuthStore.getState().fetchSavedAccounts();
+    } else if (st.sessionExpired) {
+      useAuthStore.setState({ sessionExpired: false });
+    }
+  });
+}

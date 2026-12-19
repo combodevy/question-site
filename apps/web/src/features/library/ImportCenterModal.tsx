@@ -155,6 +155,8 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
         ex.a === q.a &&
         ex.sub === q.sub &&
         ex.chap === q.chap &&
+        (ex.d || '') === (q.d || '') &&
+        (ex.psg || '') === (q.psg || '') &&
         JSON.stringify(ex.o) === JSON.stringify(q.o)
       ) {
         unchanged++;
@@ -187,12 +189,42 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     const engine = getSyncEngine();
     if (!engine) return;
 
+    const existingMap = new Map(existingQuestions.map((q) => [q.id, q]));
+    const changedQs = previewQs.filter((q) => {
+      const ex = existingMap.get(q.id);
+      if (!ex) return true;
+      return !(
+        ex.type === q.type &&
+        ex.q === q.q &&
+        ex.a === q.a &&
+        ex.sub === q.sub &&
+        ex.chap === q.chap &&
+        (ex.d || '') === (q.d || '') &&
+        (ex.psg || '') === (q.psg || '') &&
+        JSON.stringify(ex.o) === JSON.stringify(q.o)
+      );
+    });
+    const skippedCount = previewQs.length - changedQs.length;
+
+    if (changedQs.length === 0) {
+      pushToast(
+        bi(`所有 ${previewQs.length} 道题目均已存在且内容完全一致，已跳过`, `All ${previewQs.length} questions are unchanged and skipped`),
+        'info',
+      );
+      return;
+    }
+
     setBusy(true);
     try {
-      await engine.upsertQuestions(previewQs, false);
-      setImportedIds(previewQs.map((q) => q.id));
+      await engine.upsertQuestions(changedQs, false);
+      setImportedIds(changedQs.map((q) => q.id));
       pushToast(
-        bi(`成功导入 ${previewQs.length} 道题目`, `Imported ${previewQs.length} questions`),
+        skippedCount > 0
+          ? bi(
+              `成功导入 ${changedQs.length} 道题目（跳过 ${skippedCount} 道相同题）`,
+              `Imported ${changedQs.length} questions (${skippedCount} unchanged skipped)`,
+            )
+          : bi(`成功导入 ${changedQs.length} 道题目`, `Imported ${changedQs.length} questions`),
         'success',
       );
     } finally {

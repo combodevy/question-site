@@ -152,15 +152,21 @@ function issueRefreshToken(
         )
         .run(crypto.randomUUID(), userId, tokenHash, ua, ip, expiresAt, now);
 
-    // 清理该用户已过期或超过 15 个的旧 refresh token
+    // 清理该用户已过期、超过 60 秒的已撤销 token，以及超过 15 个的旧有效 refresh token
     rawDb
         .prepare(
             `DELETE FROM v2_refresh_tokens
-             WHERE user_id = ? AND (expires_at < ? OR id NOT IN (
-                 SELECT id FROM v2_refresh_tokens WHERE user_id = ? ORDER BY created_at DESC LIMIT 15
-             ))`
+             WHERE user_id = ? AND (
+                 expires_at <= ?
+                 OR (revoked_at IS NOT NULL AND revoked_at < ?)
+                 OR (revoked_at IS NULL AND id NOT IN (
+                     SELECT id FROM v2_refresh_tokens
+                     WHERE user_id = ? AND revoked_at IS NULL
+                     ORDER BY created_at DESC LIMIT 15
+                 ))
+             )`
         )
-        .run(userId, now, userId);
+        .run(userId, now, now - 60_000, userId);
 
     return rawToken;
 }
@@ -359,18 +365,41 @@ export function createAuthRouter(): Hono<AppEnv> {
             | undefined;
 
         if (!row || row.revoked_at !== null || row.expires_at <= now) {
+            if (
+                row &&
+                row.revoked_at !== null &&
+                row.expires_at > now &&
+                now - row.revoked_at <= 15_000
+            ) {
+                const newerActive = rawDb
+                    .prepare(
+                        `SELECT 1 FROM v2_refresh_tokens
+                         WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? AND created_at >= ?
+                         LIMIT 1`
+                    )
+                    .get(row.user_id, now, row.revoked_at);
+                if (newerActive) {
+                    return c.json({ error: 'Unauthorized', code: 'REFRESH_ROTATED' }, 401);
+                }
+            }
             if (row?.user_id) removeFromVault(c, c.req.raw, row.user_id);
             deleteCookie(c, REFRESH_COOKIE_NAME, { path: '/api/auth' });
             return c.json({ error: 'Unauthorized' }, 401);
         }
 
         const rotateTx = rawDb.transaction(() => {
-            rawDb
-                .prepare('UPDATE v2_refresh_tokens SET revoked_at = ? WHERE id = ?')
+            const upd = rawDb
+                .prepare(
+                    'UPDATE v2_refresh_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL'
+                )
                 .run(now, row.rt_id);
+            if (upd.changes === 0) return null;
             return issueRefreshToken(rawDb, row.user_id, c.req.raw);
         });
         const nextRefreshRaw = rotateTx();
+        if (!nextRefreshRaw) {
+            return c.json({ error: 'Unauthorized', code: 'REFRESH_ROTATED' }, 401);
+        }
 
         setAuthCookies(c, c.req.raw, row.user_id, nextRefreshRaw);
 

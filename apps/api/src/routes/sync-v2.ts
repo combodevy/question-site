@@ -85,7 +85,20 @@ export function createSyncV2Router(): Hono<AppEnv> {
                             status: 'conflict',
                             serverVersion: existing.version,
                             serverDeleted: existing.deleted_at !== null,
-                            serverQuestion: rowToCanonicalQuestion(existing),
+                            serverQuestion: {
+                                ...rowToCanonicalQuestion(existing),
+                                version: existing.version,
+                                deletedAt: existing.deleted_at,
+                                deleteReason: existing.delete_reason,
+                                originalPath:
+                                    existing.original_sub || existing.original_chap
+                                        ? { sub: existing.original_sub, chap: existing.original_chap }
+                                        : undefined,
+                                wasStarred: existing.was_starred === 1,
+                                purged: false,
+                                updatedAt: existing.updated_at,
+                                syncSeq: existing.sync_seq,
+                            },
                         });
                         continue;
                     }

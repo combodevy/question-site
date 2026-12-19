@@ -55,9 +55,18 @@ export function formatTimerSeconds(totalSeconds: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
-export function readPaperHighlights(paperId: string): Record<string, PassageHighlight[]> {
+function scopedPaperKey(prefix: string, paperId: string, userId?: string): string {
+  return userId ? `${prefix}${userId}::${paperId}` : `${prefix}${paperId}`;
+}
+
+export function readPaperHighlights(
+  paperId: string,
+  userId?: string,
+): Record<string, PassageHighlight[]> {
   try {
-    const raw = JSON.parse(localStorage.getItem(`${ENG_HIGHLIGHTS_PREFIX}${paperId}`) || '{}');
+    const raw = JSON.parse(
+      localStorage.getItem(scopedPaperKey(ENG_HIGHLIGHTS_PREFIX, paperId, userId)) || '{}',
+    );
     if (raw && typeof raw === 'object') return raw as Record<string, PassageHighlight[]>;
   } catch {
     // ignore
@@ -68,17 +77,23 @@ export function readPaperHighlights(paperId: string): Record<string, PassageHigh
 export function savePaperHighlights(
   paperId: string,
   map: Record<string, PassageHighlight[]>,
+  userId?: string,
 ): void {
   try {
-    localStorage.setItem(`${ENG_HIGHLIGHTS_PREFIX}${paperId}`, JSON.stringify(map));
+    localStorage.setItem(
+      scopedPaperKey(ENG_HIGHLIGHTS_PREFIX, paperId, userId),
+      JSON.stringify(map),
+    );
   } catch {
     // ignore
   }
 }
 
-export function readPaperFlags(paperId: string): number[] {
+export function readPaperFlags(paperId: string, userId?: string): number[] {
   try {
-    const raw = JSON.parse(localStorage.getItem(`${ENG_FLAGS_PREFIX}${paperId}`) || '[]');
+    const raw = JSON.parse(
+      localStorage.getItem(scopedPaperKey(ENG_FLAGS_PREFIX, paperId, userId)) || '[]',
+    );
     if (Array.isArray(raw)) {
       return raw.filter((n): n is number => typeof n === 'number' && Number.isFinite(n));
     }
@@ -88,9 +103,12 @@ export function readPaperFlags(paperId: string): number[] {
   return [];
 }
 
-export function savePaperFlags(paperId: string, flaggedNos: number[]): void {
+export function savePaperFlags(paperId: string, flaggedNos: number[], userId?: string): void {
   try {
-    localStorage.setItem(`${ENG_FLAGS_PREFIX}${paperId}`, JSON.stringify(flaggedNos));
+    localStorage.setItem(
+      scopedPaperKey(ENG_FLAGS_PREFIX, paperId, userId),
+      JSON.stringify(flaggedNos),
+    );
   } catch {
     // ignore
   }
@@ -99,6 +117,7 @@ export function savePaperFlags(paperId: string, flaggedNos: number[]): void {
 export function readPaperAttemptHistory(
   paperId: string,
   fromResult?: Record<string, unknown> | null,
+  userId?: string,
 ): EnglishAttemptRecord[] {
   const merged: EnglishAttemptRecord[] = [];
   const seen = new Set<number>();
@@ -130,7 +149,9 @@ export function readPaperAttemptHistory(
   }
 
   try {
-    const raw = JSON.parse(localStorage.getItem(`${ENG_ATTEMPTS_PREFIX}${paperId}`) || '[]');
+    const raw = JSON.parse(
+      localStorage.getItem(scopedPaperKey(ENG_ATTEMPTS_PREFIX, paperId, userId)) || '[]',
+    );
     if (Array.isArray(raw)) {
       for (const item of raw) pushRecord(item);
     }
@@ -146,15 +167,35 @@ export function appendPaperAttemptHistory(
   paperId: string,
   record: EnglishAttemptRecord,
   existingFromResult?: Record<string, unknown> | null,
+  userId?: string,
 ): EnglishAttemptRecord[] {
-  const prev = readPaperAttemptHistory(paperId, existingFromResult);
+  const prev = readPaperAttemptHistory(paperId, existingFromResult, userId);
   const next = [...prev.filter((x) => x.ts !== record.ts), record].slice(-20);
   try {
-    localStorage.setItem(`${ENG_ATTEMPTS_PREFIX}${paperId}`, JSON.stringify(next));
+    localStorage.setItem(
+      scopedPaperKey(ENG_ATTEMPTS_PREFIX, paperId, userId),
+      JSON.stringify(next),
+    );
   } catch {
     // ignore
   }
   return next;
+}
+
+export function parseParagraphMarker(para: string): {
+  badgeText: string;
+  letter: string;
+  body: string;
+} | null {
+  const match = para.match(/^(\[([A-O])\][.)]?|([A-O])[.)])\s+([\s\S]*)$/);
+  if (!match) return null;
+  const letter = (match[2] || match[3] || '').toUpperCase();
+  if (!letter) return null;
+  return {
+    badgeText: match[1],
+    letter,
+    body: match[4],
+  };
 }
 
 export function buildWordUsageMap(

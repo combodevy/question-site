@@ -317,7 +317,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
   // Keyboard shortcuts (strictly guarded against inputs/textareas and open modals)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (finished || sheetOpen || anyModalOpen) return;
+      const ui = useUiStore.getState();
+      if (finished || sheetOpen || anyModalOpen || ui.dialog) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&

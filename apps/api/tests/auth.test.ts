@@ -262,4 +262,61 @@ describe('Auth routes & token revocation', () => {
         });
         expect(swB.status).toBe(401);
     });
+
+    it('preserves fresh cookies & vault on concurrent refresh rotation race and never evicts active sessions via revoked tokens', async () => {
+        const { db, app } = createTestContext();
+        cleanups.push(() => db.close());
+
+        const su = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'raceuser', password: 'Password123' },
+        });
+        expect(su.status).toBe(200);
+        const cookieDevice1 = su.setCookies.find((c) => c.startsWith('qs_refresh='))!.split(';')[0];
+
+        // Second device login
+        const loginDev2 = await reqJson(app, '/api/auth/login', {
+            method: 'POST',
+            body: { username: 'raceuser', password: 'Password123' },
+        });
+        expect(loginDev2.status).toBe(200);
+        const cookieDevice2 = loginDev2.setCookies
+            .find((c) => c.startsWith('qs_refresh='))!
+            .split(';')[0];
+
+        // Tab A on Device 1 rotates cookieDevice1 -> rotated1
+        const ref1 = await reqJson(app, '/api/auth/refresh', {
+            method: 'POST',
+            cookie: cookieDevice1,
+        });
+        expect(ref1.status).toBe(200);
+        const rotated1 = ref1.setCookies.find((c) => c.startsWith('qs_refresh='))!.split(';')[0];
+
+        // Tab B on Device 1 sends stale cookieDevice1 right after rotation
+        const staleRace = await reqJson(app, '/api/auth/refresh', {
+            method: 'POST',
+            cookie: cookieDevice1,
+        });
+        expect(staleRace.status).toBe(401);
+        expect(staleRace.json?.code).toBe('REFRESH_ROTATED');
+        // Must NOT wipe qs_refresh or qs_vault cookies
+        expect(staleRace.setCookies.length).toBe(0);
+
+        // Rotate Device 1 18 times in a row — must NOT evict Device 2's active session
+        let curCookie = rotated1;
+        for (let i = 0; i < 18; i++) {
+            const r = await reqJson(app, '/api/auth/refresh', {
+                method: 'POST',
+                cookie: curCookie,
+            });
+            expect(r.status).toBe(200);
+            curCookie = r.setCookies.find((c) => c.startsWith('qs_refresh='))!.split(';')[0];
+        }
+
+        const dev2Refresh = await reqJson(app, '/api/auth/refresh', {
+            method: 'POST',
+            cookie: cookieDevice2,
+        });
+        expect(dev2Refresh.status).toBe(200);
+    });
 });

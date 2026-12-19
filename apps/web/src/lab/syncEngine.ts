@@ -4,7 +4,7 @@ import {
   type LabSettings,
   type LabSyncMutation,
 } from '@qs/shared';
-import { ApiError, labSyncApi } from '@/lib/api';
+import { ApiError, getStoredToken, labSyncApi, parseJwtSub } from '@/lib/api';
 import {
   closeLabDb,
   getLabDb,
@@ -104,6 +104,7 @@ export class LabSyncEngine {
       this.db.meta.get('bankCursor'),
       this.db.meta.get('version'),
     ]);
+    if (this.destroyed) return;
     useLabSyncStore.getState().setStatus({
       pendingCount,
       cursor: typeof cursorMeta?.value === 'number' ? cursorMeta.value : 0,
@@ -257,6 +258,12 @@ export class LabSyncEngine {
 
   private async _doSyncNow(_opts?: { quiet?: boolean }): Promise<boolean> {
     if (this.destroyed) return false;
+    const currentToken = getStoredToken();
+    const tokenClaims = currentToken ? parseJwtSub(currentToken) : null;
+    if (tokenClaims && tokenClaims.id !== this.userId) {
+      return false;
+    }
+
     const syncStore = useLabSyncStore.getState();
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -271,10 +278,17 @@ export class LabSyncEngine {
         const batch = await this.db.outbox.orderBy('seq').limit(PUSH_BATCH_SIZE).toArray();
         if (!batch.length) break;
 
-        const res = await labSyncApi.push(batch.map((b) => b.mutation));
+        const res = await labSyncApi.push(
+          batch.map((b) => b.mutation),
+          this.userId,
+        );
+        if (this.destroyed) return false;
+
         const opsToRemove = res.results.map((r) => r.opId);
         if (opsToRemove.length) {
           await this.db.outbox.where('opId').anyOf(opsToRemove).delete();
+        } else {
+          break;
         }
       }
 
@@ -284,24 +298,36 @@ export class LabSyncEngine {
         this.db.meta.get('labCursor'),
         this.db.meta.get('bankCursor'),
       ]);
+      if (this.destroyed) return false;
       const curCursor = typeof cursorRow?.value === 'number' ? cursorRow.value : 0;
       const curBankCursor = typeof bankCursorRow?.value === 'number' ? bankCursorRow.value : 0;
 
-      const pull = await labSyncApi.pull(curCursor, curBankCursor);
+      const pull = await labSyncApi.pull(curCursor, curBankCursor, this.userId);
+      if (this.destroyed) return false;
       this.lastPullAt = Date.now();
 
       await this.db.transaction(
         'rw',
         [this.db.questions, this.db.history, this.db.flags, this.db.meta, this.db.outbox],
         async () => {
-          const stillPending = await this.db.outbox.toArray();
+          const stillPending = await this.db.outbox.orderBy('seq').toArray();
           const pendingFlagIds = new Set<string>();
           let hasPendingSettings = false;
+          let hasPendingClearHistory = false;
+          let hasPendingRestoreHidden = false;
+          let pendingHistoryEntries: LabHistoryEntry[] = [];
           for (const p of stillPending) {
             if (p.mutation.op === 'lab_set_flag') {
               pendingFlagIds.add(p.mutation.questionId);
             } else if (p.mutation.op === 'lab_update_settings') {
               hasPendingSettings = true;
+            } else if (p.mutation.op === 'lab_clear_history') {
+              hasPendingClearHistory = true;
+              pendingHistoryEntries = [];
+            } else if (p.mutation.op === 'lab_restore_hidden_mistakes') {
+              hasPendingRestoreHidden = true;
+            } else if (p.mutation.op === 'lab_append_history') {
+              pendingHistoryEntries.push(...p.mutation.entries);
             }
           }
 
@@ -322,7 +348,7 @@ export class LabSyncEngine {
             }
           }
 
-          if (pull.history.length > 0) {
+          if (!hasPendingClearHistory && pull.history.length > 0) {
             await this.db.history.bulkPut(
               pull.history.map((h) => ({
                 rid: h.rid,
@@ -340,12 +366,17 @@ export class LabSyncEngine {
             );
           }
 
+          if (pull.historyResetRequired && pendingHistoryEntries.length > 0) {
+            await this.db.history.bulkPut(pendingHistoryEntries);
+          }
+
           for (const f of pull.flags) {
             if (pendingFlagIds.has(f.questionId)) continue;
             await this.db.flags.put({
               questionId: f.questionId,
               starred: f.starred,
-              mistakeHidden: f.mistakeHidden,
+              mistakeHidden:
+                hasPendingRestoreHidden || hasPendingClearHistory ? false : f.mistakeHidden,
               updatedAt: f.updatedAt,
             });
           }
@@ -356,7 +387,7 @@ export class LabSyncEngine {
           if (pull.meta.bankName !== undefined) {
             await this.db.meta.put({ key: 'bankName', value: pull.meta.bankName });
           }
-          if (pull.meta.lastPracticeTime !== undefined) {
+          if (!hasPendingClearHistory && pull.meta.lastPracticeTime !== undefined) {
             await this.db.meta.put({ key: 'lastPracticeTime', value: pull.meta.lastPracticeTime });
           }
           if (!hasPendingSettings && pull.settings) {
@@ -365,14 +396,16 @@ export class LabSyncEngine {
         },
       );
 
+      if (this.destroyed) return false;
       const pendingCount = await this.db.outbox.count();
       const [cursorNow, bankCursorNow, versionNow] = await Promise.all([
         this.db.meta.get('labCursor'),
         this.db.meta.get('bankCursor'),
         this.db.meta.get('version'),
       ]);
+      if (this.destroyed) return false;
 
-      syncStore.setStatus({
+      useLabSyncStore.getState().setStatus({
         status: 'synced',
         pendingCount,
         lastSyncedAt: Date.now(),
@@ -381,12 +414,17 @@ export class LabSyncEngine {
         bankCursor: typeof bankCursorNow?.value === 'number' ? bankCursorNow.value : 0,
         version: typeof versionNow?.value === 'number' ? versionNow.value : 0,
       });
-      syncStore.bumpRevision();
+      useLabSyncStore.getState().bumpRevision();
       return true;
     } catch (err) {
+      if (this.destroyed) return false;
+      if (err instanceof ApiError && err.status === 409 && err.message === 'ACCOUNT_MISMATCH') {
+        return false;
+      }
       const pendingCount = await this.db.outbox.count().catch(() => 0);
+      if (this.destroyed) return false;
       if (err instanceof ApiError && err.status === 401) {
-        syncStore.setStatus({
+        useLabSyncStore.getState().setStatus({
           status: 'auth_expired',
           pendingCount,
           lastError: '登录凭证已过期，请重新登录后继续同步',
@@ -394,7 +432,7 @@ export class LabSyncEngine {
         return false;
       }
       const msg = err instanceof Error ? err.message : String(err);
-      syncStore.setStatus({
+      useLabSyncStore.getState().setStatus({
         status: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
         pendingCount,
         lastError: msg,
