@@ -71,8 +71,8 @@ export default defineConfig({
       filename: 'sw.js',
       includeAssets: [],
       manifest: {
-        name: '在线刷题系统 (Question Site)',
-        short_name: '刷题系统',
+        name: 'Question Bank',
+        short_name: 'Question Bank',
         start_url: '/index.html',
         display: 'standalone',
         background_color: '#F7F6F2',
