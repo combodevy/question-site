@@ -102,35 +102,8 @@ export const AuthGate: React.FC = () => {
         </div>
       </div>
 
-      <main className="max-w-4xl w-full mx-auto my-8 grid grid-cols-1 md:grid-cols-12 gap-8 items-center anim-page-in">
-        <div className="md:col-span-6 space-y-5 px-1">
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-ink leading-snug">
-            {bi('安静、专注，把每道错题都变成把握。', 'Quiet focus for deliberate practice and lasting recall.')}
-          </h1>
-          <p className="text-sm text-ink-muted leading-relaxed">
-            {bi(
-              '离线优先写入本机 IndexedDB，支持细粒度增量云端同步、SM-2 遗忘曲线调度、四六级/考研真题在线作答，以及自定义题库导入。',
-              'Local-first IndexedDB storage with fine-grained delta cloud sync, SM-2 spaced repetition, interactive CET-4/CET-6/Graduate past papers, and flexible bank import.',
-            )}
-          </p>
-          <div className="grid grid-cols-3 gap-3 pt-1">
-            <div className="p-3 rounded-xl bg-surface border border-line card-hover">
-              <div className="text-xs font-semibold text-ink">{bi('SM-2 调度', 'SM-2 Queue')}</div>
-              <div className="text-[11px] text-ink-muted mt-1">{bi('按日到期精准提醒', 'Daily due scheduling')}</div>
-            </div>
-            <div className="p-3 rounded-xl bg-surface border border-line card-hover">
-              <div className="text-xs font-semibold text-ink">{bi('多端同步', 'Delta Sync')}</div>
-              <div className="text-[11px] text-ink-muted mt-1">{bi('断网可刷题不丢进度', 'Outbox offline queue')}</div>
-            </div>
-            <div className="p-3 rounded-xl bg-surface border border-line card-hover">
-              <div className="text-xs font-semibold text-ink">{bi('英语真题', 'Past Papers')}</div>
-              <div className="text-[11px] text-ink-muted mt-1">{bi('选词 / 匹配 / 阅读联动', 'Synced split-pane reading')}</div>
-            </div>
-          </div>
-        </div>
-
-        <div className="md:col-span-6 space-y-3">
-          {savedAccounts.length > 0 && (
+      <main className="max-w-md w-full mx-auto my-8 space-y-3 anim-page-in">
+        {savedAccounts.length > 0 && (
             <div className="bg-surface border border-line rounded-2xl p-4 shadow-sm space-y-2.5 anim-slide-down" data-testid="auth-saved-accounts">
               <div className="text-xs font-semibold text-ink">{bi('快速切换已保存账号', 'Quick Sign-In')}</div>
               <div className="flex flex-wrap gap-2">
@@ -271,7 +244,6 @@ export const AuthGate: React.FC = () => {
               </a>
             </div>
           </div>
-        </div>
       </main>
 
       <footer className="max-w-5xl w-full mx-auto text-center text-[11px] text-ink-muted">
