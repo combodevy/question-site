@@ -1,4 +1,5 @@
 import {
+  UpsertQuestionDataSchema,
   countStemBlanks,
   formatFillAnswerDisplay,
   parseFillBlanks,
@@ -392,6 +393,15 @@ export function sanitizeImportedBank(
         }
         const copy: Record<string, unknown> = { ...(rawItem as Record<string, unknown>) };
 
+        if (sub.length > 200) {
+          recordInvalid(sub, chap, idx, copy, `科目名称过长（${sub.length} 字符，最多 200 字符）`);
+          return;
+        }
+        if (chap.length > 200) {
+          recordInvalid(sub, chap, idx, copy, `章节名称过长（${chap.length} 字符，最多 200 字符）`);
+          return;
+        }
+
         if (copy.q == null && copy.question != null) {
           copy.q = copy.question;
           autoFixed++;
@@ -622,6 +632,18 @@ export function sanitizeImportedBank(
           qObj._editedAt = copy._editedAt;
         }
         if (typeof copy.selfCheck === 'boolean') qObj.selfCheck = copy.selfCheck;
+
+        const syncContract = UpsertQuestionDataSchema.safeParse(qObj);
+        if (!syncContract.success) {
+          recordInvalid(
+            sub,
+            chap,
+            idx,
+            copy,
+            `不符合云端同步契约：${syncContract.error.issues[0]?.message || '字段格式无效'}`,
+          );
+          return;
+        }
 
         cleanedQs.push(qObj);
         flat.push(qObj);

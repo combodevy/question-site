@@ -20,7 +20,11 @@ import { useSyncStore } from '@/store/useSyncStore';
 import { useUiStore, type DefaultLimitPref, type ThemeMode } from '@/store/useUiStore';
 import { authApi, setStoredToken, syncApi, type BackupSummary, type SyncLogEntry } from '@/lib/api';
 import { exportBankJson } from '@/lib/parsers';
-import { getSyncEngine } from '@/sync/engine';
+import {
+  getSyncEngine,
+  validateBackupRestorePayload,
+  type QuarantinedOutboxOp,
+} from '@/sync/engine';
 import { useBi } from '@/i18n/useBi';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -57,8 +61,13 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
   const [pwOpen, setPwOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [restoringBackupId, setRestoringBackupId] = useState<number | null>(null);
-  const [logoutPendingModal, setLogoutPendingModal] = useState<{ count: number } | null>(null);
+  const [logoutPendingModal, setLogoutPendingModal] = useState<{
+    count: number | null;
+    unknown?: boolean;
+  } | null>(null);
   const [logoutSyncBusy, setLogoutSyncBusy] = useState(false);
+  const [quarantinedOps, setQuarantinedOps] = useState<QuarantinedOutboxOp[]>([]);
+  const [quarantineBusyId, setQuarantineBusyId] = useState<string | null>(null);
   const [oldPw, setOldPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [newPw2, setNewPw2] = useState('');
@@ -67,9 +76,14 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
   const loadCloudData = async () => {
     setLoadingCloud(true);
     try {
-      const [bRes, lRes] = await Promise.all([syncApi.listBackups(), syncApi.listLogs()]);
+      const [bRes, lRes, qOps] = await Promise.all([
+        syncApi.listBackups(),
+        syncApi.listLogs(),
+        getSyncEngine()?.getQuarantinedOps() ?? Promise.resolve([]),
+      ]);
       setBackups(bRes.backups || []);
       setLogs(lRes.logs || []);
+      setQuarantinedOps(qOps);
     } catch {
       // ignore if offline
     } finally {
@@ -80,6 +94,12 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
   useEffect(() => {
     void loadCloudData();
   }, []);
+
+  useEffect(() => {
+    void getSyncEngine()
+      ?.getQuarantinedOps()
+      .then((ops) => setQuarantinedOps(ops));
+  }, [sync.dataRevision]);
 
   const buildBackupPayload = (type: 'bank' | 'history') => {
     if (type === 'bank') {
@@ -122,26 +142,41 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
     const ok = await confirm({
       title: bi('从云端备份恢复', 'Restore Snapshot'),
       message: bi(
-        `恢复 ${b.type === 'bank' ? '题库' : '刷题记录'} 备份（#${b.id}）。系统会先核验目标快照，再为当前数据存一份保护备份后执行覆盖。确定继续吗？`,
-        `Restore ${b.type} snapshot #${b.id}? The target snapshot will be verified before backing up your current state and restoring.`,
+        `恢复 ${b.type === 'bank' ? '题库' : '刷题记录'} 备份（#${b.id}）。系统会先完整校验目标快照内容，再为当前数据存一份保护备份后执行覆盖。确定继续吗？`,
+        `Restore ${b.type} snapshot #${b.id}? The target snapshot will be fully validated before backing up your current state and restoring.`,
       ),
     });
     if (!ok) return;
     setRestoringBackupId(b.id);
     try {
-      // 1. Read and validate target snapshot BEFORE creating safety backup so retention never evicts it
+      // 1. Read and strictly validate target snapshot BEFORE creating safety backup or touching local DB (R3)
       const detail = await syncApi.getBackup(b.id);
-      if (!detail || typeof detail.payload !== 'object' || detail.payload === null) {
-        throw new Error(bi('目标快照内容损坏或为空，已中止恢复', 'Target snapshot is invalid or empty'));
+      const check = validateBackupRestorePayload(b.type, detail?.payload);
+      let allowEmpty = false;
+      if (!check.ok) {
+        if (check.needsEmptyConfirm) {
+          const confirmEmpty = await confirm({
+            title: bi('确认用空备份覆盖当前数据', 'Confirm Empty Backup Restore'),
+            message: bi(
+              `${check.error}。若继续执行，当前本地及云端数据将被清空（系统仍会先创建保护快照）。确定继续吗？`,
+              `${check.error}. Proceeding will clear existing data (a safety backup will still be created first). Continue?`,
+            ),
+            danger: true,
+          });
+          if (!confirmEmpty) return;
+          allowEmpty = true;
+        } else {
+          throw new Error(check.error);
+        }
       }
       // 2. Create safety backup while explicitly protecting target backup id
       await syncApi.createBackup(b.type, buildBackupPayload(b.type), b.id);
-      // 3. Apply restore locally and verify cloud sync outcome
+      // 3. Apply atomic local restore and confirm this restore's ops reached cloud (R3 & R6)
       const engine = getSyncEngine();
       if (!engine) {
         throw new Error(bi('同步引擎未就绪，请刷新后重试', 'Sync engine unavailable'));
       }
-      const res = await engine.restoreFromBackup(b.type, detail.payload);
+      const res = await engine.restoreFromBackup(b.type, detail.payload, { allowEmpty });
       if (res.synced) {
         pushToast(bi('云端快照已恢复并完成同步', 'Snapshot restored and synced'), 'success');
       } else {
@@ -162,28 +197,63 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
   };
 
   const handleRequestSignOut = async () => {
-    const livePending = (await getSyncEngine()?.getPendingCount()) ?? sync.pendingCount;
+    const engine = getSyncEngine();
+    const livePending = engine ? await engine.getPendingCount() : null;
+    if (livePending === null) {
+      setLogoutPendingModal({ count: null, unknown: true });
+      return;
+    }
     if (livePending > 0) {
-      setLogoutPendingModal({ count: livePending });
+      setLogoutPendingModal({ count: livePending, unknown: false });
       return;
     }
     const ok = await confirm({
       title: bi('退出登录', 'Sign Out'),
       message: bi('退出后会清空本机缓存，云端数据保留。', 'Clears local cache; cloud data stays intact.'),
     });
-    if (ok) void logout(true);
+    if (!ok) return;
+    const res = await logout(true, false, { requireEmptyOutbox: true });
+    if (!res.ok) {
+      setLogoutPendingModal({
+        count: res.pendingCount ?? null,
+        unknown: res.reason === 'OUTBOX_UNKNOWN',
+      });
+    }
   };
 
   const handleSyncThenSignOut = async () => {
     setLogoutSyncBusy(true);
     try {
-      const synced = await getSyncEngine()?.syncNow();
-      const remaining = (await getSyncEngine()?.getPendingCount()) ?? 0;
+      const engine = getSyncEngine();
+      if (!engine) {
+        setLogoutPendingModal({ count: null, unknown: true });
+        return;
+      }
+      const synced = await engine.syncNow();
+      const remaining = await engine.getPendingCount();
+      if (remaining === null) {
+        setLogoutPendingModal({ count: null, unknown: true });
+        pushToast(
+          bi(
+            '无法读取本机待同步队列状态，已阻止清空本机数据。你可以保留本机数据退出或重试。',
+            'Unable to read local sync queue. Choose Keep Local Data or retry.',
+          ),
+          'warning',
+        );
+        return;
+      }
       if (synced && remaining === 0) {
-        setLogoutPendingModal(null);
-        await logout(true);
+        const res = await logout(true, false, { requireEmptyOutbox: true });
+        if (res.ok) {
+          setLogoutPendingModal(null);
+        } else {
+          setLogoutPendingModal({
+            count: res.pendingCount ?? null,
+            unknown: res.reason === 'OUTBOX_UNKNOWN',
+          });
+        }
       } else {
-        setLogoutPendingModal({ count: Math.max(remaining, 1) });
+        setLogoutPendingModal({ count: Math.max(remaining, 1), unknown: false });
         pushToast(
           bi(
             '同步未完成（当前可能处于离线状态），你可以选择保留本机数据退出或稍后重试。',
@@ -631,6 +701,72 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
         )}
       </Card>
 
+      {/* Quarantined Legacy Outbox Ops Recovery Card (R5) */}
+      {quarantinedOps.length > 0 && (
+        <Card className="p-5 sm:p-6 border-amber-500/35 bg-amber-500/[0.04] space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-amber-800 dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4" />
+              <span>
+                {bi(
+                  `已隔离 ${quarantinedOps.length} 条格式异常的待同步项（其余同步正常）`,
+                  `${quarantinedOps.length} quarantined sync item(s) awaiting review`,
+                )}
+              </span>
+            </div>
+          </div>
+          <div className="space-y-2">
+            {quarantinedOps.map((item) => (
+              <div
+                key={item.opId}
+                className="p-3 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-medium text-ink">
+                    {item.op} ({item.opId.slice(0, 8)})
+                  </div>
+                  <div className="text-ink-muted">{item.reason}</div>
+                </div>
+                <div className="flex items-center gap-1.5 flex-shrink-0">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={quarantineBusyId === item.opId}
+                    onClick={async () => {
+                      setQuarantineBusyId(item.opId);
+                      try {
+                        const ok = await getSyncEngine()?.repairAndRetryQuarantinedOp(item.opId);
+                        pushToast(
+                          ok
+                            ? bi('已截断超长字段并重新同步成功', 'Repaired and synced')
+                            : bi('无法自动修复该项，请手动检查后清理', 'Could not auto-repair item'),
+                          ok ? 'success' : 'warning',
+                        );
+                        await loadCloudData();
+                      } finally {
+                        setQuarantineBusyId(null);
+                      }
+                    }}
+                  >
+                    {bi('自动修正并重试', 'Auto-fix & Retry')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={async () => {
+                      await getSyncEngine()?.dismissQuarantinedOp(item.opId);
+                      await loadCloudData();
+                    }}
+                  >
+                    {bi('移除提示', 'Dismiss')}
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
       {/* Danger Zone */}
       <Card className="p-5 sm:p-6 border-red-500/25">
         <div className="flex items-center gap-2 pb-4 border-b border-line text-sm font-semibold text-red-600 dark:text-red-400">
@@ -705,21 +841,30 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
 
       <AccountSwitcherModal open={switcherOpen} onClose={() => setSwitcherOpen(false)} />
 
-      {/* Unsynced Changes Sign-out Guard Modal */}
+      {/* Unsynced Changes / Unknown Queue Sign-out Guard Modal (R7) */}
       <Modal
         open={Boolean(logoutPendingModal)}
         onClose={() => {
           if (!logoutSyncBusy) setLogoutPendingModal(null);
         }}
-        title={bi('存在未上传的本地改动', 'Unsynced Local Changes')}
+        title={
+          logoutPendingModal?.unknown
+            ? bi('无法确认本机待同步状态', 'Local Sync Queue Unavailable')
+            : bi('存在未上传的本地改动', 'Unsynced Local Changes')
+        }
         size="sm"
       >
         <div className="space-y-4 text-xs text-ink">
           <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 leading-relaxed">
-            {bi(
-              `当前账号还有 ${logoutPendingModal?.count ?? 0} 项本地改动尚未上传到云端。若直接清空本地缓存，这些改动将永久丢失。`,
-              `You have ${logoutPendingModal?.count ?? 0} local change(s) not yet uploaded to the cloud. Clearing local data will permanently lose them.`,
-            )}
+            {logoutPendingModal?.unknown
+              ? bi(
+                  '当前无法读取本机离线队列状态。为避免误删尚未上传的改动，系统已禁止直接清空本机数据；你可以重试检查并同步，或保留本机数据退出。',
+                  'Unable to verify the local sync queue right now. Clearing local data is disabled to prevent data loss; retry syncing or keep local data.',
+                )
+              : bi(
+                  `当前账号还有 ${logoutPendingModal?.count ?? 0} 项本地改动尚未上传到云端。若直接清空本地缓存，这些改动将永久丢失。`,
+                  `You have ${logoutPendingModal?.count ?? 0} local change(s) not yet uploaded to the cloud. Clearing local data will permanently lose them.`,
+                )}
           </div>
           <div className="flex flex-col gap-2">
             <Button
@@ -729,7 +874,9 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
               disabled={logoutSyncBusy}
               onClick={() => void handleSyncThenSignOut()}
             >
-              {bi('先同步再退出', 'Sync & Sign Out')}
+              {logoutPendingModal?.unknown
+                ? bi('重试检查并同步', 'Retry Check & Sync')
+                : bi('先同步再退出', 'Sync & Sign Out')}
             </Button>
             <Button
               size="sm"
@@ -742,27 +889,29 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
             >
               {bi('保留本机数据并退出（下次登录继续上传）', 'Keep Local Data & Sign Out')}
             </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="text-red-500 hover:bg-red-500/10"
-              disabled={logoutSyncBusy}
-              onClick={async () => {
-                const reallyDrop = await confirm({
-                  title: bi('确认永久丢弃未同步改动', 'Discard Unsynced Changes'),
-                  message: bi(
-                    `确定放弃这 ${logoutPendingModal?.count ?? 0} 项未上传的本地改动并清空本机数据吗？此操作不可恢复。`,
-                    `Permanently discard ${logoutPendingModal?.count ?? 0} unsynced local change(s) and clear local data?`,
-                  ),
-                  danger: true,
-                });
-                if (!reallyDrop) return;
-                setLogoutPendingModal(null);
-                void logout(true);
-              }}
-            >
-              {bi('放弃未同步数据并清空退出', 'Discard Changes & Sign Out')}
-            </Button>
+            {!logoutPendingModal?.unknown && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="text-red-500 hover:bg-red-500/10"
+                disabled={logoutSyncBusy}
+                onClick={async () => {
+                  const reallyDrop = await confirm({
+                    title: bi('确认永久丢弃未同步改动', 'Discard Unsynced Changes'),
+                    message: bi(
+                      `确定放弃这 ${logoutPendingModal?.count ?? 0} 项未上传的本地改动并清空本机数据吗？此操作不可恢复。`,
+                      `Permanently discard ${logoutPendingModal?.count ?? 0} unsynced local change(s) and clear local data?`,
+                    ),
+                    danger: true,
+                  });
+                  if (!reallyDrop) return;
+                  setLogoutPendingModal(null);
+                  void logout(true);
+                }}
+              >
+                {bi('放弃未同步数据并清空退出', 'Discard Changes & Sign Out')}
+              </Button>
+            )}
           </div>
         </div>
       </Modal>

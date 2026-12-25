@@ -323,10 +323,11 @@ export function normalizeQuestion(
     let finalAns = type === 'fill' || type === 'qa' ? aText.trim() : aText.toUpperCase().trim();
     if ((type === 'mcq' || type === 'multi') && opts.length > 0 && cleanOpts.length < opts.length) {
         const remapped = remapChoiceOptionsAndAnswer(opts, aText, type, false);
-        if (remapped.ok) {
-            finalOpts = remapped.options;
-            finalAns = remapped.answer;
+        if (!remapped.ok) {
+            return null;
         }
+        finalOpts = remapped.options;
+        finalAns = remapped.answer;
     }
 
     const rawSub =
@@ -374,6 +375,240 @@ export function normalizeQuestion(
     }
     if (typeof r.selfCheck === 'boolean') out.selfCheck = r.selfCheck;
     return out;
+}
+
+export type StrictQuestionValidationResult =
+    | { ok: true; question: Question; autoFixed: boolean }
+    | { ok: false; error: string };
+
+const STRICT_TF_TRUE = new Set(['t', 'true', 'y', 'yes', '对', '正确', '是', '1', '√', '✓', '✔']);
+const STRICT_TF_FALSE = new Set(['f', 'false', 'n', 'no', '错', '错误', '否', '0', '×', '✕', '✖']);
+
+const STRICT_TYPE_ALIAS: Record<string, QuestionType> = {
+    mcq: 'mcq',
+    single: 'mcq',
+    singlechoice: 'mcq',
+    单选: 'mcq',
+    单选题: 'mcq',
+    multi: 'multi',
+    multiple: 'multi',
+    multiplechoice: 'multi',
+    多选: 'multi',
+    多选题: 'multi',
+    tf: 'tf',
+    judge: 'tf',
+    boolean: 'tf',
+    truefalse: 'tf',
+    判断: 'tf',
+    判断题: 'tf',
+    fill: 'fill',
+    blank: 'fill',
+    completion: 'fill',
+    填空: 'fill',
+    填空题: 'fill',
+    qa: 'qa',
+    essay: 'qa',
+    short: 'qa',
+    shortanswer: 'qa',
+    subjective: 'qa',
+    问答: 'qa',
+    问答题: 'qa',
+    简答: 'qa',
+    简答题: 'qa',
+    主观: 'qa',
+    主观题: 'qa',
+    论述: 'qa',
+    论述题: 'qa',
+};
+
+/**
+ * Strict question validator shared across Admin JSON/visual save, Admin API, and sync boundaries.
+ * Rejects missing IDs (when requireId=true), empty stems/answers, overlong subject/chapter/stem/answer,
+ * and any choice option compaction where the answer points to an empty or invalid slot.
+ */
+export function validateStrictQuestion(
+    raw: unknown,
+    opts?: {
+        requireId?: boolean;
+        strictLabels?: boolean;
+        defaultSub?: string;
+        defaultChap?: string;
+    }
+): StrictQuestionValidationResult {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return { ok: false, error: '题目条目必须是有效的 JSON 对象' };
+    }
+    const r = raw as Record<string, unknown>;
+    let autoFixed = false;
+
+    const rawId = typeof r.id === 'string' ? r.id.trim() : '';
+    if (opts?.requireId && !rawId) {
+        return { ok: false, error: '题目缺少有效的非空 id' };
+    }
+
+    const qRaw =
+        typeof r.q === 'string'
+            ? r.q
+            : typeof r.stem === 'string'
+              ? r.stem
+              : typeof r.question === 'string'
+                ? r.question
+                : typeof r.title === 'string'
+                  ? r.title
+                  : '';
+    const qText = qRaw.trim();
+    if (!qText) {
+        return { ok: false, error: '缺少题干内容 (q)' };
+    }
+    if (qText.length > 20000) {
+        return { ok: false, error: '题干过长（上限 20000 字符）' };
+    }
+
+    const rawTypeStr = typeof r.type === 'string' ? r.type.trim().toLowerCase() : '';
+    const type = STRICT_TYPE_ALIAS[rawTypeStr];
+    if (!type) {
+        return {
+            ok: false,
+            error: `无效或缺失的题型 "${String(r.type ?? '')}"（仅支持 mcq/multi/tf/fill/qa）`,
+        };
+    }
+    if (r.type !== type) autoFixed = true;
+
+    let rawAns = '';
+    if (typeof r.a === 'string') rawAns = r.a;
+    else if (typeof r.answer === 'string') rawAns = r.answer;
+    else if (typeof r.ans === 'string') rawAns = r.ans;
+    else if (typeof r.correct === 'string') rawAns = r.correct;
+    else if (typeof r.a === 'boolean') {
+        rawAns = r.a ? 'T' : 'F';
+        autoFixed = true;
+    } else if (typeof r.a === 'number') {
+        rawAns = String(r.a);
+    }
+    let aText = rawAns.trim();
+    if (!aText) {
+        return { ok: false, error: '缺少正确答案 (a)' };
+    }
+
+    let finalOpts: string[] = [];
+    if (type === 'mcq' || type === 'multi') {
+        let rawOpts: unknown[] | null = null;
+        if (Array.isArray(r.o)) rawOpts = r.o;
+        else if (Array.isArray(r.options)) rawOpts = r.options;
+        else if (Array.isArray(r.choices)) rawOpts = r.choices;
+        if (!rawOpts) {
+            return { ok: false, error: '选择题缺少选项数组 (o)' };
+        }
+        const remapped = remapChoiceOptionsAndAnswer(
+            rawOpts,
+            aText,
+            type,
+            opts?.strictLabels ?? true
+        );
+        if (!remapped.ok) {
+            return { ok: false, error: remapped.error };
+        }
+        finalOpts = remapped.options;
+        aText = remapped.answer;
+        if (remapped.autoFixed) autoFixed = true;
+    } else if (type === 'tf') {
+        const low = aText.toLowerCase();
+        if (STRICT_TF_TRUE.has(low)) {
+            if (aText !== 'T') autoFixed = true;
+            aText = 'T';
+        } else if (STRICT_TF_FALSE.has(low)) {
+            if (aText !== 'F') autoFixed = true;
+            aText = 'F';
+        } else {
+            return { ok: false, error: `判断题答案 "${aText}" 不是 T 或 F` };
+        }
+    } else if (type === 'fill') {
+        if (aText.length > 2000) {
+            return { ok: false, error: '填空题答案过长（上限 2000 字符）' };
+        }
+    }
+
+    if (aText.length > 20000) {
+        return { ok: false, error: '答案过长（上限 20000 字符）' };
+    }
+
+    const rawSub =
+        (typeof r.sub === 'string' && r.sub.trim()) ||
+        (typeof r.subject === 'string' && r.subject.trim()) ||
+        opts?.defaultSub ||
+        '';
+    if (!rawSub) {
+        return { ok: false, error: '缺少科目名称 (sub)' };
+    }
+    if (rawSub.length > 200) {
+        return { ok: false, error: `科目名称过长（${rawSub.length} 字符，上限 200 字符）` };
+    }
+    if (!isSafeKey(rawSub)) {
+        return { ok: false, error: `科目名称 "${rawSub}" 不合法` };
+    }
+
+    const rawChap =
+        (typeof r.chap === 'string' && r.chap.trim()) ||
+        (typeof r.chapter === 'string' && r.chapter.trim()) ||
+        opts?.defaultChap ||
+        '';
+    if (!rawChap) {
+        return { ok: false, error: '缺少章节名称 (chap)' };
+    }
+    if (rawChap.length > 200) {
+        return { ok: false, error: `章节名称过长（${rawChap.length} 字符，上限 200 字符）` };
+    }
+    if (!isSafeKey(rawChap)) {
+        return { ok: false, error: `章节名称 "${rawChap}" 不合法` };
+    }
+
+    const d =
+        (typeof r.d === 'string' && r.d) ||
+        (typeof r.desc === 'string' && r.desc) ||
+        (typeof r.analysis === 'string' && r.analysis) ||
+        (typeof r.explanation === 'string' && r.explanation) ||
+        '';
+
+    const candidate: Question = {
+        id: rawId || crypto.randomUUID(),
+        type,
+        q: qText,
+        o: finalOpts,
+        a: aText,
+        sub: rawSub,
+        chap: rawChap,
+        d,
+    };
+
+    if (r.media !== undefined) {
+        if (!Array.isArray(r.media)) {
+            return { ok: false, error: 'media 字段必须是数组' };
+        }
+        const parsedMedia = z.array(MediaItemSchema).safeParse(r.media);
+        if (!parsedMedia.success) {
+            return {
+                ok: false,
+                error: `media 字段无效：${parsedMedia.error.issues[0]?.message || '格式错误'}`,
+            };
+        }
+        if (parsedMedia.data.length > 0) candidate.media = parsedMedia.data;
+    }
+
+    if (typeof r.psg === 'string' && r.psg) candidate.psg = r.psg;
+    if (typeof r._editedAt === 'number' && Number.isFinite(r._editedAt)) {
+        candidate._editedAt = r._editedAt;
+    }
+    if (typeof r.selfCheck === 'boolean') candidate.selfCheck = r.selfCheck;
+
+    const schemaCheck = QuestionSchema.safeParse(candidate);
+    if (!schemaCheck.success) {
+        return {
+            ok: false,
+            error: schemaCheck.error.issues[0]?.message || '题目字段校验失败',
+        };
+    }
+
+    return { ok: true, question: schemaCheck.data, autoFixed };
 }
 
 export function questionFingerprint(q: {

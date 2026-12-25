@@ -312,6 +312,169 @@ describe('Legacy API compatibility, admin console & merged server-ops', () => {
         expect(JSON.stringify(fetchOldest.json?.payload)).toContain('q-1');
     });
 
+    it('R1 & R2: admin users-update-bank never implicitly deletes missing items, rejects invalid/duplicate/empty-option payloads atomically, and remaps valid sparse options', async () => {
+        const { db, app } = createTestContext();
+        cleanups.push(() => db.close());
+
+        const adminId = crypto.randomUUID();
+        const salt = generateSalt();
+        const hash = await hashPassword('AdminPass123!', salt);
+        db.prepare(
+            'INSERT INTO users (id, username, password_hash, salt, token_version) VALUES (?, ?, ?, ?, 1)'
+        ).run(adminId, 'admin', hash, salt);
+        const adminLogin = await reqJson(app, '/api/auth/login', {
+            method: 'POST',
+            body: { username: 'admin', password: 'AdminPass123!' },
+        });
+        const adminToken = adminLogin.json?.token as string;
+
+        const su = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'r1user', password: 'Password123' },
+        });
+        const userToken = su.json?.token as string;
+        const userId = (su.json?.user as { id: string }).id;
+
+        const q1 = { id: 'q1', type: 'mcq', sub: 'Math', chap: 'C1', q: '1+1=?', o: ['1', '2'], a: 'B', d: '' };
+        const q2 = { id: 'q2', type: 'mcq', sub: 'Math', chap: 'C1', q: '2+2=?', o: ['3', '4'], a: 'B', d: '' };
+        const initSave = await reqJson(app, '/api/save-question-set', {
+            method: 'POST',
+            token: userToken,
+            body: { name: 'R1Bank', questions: [q1, q2], skipQuestionsUpdate: false },
+        });
+        expect(initSave.status).toBe(200);
+        const setId = initSave.json?.setId as number;
+
+        const getDetails = async () => {
+            const res = await reqJson(app, `/api/admin/set-details?setId=${setId}`, { token: adminToken });
+            expect(res.status).toBe(200);
+            return {
+                version: (res.json?.bank_info as { version: number }).version,
+                questions: (res.json?.questions as Array<{ id: string; o: string[]; a: string }>) || [],
+            };
+        };
+
+        const d0 = await getDetails();
+        expect(d0.questions.map((x) => x.id).sort()).toEqual(['q1', 'q2']);
+
+        // 1. Submitting [] without explicitDeleteIds -> rejected (400), both questions preserved
+        const emptyRes = await reqJson(app, '/api/admin/users-update-bank', {
+            method: 'POST',
+            token: adminToken,
+            body: { userId, setId, name: 'R1Bank', expectedVersion: d0.version, questions: [] },
+        });
+        expect(emptyRes.status).toBe(400);
+        expect((await getDetails()).questions.map((x) => x.id).sort()).toEqual(['q1', 'q2']);
+
+        // 2. Submitting [{}] -> rejected (400), both questions preserved
+        const blankObjRes = await reqJson(app, '/api/admin/users-update-bank', {
+            method: 'POST',
+            token: adminToken,
+            body: { userId, setId, name: 'R1Bank', expectedVersion: d0.version, questions: [{}] },
+        });
+        expect(blankObjRes.status).toBe(400);
+        expect((await getDetails()).questions.map((x) => x.id).sort()).toEqual(['q1', 'q2']);
+
+        // 3. Submitting duplicate IDs -> rejected (400), nothing mutated
+        const dupRes = await reqJson(app, '/api/admin/users-update-bank', {
+            method: 'POST',
+            token: adminToken,
+            body: { userId, setId, name: 'R1Bank', expectedVersion: d0.version, questions: [q1, q1] },
+        });
+        expect(dupRes.status).toBe(400);
+        expect(dupRes.json?.code).toBe('DUPLICATE_QUESTION_ID');
+        expect((await getDetails()).questions.map((x) => x.id).sort()).toEqual(['q1', 'q2']);
+
+        // 4. R2: Submitting MCQ answer pointing to empty option B -> rejected (400), batch untouched
+        const emptyOptMcq = await reqJson(app, '/api/admin/users-update-bank', {
+            method: 'POST',
+            token: adminToken,
+            body: {
+                userId,
+                setId,
+                name: 'R1Bank',
+                expectedVersion: d0.version,
+                questions: [
+                    q1,
+                    { id: 'q2', type: 'mcq', sub: 'Math', chap: 'C1', q: '2+2=?', o: ['1', '', '4', '5'], a: 'B', d: '' },
+                ],
+            },
+        });
+        expect(emptyOptMcq.status).toBe(400);
+
+        // 5. R2: Submitting Multi answer AB pointing to empty option B -> rejected (400)
+        const emptyOptMulti = await reqJson(app, '/api/admin/users-update-bank', {
+            method: 'POST',
+            token: adminToken,
+            body: {
+                userId,
+                setId,
+                name: 'R1Bank',
+                expectedVersion: d0.version,
+                questions: [
+                    q1,
+                    { id: 'q2', type: 'multi', sub: 'Math', chap: 'C1', q: 'Pick', o: ['1', '', '4', '5'], a: 'AB', d: '' },
+                ],
+            },
+        });
+        expect(emptyOptMulti.status).toBe(400);
+
+        // 6. R1: Submitting only [q1] WITHOUT explicitDeleteIds -> q2 MUST NOT be deleted
+        const partialNoDel = await reqJson(app, '/api/admin/users-update-bank', {
+            method: 'POST',
+            token: adminToken,
+            body: {
+                userId,
+                setId,
+                name: 'R1Bank',
+                expectedVersion: d0.version,
+                questions: [{ ...q1, q: '1+1 equals?' }],
+            },
+        });
+        expect(partialNoDel.status).toBe(200);
+        const d1 = await getDetails();
+        expect(d1.questions.map((x) => x.id).sort()).toEqual(['q1', 'q2']);
+
+        // 7. R2 control: Valid sparse option C ("4") remaps to B ("4")
+        const validRemap = await reqJson(app, '/api/admin/users-update-bank', {
+            method: 'POST',
+            token: adminToken,
+            body: {
+                userId,
+                setId,
+                name: 'R1Bank',
+                expectedVersion: d1.version,
+                questions: [
+                    q1,
+                    { id: 'q2', type: 'mcq', sub: 'Math', chap: 'C1', q: '2+2=?', o: ['1', '', '4', '5'], a: 'C', d: '' },
+                ],
+            },
+        });
+        expect(validRemap.status).toBe(200);
+        const d2 = await getDetails();
+        const savedQ2 = d2.questions.find((x) => x.id === 'q2')!;
+        expect(savedQ2.o).toEqual(['1', '4', '5']);
+        expect(savedQ2.a).toBe('B');
+        expect(savedQ2.o[savedQ2.a.charCodeAt(0) - 65]).toBe('4');
+
+        // 8. R1 explicit delete: Passing explicitDeleteIds: ['q2'] removes ONLY q2
+        const explicitDel = await reqJson(app, '/api/admin/users-update-bank', {
+            method: 'POST',
+            token: adminToken,
+            body: {
+                userId,
+                setId,
+                name: 'R1Bank',
+                expectedVersion: d2.version,
+                questions: [q1],
+                explicitDeleteIds: ['q2'],
+            },
+        });
+        expect(explicitDel.status).toBe(200);
+        const d3 = await getDetails();
+        expect(d3.questions.map((x) => x.id)).toEqual(['q1']);
+    });
+
     it('F17: admin user-export includes Classic, English progress, and Science Lab learning data', async () => {
         const { db, app } = createTestContext();
         cleanups.push(() => db.close());

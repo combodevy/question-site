@@ -30,11 +30,11 @@ jobs:
       - name: API unit & integration tests (Vitest)
         run: npm run test:api
 
-      - name: Web unit tests (Vitest)
-        run: npm run test:web
-
       - name: Build production API & Web bundles
         run: npm run build:api && npm run build:web
+
+      - name: Web unit & built-artifact tests (Vitest)
+        run: npm run test:web
 
       - name: Syntax check (all JS modules + repo scripts)
         run: node scripts/ci-check.mjs

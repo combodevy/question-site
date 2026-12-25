@@ -11,7 +11,7 @@ export const HistoryEntrySchema = z.object({
 });
 export type HistoryEntry = z.infer<typeof HistoryEntrySchema>;
 
-const UpsertQuestionDataSchema = z.object({
+export const UpsertQuestionDataSchema = z.object({
     id: z.string().min(1),
     type: QuestionTypeSchema,
     q: z.string().max(20000),

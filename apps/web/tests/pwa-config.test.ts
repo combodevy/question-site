@@ -14,9 +14,10 @@ describe('VitePWA foreign-IP compatibility', () => {
 
   it('does not include admin.html or assets/admin-* in built sw.js precacheAndRoute manifest', () => {
     const swPath = path.join(WEB_ROOT, 'dist', 'sw.js');
-    if (!fs.existsSync(swPath)) {
-      return;
-    }
+    expect(
+      fs.existsSync(swPath),
+      'apps/web/dist/sw.js is missing — run `npm run build:web` before `npm run test:web`',
+    ).toBe(true);
     const swContent = fs.readFileSync(swPath, 'utf8');
     const match = swContent.match(/precacheAndRoute\(\s*(\[[\s\S]*?\])\s*,\s*\{/);
     expect(match).not.toBeNull();

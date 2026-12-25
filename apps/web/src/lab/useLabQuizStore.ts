@@ -360,10 +360,11 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
       for (const item of st.queue) {
         const ans = st.answers[item.instanceId];
         if (!ans || !ans.answered) continue;
+        // Deterministic rid per answered instance guarantees retry idempotency (R8)
+        const deterministicRid =
+          ans.historyRid || `${item.questionId}::${ans.recordedAt}::${item.instanceId}`;
         entries.push({
-          rid:
-            ans.historyRid ||
-            `${item.questionId}::${ans.recordedAt}::${Math.random().toString(36).slice(2, 6)}`,
+          rid: deterministicRid,
           id: item.questionId,
           r: ans.ok,
           t: ans.recordedAt || Date.now(),
@@ -377,9 +378,12 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
       }
       if (entries.length > 0) {
         const engine = getLabSyncEngine();
-        if (engine) {
-          await engine.appendHistory(entries);
+        if (!engine) {
+          // R8: Never silently drop history or clear snapshot when sync engine is unavailable
+          set({ submittingDelayed: false });
+          return false;
         }
+        await engine.appendHistory(entries);
       }
       clearUnfinishedLabSnapshot(st.userId);
       set({ delayedGraded: true, submittingDelayed: false, finished: true });

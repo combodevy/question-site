@@ -1,5 +1,11 @@
-import type { HistoryEntry, Question, SyncMutation } from '@qs/shared';
+import {
+  SyncMutationSchema,
+  type HistoryEntry,
+  type Question,
+  type SyncMutation,
+} from '@qs/shared';
 import { ApiError, getStoredToken, parseJwtSub, syncApi } from '@/lib/api';
+import { sanitizeImportedBank } from '@/lib/parsers';
 import {
   closeUserDb,
   getUserDb,
@@ -12,9 +18,151 @@ import { useSyncStore } from '@/store/useSyncStore';
 import { useUiStore } from '@/store/useUiStore';
 
 const BROADCAST_CHANNEL = 'qs_v2_sync';
-const PUSH_BATCH_SIZE = 400;
+const PUSH_BATCH_SIZE = 1000;
 const HISTORY_CHUNK_SIZE = 1000;
 const MAX_PUSH_BATCH_BYTES = 4 * 1024 * 1024;
+const QUARANTINED_OPS_META_KEY = 'quarantinedOps';
+
+export interface QuarantinedOutboxOp {
+  opId: string;
+  op: string;
+  reason: string;
+  mutation: unknown;
+  quarantinedAt: number;
+}
+
+export type BackupRestoreValidationResult =
+  | { ok: true; kind: 'bank'; questions: Question[] }
+  | {
+      ok: true;
+      kind: 'history';
+      history: HistoryEntry[];
+      starred: string[] | null;
+      hiddenMistakeIds: string[] | null;
+      lastPracticeTime: number | null | undefined;
+    }
+  | { ok: false; error: string; needsEmptyConfirm?: boolean };
+
+/**
+ * Validates a backup payload BEFORE touching local IndexedDB or cloud state (R3).
+ * Rejects malformed/corrupt questions, missing history array, invalid history records,
+ * and requires explicit `allowEmpty: true` before overwriting existing data with an empty backup.
+ */
+export function validateBackupRestorePayload(
+  type: 'bank' | 'history',
+  payload: unknown,
+  opts?: { allowEmpty?: boolean },
+): BackupRestoreValidationResult {
+  if (!payload || typeof payload !== 'object') {
+    return { ok: false, error: '备份内容无效或已损坏' };
+  }
+
+  if (type === 'bank') {
+    const sanitized = sanitizeImportedBank(payload);
+    if (sanitized.stats.ignored > 0 || sanitized.stats.invalidItems.length > 0) {
+      const first = sanitized.stats.invalidItems[0];
+      const detail = first ? `（首项 ${first.loc}：${first.reason}）` : '';
+      return {
+        ok: false,
+        error: `题库备份包含 ${sanitized.stats.ignored} 道无效题目${detail}，已中止恢复以保护现有题库`,
+      };
+    }
+
+    if (sanitized.questions.length === 0) {
+      if (!opts?.allowEmpty) {
+        return {
+          ok: false,
+          needsEmptyConfirm: true,
+          error: '该题库备份包含 0 道题目，恢复将清空当前全部题库，请单独确认后再执行',
+        };
+      }
+    }
+
+    return { ok: true, kind: 'bank', questions: sanitized.questions };
+  }
+
+  // History backup
+  if (Array.isArray(payload)) {
+    return { ok: false, error: '刷题记录备份格式无效：应为包含 history 数组的对象' };
+  }
+  const p = payload as Record<string, unknown>;
+  if (!Array.isArray(p.history)) {
+    return { ok: false, error: '刷题记录备份缺少 history 数组字段，已中止恢复以保护现有历史' };
+  }
+  if (p.starred !== undefined && !Array.isArray(p.starred)) {
+    return { ok: false, error: '刷题记录备份的 starred 字段格式无效' };
+  }
+  if (p.hiddenMistakeIds !== undefined && !Array.isArray(p.hiddenMistakeIds)) {
+    return { ok: false, error: '刷题记录备份的 hiddenMistakeIds 字段格式无效' };
+  }
+
+  const validHist: HistoryEntry[] = [];
+  for (let i = 0; i < p.history.length; i += 1) {
+    const h = p.history[i];
+    if (!h || typeof h !== 'object' || Array.isArray(h)) {
+      return { ok: false, error: `刷题记录备份第 ${i + 1} 条记录无效，已中止恢复` };
+    }
+    const r = h as Record<string, unknown>;
+    if (
+      typeof r.id !== 'string' ||
+      !r.id.trim() ||
+      typeof r.r !== 'boolean' ||
+      typeof r.t !== 'number' ||
+      !Number.isFinite(r.t)
+    ) {
+      return { ok: false, error: `刷题记录备份第 ${i + 1} 条缺少合法的 id / r / t 字段，已中止恢复` };
+    }
+    if (r.d !== undefined && (typeof r.d !== 'number' || !Number.isFinite(r.d) || r.d < 0)) {
+      return { ok: false, error: `刷题记录备份第 ${i + 1} 条的耗时字段 d 无效，已中止恢复` };
+    }
+    validHist.push({
+      rid: typeof r.rid === 'string' && r.rid.trim() ? r.rid.trim() : `${r.id}::${r.t}::${i}`,
+      id: r.id.trim(),
+      r: r.r,
+      t: r.t,
+      ...(typeof r.d === 'number' && r.d >= 0 ? { d: r.d } : {}),
+      ...(r.capped ? { capped: true } : {}),
+    });
+  }
+
+  const starred = Array.isArray(p.starred)
+    ? Array.from(
+        new Set(p.starred.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)),
+      )
+    : null;
+  const hiddenMistakeIds = Array.isArray(p.hiddenMistakeIds)
+    ? Array.from(
+        new Set(
+          p.hiddenMistakeIds.filter(
+            (x): x is string => typeof x === 'string' && x.trim().length > 0,
+          ),
+        ),
+      )
+    : null;
+
+  if (validHist.length === 0 && (!starred || starred.length === 0) && !opts?.allowEmpty) {
+    return {
+      ok: false,
+      needsEmptyConfirm: true,
+      error: '该刷题记录备份包含 0 条历史记录，恢复将清空当前刷题记录，请单独确认后再执行',
+    };
+  }
+
+  const lastPracticeTime =
+    p.lastPracticeTime === null ||
+    (typeof p.lastPracticeTime === 'number' && Number.isFinite(p.lastPracticeTime))
+      ? p.lastPracticeTime
+      : undefined;
+
+  return {
+    ok: true,
+    kind: 'history',
+    history: validHist,
+    starred,
+    hiddenMistakeIds,
+    lastPracticeTime,
+  };
+}
 
 function utf8ByteLength(str: string): number {
   if (typeof TextEncoder !== 'undefined') {
@@ -38,6 +186,7 @@ export class SyncEngine {
   private inFlightSync: Promise<boolean> | null = null;
   private lastPullAt = 0;
   private destroyed = false;
+  private writesPaused = false;
   private channel: BroadcastChannel | null = null;
   private onOnlineBound = () => {
     void this.syncNow();
@@ -101,13 +250,100 @@ export class SyncEngine {
     }
   }
 
-  async getPendingCount(): Promise<number> {
-    if (this.destroyed) return 0;
+  pauseWrites(): void {
+    this.writesPaused = true;
+    if (this.syncTimer) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+  }
+
+  resumeWrites(): void {
+    this.writesPaused = false;
+  }
+
+  private assertWritable(): void {
+    if (this.destroyed || this.writesPaused) {
+      throw new Error('同步引擎已暂停写入，请稍后重试');
+    }
+  }
+
+  /**
+   * Returns exact pending outbox count, or `null` when unavailable / query failed.
+   * Callers MUST NEVER treat `null` as zero (R7).
+   */
+  async getPendingCount(): Promise<number | null> {
+    if (this.destroyed) return null;
     try {
       return await this.db.outbox.count();
     } catch {
-      return 0;
+      return null;
     }
+  }
+
+  async getQuarantinedOps(): Promise<QuarantinedOutboxOp[]> {
+    if (this.destroyed) return [];
+    try {
+      const row = await this.db.meta.get(QUARANTINED_OPS_META_KEY);
+      return Array.isArray(row?.value) ? (row.value as QuarantinedOutboxOp[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async dismissQuarantinedOp(opId: string): Promise<void> {
+    if (this.destroyed) return;
+    const list = await this.getQuarantinedOps();
+    const next = list.filter((item) => item.opId !== opId);
+    await this.db.meta.put({ key: QUARANTINED_OPS_META_KEY, value: next });
+    await this.refreshMetaAndNotify();
+  }
+
+  async repairAndRetryQuarantinedOp(opId: string): Promise<boolean> {
+    this.assertWritable();
+    const list = await this.getQuarantinedOps();
+    const target = list.find((item) => item.opId === opId);
+    if (!target || !target.mutation || typeof target.mutation !== 'object') return false;
+    const raw = structuredClone(target.mutation) as Record<string, unknown>;
+    if (raw.op === 'upsert_question' && raw.question && typeof raw.question === 'object') {
+      const q = raw.question as Record<string, unknown>;
+      if (typeof q.sub === 'string' && q.sub.length > 200) q.sub = q.sub.slice(0, 200);
+      if (typeof q.chap === 'string' && q.chap.length > 200) q.chap = q.chap.slice(0, 200);
+      if (typeof q.q === 'string' && q.q.length > 20000) q.q = q.q.slice(0, 20000);
+      if (typeof q.a === 'string' && q.a.length > 20000) q.a = q.a.slice(0, 20000);
+    }
+    raw.opId = makeOpId();
+    const parsed = SyncMutationSchema.safeParse(raw);
+    if (!parsed.success) return false;
+    const now = Date.now();
+    await this.db.transaction('rw', this.db.outbox, this.db.meta, this.db.questions, async () => {
+      if (parsed.data.op === 'upsert_question') {
+        const existing = await this.db.questions.get(parsed.data.question.id);
+        if (existing) {
+          await this.db.questions.put({
+            ...existing,
+            sub: parsed.data.question.sub,
+            chap: parsed.data.question.chap,
+            q: parsed.data.question.q,
+            a: parsed.data.question.a,
+            updatedAt: now,
+          });
+        }
+      }
+      await this.db.outbox.add({
+        opId: parsed.data.opId,
+        op: parsed.data.op,
+        mutation: parsed.data,
+        createdAt: now,
+      });
+      await this.db.meta.put({
+        key: QUARANTINED_OPS_META_KEY,
+        value: list.filter((item) => item.opId !== opId),
+      });
+    });
+    await this.refreshMetaAndNotify();
+    this.broadcast();
+    return this.syncAndConfirmOps([parsed.data.opId]);
   }
 
   async refreshMetaAndNotify(): Promise<void> {
@@ -155,11 +391,43 @@ export class SyncEngine {
 
   async upsertQuestions(questions: Question[], useBaseVersion = false): Promise<void> {
     if (!questions.length) return;
+    this.assertWritable();
     const now = Date.now();
-    const mutations: SyncMutation[] = [];
+    const prepared: Array<{ q: Question; mutation: SyncMutation }> = [];
+
+    for (let i = 0; i < questions.length; i += 1) {
+      const q = questions[i];
+      const candidateMutation: SyncMutation = {
+        opId: makeOpId(),
+        op: 'upsert_question',
+        question: {
+          id: q.id,
+          type: q.type,
+          q: q.q,
+          o: q.o || [],
+          a: q.a,
+          sub: q.sub,
+          chap: q.chap,
+          d: q.d || '',
+          ...(q.media ? { media: q.media } : {}),
+          ...(q.psg ? { psg: q.psg } : {}),
+          ...(typeof q.selfCheck === 'boolean' ? { selfCheck: q.selfCheck } : {}),
+          _editedAt: q._editedAt ?? now,
+        },
+      };
+      const check = SyncMutationSchema.safeParse(candidateMutation);
+      if (!check.success) {
+        throw new Error(
+          `第 ${i + 1} 题不符合同步契约，已拒绝入队：${check.error.issues[0]?.message || '字段无效'}`,
+        );
+      }
+      prepared.push({ q, mutation: check.data });
+    }
 
     await this.db.transaction('rw', this.db.questions, this.db.outbox, async () => {
-      for (const q of questions) {
+      const finalMutations: SyncMutation[] = [];
+      for (const item of prepared) {
+        const { q } = item;
         const existing = await this.db.questions.get(q.id);
         const baseVersion = useBaseVersion && existing ? existing.version : undefined;
         const nextLocal: LocalQuestion = {
@@ -173,28 +441,14 @@ export class SyncEngine {
           _editedAt: q._editedAt ?? now,
         };
         await this.db.questions.put(nextLocal);
-        mutations.push({
-          opId: makeOpId(),
-          op: 'upsert_question',
-          ...(typeof baseVersion === 'number' ? { baseVersion } : {}),
-          question: {
-            id: q.id,
-            type: q.type,
-            q: q.q,
-            o: q.o || [],
-            a: q.a,
-            sub: q.sub,
-            chap: q.chap,
-            d: q.d || '',
-            ...(q.media ? { media: q.media } : {}),
-            ...(q.psg ? { psg: q.psg } : {}),
-            ...(typeof q.selfCheck === 'boolean' ? { selfCheck: q.selfCheck } : {}),
-            _editedAt: nextLocal._editedAt,
-          },
-        });
+        finalMutations.push(
+          typeof baseVersion === 'number' && item.mutation.op === 'upsert_question'
+            ? { ...item.mutation, baseVersion }
+            : item.mutation,
+        );
       }
       await this.db.outbox.bulkAdd(
-        mutations.map((m) => ({ opId: m.opId, op: m.op, mutation: m, createdAt: now })),
+        finalMutations.map((m) => ({ opId: m.opId, op: m.op, mutation: m, createdAt: now })),
       );
     });
 
@@ -420,6 +674,7 @@ export class SyncEngine {
 
   async updateHistoryEntry(rid: string, patch: { r: boolean }): Promise<void> {
     if (!rid) return;
+    this.assertWritable();
     const now = Date.now();
     let updated = false;
     await this.db.transaction('rw', this.db.history, this.db.outbox, async () => {
@@ -439,6 +694,33 @@ export class SyncEngine {
       await this.refreshMetaAndNotify();
       this.broadcast();
       this.schedulePush();
+    }
+  }
+
+  /**
+   * Compatibility helper for legacy unfinished quiz snapshots that predated `historyRid` (F10).
+   * Locates the most recent history entry for `questionId` (preferring an exact/near timestamp match)
+   * so self-override can update in-place instead of appending a duplicate record.
+   */
+  async findLatestHistoryRidForQuestion(
+    questionId: string,
+    nearTimestamp?: number,
+  ): Promise<string | null> {
+    if (this.destroyed || !questionId) return null;
+    try {
+      const rows = await this.db.history.where('id').equals(questionId).toArray();
+      if (!rows.length) return null;
+      if (typeof nearTimestamp === 'number' && Number.isFinite(nearTimestamp)) {
+        rows.sort(
+          (a, b) =>
+            Math.abs(a.t - nearTimestamp) - Math.abs(b.t - nearTimestamp) || b.t - a.t,
+        );
+        return rows[0]?.rid ?? null;
+      }
+      rows.sort((a, b) => b.t - a.t);
+      return rows[0]?.rid ?? null;
+    } catch {
+      return null;
     }
   }
 
@@ -548,6 +830,9 @@ export class SyncEngine {
   async renameSubject(oldSub: string, newSub: string): Promise<void> {
     const clean = newSub.trim();
     if (!clean || clean === oldSub) return;
+    if (clean.length > 200) {
+      throw new Error('科目名称不能超过 200 字符');
+    }
     const targets = await this.db.questions
       .filter((q) => q.deletedAt === null && q.sub === oldSub)
       .toArray();
@@ -559,6 +844,9 @@ export class SyncEngine {
   async renameChapter(sub: string, oldChap: string, newChap: string): Promise<void> {
     const clean = newChap.trim();
     if (!clean || clean === oldChap) return;
+    if (clean.length > 200) {
+      throw new Error('章节名称不能超过 200 字符');
+    }
     const targets = await this.db.questions
       .filter((q) => q.deletedAt === null && q.sub === sub && q.chap === oldChap)
       .toArray();
@@ -619,75 +907,219 @@ export class SyncEngine {
     this.schedulePush();
   }
 
+  /**
+   * Ensures every mutation in `opIds` has actually been pushed and acknowledged
+   * (removed from outbox). If an earlier in-flight sync was already past its push
+   * phase when these ops were enqueued, runs a fresh follow-up sync round (R6).
+   */
+  async syncAndConfirmOps(opIds: string[]): Promise<boolean> {
+    if (this.destroyed) return false;
+    if (!opIds.length) return this.syncNow();
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const ok = await this.syncNow();
+      if (this.destroyed) return false;
+      const remaining = await this.db.outbox.where('opId').anyOf(opIds).count();
+      if (remaining === 0) return ok;
+      if (!ok) return false;
+      // Earlier in-flight sync completed without pushing these newly enqueued ops -> loop once more
+    }
+
+    const stillRemaining = await this.db.outbox.where('opId').anyOf(opIds).count();
+    return stillRemaining === 0;
+  }
+
   async restoreFromBackup(
     type: 'bank' | 'history',
     payload: unknown,
+    opts?: { allowEmpty?: boolean },
   ): Promise<{ synced: boolean }> {
-    if (!payload || typeof payload !== 'object') {
-      throw new Error('备份内容无效或已损坏');
+    this.assertWritable();
+    const validated = validateBackupRestorePayload(type, payload, opts);
+    if (!validated.ok) {
+      throw new Error(validated.error);
     }
-    if (type === 'bank') {
-      const { sanitizeImportedBank } = await import('@/lib/parsers');
-      const { questions } = sanitizeImportedBank(payload);
-      await this.clearBank();
-      if (questions.length) {
-        await this.upsertQuestions(questions, false);
+
+    const now = Date.now();
+    const restoreOpIds: string[] = [];
+
+    if (validated.kind === 'bank') {
+      const mutations: SyncMutation[] = [{ opId: makeOpId(), op: 'clear_bank' }];
+      for (const q of validated.questions) {
+        const m: SyncMutation = {
+          opId: makeOpId(),
+          op: 'upsert_question',
+          question: {
+            id: q.id,
+            type: q.type,
+            q: q.q,
+            o: q.o || [],
+            a: q.a,
+            sub: q.sub,
+            chap: q.chap,
+            d: q.d || '',
+            ...(q.media ? { media: q.media } : {}),
+            ...(q.psg ? { psg: q.psg } : {}),
+            ...(typeof q.selfCheck === 'boolean' ? { selfCheck: q.selfCheck } : {}),
+            _editedAt: q._editedAt ?? now,
+          },
+        };
+        const checked = SyncMutationSchema.safeParse(m);
+        if (!checked.success) {
+          throw new Error(
+            `备份题目 "${q.id}" 不符合同步契约：${checked.error.issues[0]?.message || '格式无效'}`,
+          );
+        }
+        mutations.push(checked.data);
       }
-    } else if (type === 'history') {
-      const p = payload as Record<string, unknown>;
-      const rawHist = Array.isArray(p.history) ? p.history : [];
-      const validHist: HistoryEntry[] = [];
-      for (const h of rawHist) {
-        if (!h || typeof h !== 'object') continue;
-        const r = h as Record<string, unknown>;
-        if (typeof r.id !== 'string' || typeof r.r !== 'boolean' || typeof r.t !== 'number') continue;
-        validHist.push({
-          rid: typeof r.rid === 'string' && r.rid ? r.rid : `${r.id}::${r.t}`,
-          id: r.id,
-          r: r.r,
-          t: r.t,
-          ...(typeof r.d === 'number' && r.d >= 0 ? { d: r.d } : {}),
-          ...(r.capped ? { capped: true } : {}),
+
+      // Single atomic local IndexedDB transaction (R3)
+      await this.db.transaction('rw', this.db.questions, this.db.flags, this.db.outbox, async () => {
+        const activeIds = await this.db.questions
+          .filter((q) => q.deletedAt === null)
+          .primaryKeys();
+        if (activeIds.length) {
+          await this.db.questions.bulkDelete(activeIds);
+        }
+        const starred = await this.db.flags.filter((f) => f.starred).toArray();
+        for (const f of starred) {
+          await this.db.flags.put({ ...f, starred: false, updatedAt: now });
+        }
+
+        const localRows: LocalQuestion[] = validated.questions.map((q) => ({
+          ...q,
+          version: 1,
+          deletedAt: null,
+          deleteReason: null,
+          originalPath: undefined,
+          wasStarred: false,
+          updatedAt: now,
+          _editedAt: q._editedAt ?? now,
+        }));
+        if (localRows.length) {
+          await this.db.questions.bulkPut(localRows);
+        }
+
+        const outboxRows: OutboxEntry[] = mutations.map((m) => {
+          restoreOpIds.push(m.opId);
+          return { opId: m.opId, op: m.op, mutation: m, createdAt: now };
         });
-      }
+        await this.db.outbox.bulkAdd(outboxRows);
+      });
+    } else {
+      let maxT = 0;
+      for (const e of validated.history) if (e.t > maxT) maxT = e.t;
+      const nextLastPractice =
+        validated.history.length > 0
+          ? Math.max(
+              maxT,
+              typeof validated.lastPracticeTime === 'number' ? validated.lastPracticeTime : 0,
+            )
+          : (validated.lastPracticeTime ?? null);
 
-      await this.clearHistory();
-      if (validHist.length) {
-        await this.appendHistory(validHist);
-      }
+      // Single atomic local IndexedDB transaction (R3)
+      await this.db.transaction(
+        'rw',
+        this.db.history,
+        this.db.flags,
+        this.db.meta,
+        this.db.outbox,
+        async () => {
+          const mutations: SyncMutation[] = [{ opId: makeOpId(), op: 'clear_history' }];
 
-      // Replace semantics when `starred` array is explicitly present (including empty `[]`);
-      // preserve existing stars when omitted in legacy backups.
-      if (Array.isArray(p.starred)) {
-        const targetStarred = new Set(
-          p.starred.filter((x): x is string => typeof x === 'string' && x.length > 0),
-        );
-        const currentStarredRows = await this.db.flags.filter((f) => f.starred).toArray();
-        const currentStarredSet = new Set(currentStarredRows.map((f) => f.questionId));
-        const toUnstar = currentStarredRows
-          .map((f) => f.questionId)
-          .filter((qid) => !targetStarred.has(qid));
-        const toStar = Array.from(targetStarred).filter((qid) => !currentStarredSet.has(qid));
-        if (toUnstar.length) {
-          await this.setFlagsBatch(toUnstar, { starred: false });
-        }
-        if (toStar.length) {
-          await this.setFlagsBatch(toStar, { starred: true });
-        }
-      }
+          await this.db.history.clear();
+          const hiddenFlags = await this.db.flags.filter((f) => f.mistakeHidden).toArray();
+          for (const f of hiddenFlags) {
+            await this.db.flags.put({ ...f, mistakeHidden: false, updatedAt: now });
+          }
+          await this.db.meta.put({ key: 'lastPracticeTime', value: nextLastPractice });
 
-      if (Array.isArray(p.hiddenMistakeIds)) {
-        const hiddenIds = Array.from(
-          new Set(
-            p.hiddenMistakeIds.filter((x): x is string => typeof x === 'string' && x.length > 0),
-          ),
-        );
-        if (hiddenIds.length) {
-          await this.setFlagsBatch(hiddenIds, { mistakeHidden: true });
-        }
-      }
+          if (validated.history.length) {
+            await this.db.history.bulkPut(validated.history);
+            for (let i = 0; i < validated.history.length; i += HISTORY_CHUNK_SIZE) {
+              mutations.push({
+                opId: makeOpId(),
+                op: 'append_history',
+                entries: validated.history.slice(i, i + HISTORY_CHUNK_SIZE),
+                lastPracticeTime: nextLastPractice,
+              });
+            }
+          }
+
+          if (validated.starred !== null) {
+            const targetStarred = new Set(validated.starred);
+            const currentStarredRows = await this.db.flags.filter((f) => f.starred).toArray();
+            const currentStarredSet = new Set(currentStarredRows.map((f) => f.questionId));
+            const toUnstar = currentStarredRows
+              .map((f) => f.questionId)
+              .filter((qid) => !targetStarred.has(qid));
+            const toStar = Array.from(targetStarred).filter((qid) => !currentStarredSet.has(qid));
+
+            for (const qid of toUnstar) {
+              const existing = await this.db.flags.get(qid);
+              await this.db.flags.put({
+                questionId: qid,
+                starred: false,
+                mistakeHidden: existing?.mistakeHidden ?? false,
+                updatedAt: now,
+              });
+              mutations.push({
+                opId: makeOpId(),
+                op: 'set_flag',
+                questionId: qid,
+                starred: false,
+                updatedAt: now,
+              });
+            }
+            for (const qid of toStar) {
+              const existing = await this.db.flags.get(qid);
+              await this.db.flags.put({
+                questionId: qid,
+                starred: true,
+                mistakeHidden: existing?.mistakeHidden ?? false,
+                updatedAt: now,
+              });
+              mutations.push({
+                opId: makeOpId(),
+                op: 'set_flag',
+                questionId: qid,
+                starred: true,
+                updatedAt: now,
+              });
+            }
+          }
+
+          if (validated.hiddenMistakeIds && validated.hiddenMistakeIds.length > 0) {
+            for (const qid of validated.hiddenMistakeIds) {
+              const existing = await this.db.flags.get(qid);
+              await this.db.flags.put({
+                questionId: qid,
+                starred: existing?.starred ?? false,
+                mistakeHidden: true,
+                updatedAt: now,
+              });
+              mutations.push({
+                opId: makeOpId(),
+                op: 'set_flag',
+                questionId: qid,
+                mistakeHidden: true,
+                updatedAt: now,
+              });
+            }
+          }
+
+          const outboxRows: OutboxEntry[] = mutations.map((m) => {
+            restoreOpIds.push(m.opId);
+            return { opId: m.opId, op: m.op, mutation: m, createdAt: now };
+          });
+          await this.db.outbox.bulkAdd(outboxRows);
+        },
+      );
     }
-    const synced = await this.syncNow();
+
+    await this.refreshMetaAndNotify();
+    this.broadcast();
+    const synced = await this.syncAndConfirmOps(restoreOpIds);
     return { synced };
   }
 
@@ -796,14 +1228,57 @@ export class SyncEngine {
         });
       }
 
-      // 1. Push Outbox in count- and byte-bounded batches
+      // 1. Push Outbox in count- and byte-bounded batches, quarantining any legacy invalid ops
+      //    so they never permanently head-of-line block subsequent healthy mutations (R5).
       while (!this.destroyed) {
         const candidates = await this.db.outbox.orderBy('seq').limit(PUSH_BATCH_SIZE).toArray();
         if (!candidates.length) break;
 
+        const invalidOps: QuarantinedOutboxOp[] = [];
+        const validCandidates: OutboxEntry[] = [];
+        for (const item of candidates) {
+          const parsed = SyncMutationSchema.safeParse(item.mutation);
+          if (!parsed.success) {
+            invalidOps.push({
+              opId: item.opId,
+              op: item.op,
+              reason: parsed.error.issues[0]?.message || '不符合云端同步契约',
+              mutation: item.mutation,
+              quarantinedAt: Date.now(),
+            });
+          } else {
+            validCandidates.push({ ...item, mutation: parsed.data });
+          }
+        }
+
+        if (invalidOps.length > 0) {
+          await this.db.transaction('rw', this.db.outbox, this.db.meta, async () => {
+            const existingRow = await this.db.meta.get(QUARANTINED_OPS_META_KEY);
+            const existingList = Array.isArray(existingRow?.value)
+              ? (existingRow.value as QuarantinedOutboxOp[])
+              : [];
+            const seen = new Set(existingList.map((x) => x.opId));
+            const merged = [
+              ...existingList,
+              ...invalidOps.filter((x) => !seen.has(x.opId)),
+            ].slice(-50);
+            await this.db.meta.put({ key: QUARANTINED_OPS_META_KEY, value: merged });
+            await this.db.outbox.where('opId').anyOf(invalidOps.map((x) => x.opId)).delete();
+          });
+          if (!opts?.quiet && !this.destroyed) {
+            useUiStore
+              .getState()
+              .pushToast(
+                `已隔离 ${invalidOps.length} 条格式异常的历史同步项（保留原内容，可在账户页修复或清理），其余改动已继续同步`,
+                'warning',
+              );
+          }
+          if (!validCandidates.length) continue;
+        }
+
         const batch: OutboxEntry[] = [];
         let batchBytes = 64;
-        for (const item of candidates) {
+        for (const item of validCandidates) {
           const itemBytes = utf8ByteLength(JSON.stringify(item.mutation)) + 2;
           if (batch.length > 0 && batchBytes + itemBytes > MAX_PUSH_BATCH_BYTES) break;
           batch.push(item);
@@ -1000,6 +1475,9 @@ export class SyncEngine {
         version: typeof versionNow === 'number' ? versionNow : 0,
       });
       useSyncStore.getState().bumpRevision();
+      if (pendingCount > 0 && !this.writesPaused) {
+        this.schedulePush();
+      }
       return true;
     } catch (err) {
       if (this.destroyed) return false;

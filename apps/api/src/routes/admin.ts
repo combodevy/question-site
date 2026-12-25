@@ -7,6 +7,7 @@ import {
     countDueQuestions,
     normalizeQuestion,
     questionFingerprint,
+    validateStrictQuestion,
 } from '@qs/shared';
 import {
     MAX_AUTH_BYTES,
@@ -917,12 +918,53 @@ export function createAdminRouter(): Hono<AppEnv> {
             return c.json({ error: 'Missing required parameters' }, 400);
         }
 
-        const hasExplicitDeletes = Array.isArray(explicitDeleteIds);
-        const deleteIdSet = new Set(
-            hasExplicitDeletes
-                ? explicitDeleteIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
-                : []
-        );
+        if (explicitDeleteIds !== undefined && !Array.isArray(explicitDeleteIds)) {
+            return c.json({ error: 'explicitDeleteIds 必须是题目 ID 数组', code: 'INVALID_DELETE_IDS' }, 400);
+        }
+
+        const deleteIdSet = new Set<string>();
+        if (Array.isArray(explicitDeleteIds)) {
+            for (const rawId of explicitDeleteIds) {
+                if (typeof rawId !== 'string' || !rawId.trim()) {
+                    return c.json({ error: 'explicitDeleteIds 包含无效 ID', code: 'INVALID_DELETE_IDS' }, 400);
+                }
+                deleteIdSet.add(rawId.trim());
+            }
+        }
+
+        // Strict atomic validation BEFORE touching database: reject empty/invalid questions,
+        // missing IDs, duplicate IDs, overlong fields, or invalid choice option remaps.
+        const validatedQuestions: NonNullable<ReturnType<typeof normalizeQuestion>>[] = [];
+        const seenIds = new Set<string>();
+        for (let idx = 0; idx < questions.length; idx += 1) {
+            const checked = validateStrictQuestion(questions[idx], {
+                requireId: true,
+                strictLabels: true,
+            });
+            if (!checked.ok) {
+                return c.json(
+                    {
+                        error: `第 ${idx + 1} 题校验失败：${checked.error}`,
+                        code: 'INVALID_QUESTION',
+                        index: idx,
+                    },
+                    400
+                );
+            }
+            if (seenIds.has(checked.question.id)) {
+                return c.json(
+                    {
+                        error: `第 ${idx + 1} 题 ID "${checked.question.id}" 与前面的题目重复，已拒绝整批保存`,
+                        code: 'DUPLICATE_QUESTION_ID',
+                        index: idx,
+                        questionId: checked.question.id,
+                    },
+                    400
+                );
+            }
+            seenIds.add(checked.question.id);
+            validatedQuestions.push(checked.question);
+        }
 
         const now = Date.now();
         const txOutcome = rawDb.transaction(() => {
@@ -958,6 +1000,20 @@ export function createAdminRouter(): Hono<AppEnv> {
                 };
             }
 
+            const existingActive = rawDb
+                .prepare(
+                    'SELECT id FROM v2_questions WHERE user_id = ? AND deleted_at IS NULL AND purged = 0'
+                )
+                .all(targetUid) as Array<{ id: string }>;
+
+            if (validatedQuestions.length === 0 && deleteIdSet.size === 0 && existingActive.length > 0) {
+                return {
+                    status: 400 as const,
+                    error: '提交了空题目列表且未明确指定待删除 ID，已拒绝整批保存以防止误删现有题库',
+                    code: 'EMPTY_QUESTIONS_REJECTED',
+                };
+            }
+
             const nextSeq = meta.sync_seq + 1;
             const nextVersion = meta.version + 1;
 
@@ -986,16 +1042,11 @@ export function createAdminRouter(): Hono<AppEnv> {
             );
 
             const keptIds = new Set<string>();
-            for (const raw of questions) {
-                const q = normalizeQuestion(raw);
-                if (!q) continue;
-                let qid = q.id;
-                if (keptIds.has(qid)) qid = `${qid}::dup::${keptIds.size}`;
-                keptIds.add(qid);
-
+            for (const q of validatedQuestions) {
+                keptIds.add(q.id);
                 upsertQ.run(
                     targetUid,
-                    qid,
+                    q.id,
                     q.sub,
                     q.chap,
                     q.type,
@@ -1012,12 +1063,7 @@ export function createAdminRouter(): Hono<AppEnv> {
                 );
             }
 
-            // 仅在版本校验通过后，将管理员明确删除（或全量列表中移除）的题目标记 purged = 1
-            const existingActive = rawDb
-                .prepare(
-                    'SELECT id FROM v2_questions WHERE user_id = ? AND deleted_at IS NULL AND purged = 0'
-                )
-                .all(targetUid) as Array<{ id: string }>;
+            // 服务端默认绝不隐式删除缺项：仅当管理员明确传入 explicitDeleteIds 且不在本次保留列表内时，才标记 purged = 1
             const markPurged = rawDb.prepare(
                 `UPDATE v2_questions
                  SET purged = 1, deleted_at = ?, version = version + 1, updated_at = ?, sync_seq = ?
@@ -1030,7 +1076,7 @@ export function createAdminRouter(): Hono<AppEnv> {
             );
             for (const row of existingActive) {
                 if (keptIds.has(row.id)) continue;
-                if (hasExplicitDeletes && !deleteIdSet.has(row.id)) continue;
+                if (!deleteIdSet.has(row.id)) continue;
                 markPurged.run(now, now, nextSeq, targetUid, row.id);
                 clearStarFlag.run(now, nextSeq, targetUid, row.id);
             }

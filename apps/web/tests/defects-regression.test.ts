@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SyncMutationSchema,
   normalizeQuestion,
+  validateStrictQuestion,
   type HistoryEntry,
   type LabHistoryEntry,
   type Question,
+  type SyncMutation,
 } from '@qs/shared';
 import { areQuestionsContentEqual, sanitizeImportedBank } from '../src/lib/parsers';
 import {
@@ -19,11 +21,21 @@ import {
   pauseEnglishClock,
   startEnglishClock,
 } from '../src/lib/englishUtils';
+import {
+  parseRawQuestionsJson,
+  reconcileAdminSaveResponse,
+} from '../src/admin/bankEditorHelpers';
 import { deleteUserDb } from '../src/db';
-import { SyncEngine } from '../src/sync/engine';
-import { syncApi } from '../src/lib/api';
+import {
+  SyncEngine,
+  startSyncEngine,
+  stopSyncEngine,
+  validateBackupRestorePayload,
+} from '../src/sync/engine';
+import { authApi, syncApi } from '../src/lib/api';
 import { deleteLabDb } from '../src/lab/db';
-import { LabSyncEngine } from '../src/lab/syncEngine';
+import { LabSyncEngine, startLabSyncEngine, stopLabSyncEngine } from '../src/lab/syncEngine';
+import { useAuthStore } from '../src/store/useAuthStore';
 import {
   clearUnfinishedQuizSnapshot,
   readUnfinishedQuizSnapshot,
@@ -35,7 +47,7 @@ import {
   useLabQuizStore,
 } from '../src/lab/useLabQuizStore';
 
-describe('18-defect audit regressions (F03, F05, F06, F08, F09, F10, F14, F15, F16, F18)', () => {
+describe('Audit regressions (F03–F18 & R1–R8)', () => {
   const uid = 'defect-reg-user';
   let engine: SyncEngine;
   let labEngine: LabSyncEngine;
@@ -49,6 +61,8 @@ describe('18-defect audit regressions (F03, F05, F06, F08, F09, F10, F14, F15, F
   });
 
   afterEach(async () => {
+    stopSyncEngine();
+    stopLabSyncEngine();
     engine.destroy();
     labEngine.destroy();
     await deleteUserDb(uid);
@@ -163,13 +177,16 @@ describe('18-defect audit regressions (F03, F05, F06, F08, F09, F10, F14, F15, F
     expect((await engine.db.flags.get('q1'))?.starred).toBe(true);
     expect((await engine.db.flags.get('q2'))?.starred).toBe(false);
 
-    // Case 2: starred: [] clears all stars
-    await engine.restoreFromBackup('history', { history: [], starred: [] });
+    // Case 2: starred: [] clears all stars (explicit empty backup requires allowEmpty: true)
+    await expect(
+      engine.restoreFromBackup('history', { history: [], starred: [] }),
+    ).rejects.toThrow(/0 条历史记录/);
+    await engine.restoreFromBackup('history', { history: [], starred: [] }, { allowEmpty: true });
     expect((await engine.db.flags.get('q1'))?.starred).toBe(false);
 
     // Case 3: legacy backup without starred field preserves existing star
     await engine.setFlag('q1', { starred: true });
-    await engine.restoreFromBackup('history', { history: [] });
+    await engine.restoreFromBackup('history', { history: [] }, { allowEmpty: true });
     expect((await engine.db.flags.get('q1'))?.starred).toBe(true);
   });
 
@@ -329,5 +346,367 @@ describe('18-defect audit regressions (F03, F05, F06, F08, F09, F10, F14, F15, F
     expect(getEnglishClockElapsedSec(clock, 23_000)).toBe(10);
     clock = startEnglishClock(clock, 23_000);
     expect(getEnglishClockElapsedSec(clock, 25_000)).toBe(12);
+  });
+
+  it('R1 & R2: normalizeQuestion, validateStrictQuestion, and parseRawQuestionsJson reject empty-option targets, [{}], and duplicate IDs', () => {
+    // R2: normalizeQuestion must return null (NOT compacted options + stale 'B') when answer hits empty slot
+    expect(
+      normalizeQuestion({
+        id: 'r2-bad',
+        type: 'mcq',
+        q: '2+2=?',
+        o: ['1', '', '4', '5'],
+        a: 'B',
+        sub: 'Math',
+        chap: 'C1',
+      }),
+    ).toBeNull();
+    expect(
+      normalizeQuestion({
+        id: 'r2-bad-multi',
+        type: 'multi',
+        q: 'Pick',
+        o: ['1', '', '4', '5'],
+        a: 'AB',
+        sub: 'Math',
+        chap: 'C1',
+      }),
+    ).toBeNull();
+
+    // Control: valid C ("4") remaps to B ("4")
+    const strictOk = validateStrictQuestion(
+      { id: 'r2-ok', type: 'mcq', q: '2+2=?', o: ['1', '', '4', '5'], a: 'C', sub: 'Math', chap: 'C1' },
+      { requireId: true, strictLabels: true },
+    );
+    expect(strictOk.ok).toBe(true);
+    if (strictOk.ok) {
+      expect(strictOk.question.o).toEqual(['1', '4', '5']);
+      expect(strictOk.question.a).toBe('B');
+      expect(strictOk.question.o[strictOk.question.a.charCodeAt(0) - 65]).toBe('4');
+    }
+
+    // R1: Raw JSON parser rejects [{}], missing id, duplicate ids, empty-option answers
+    expect(parseRawQuestionsJson('[{}]').ok).toBe(false);
+    expect(
+      parseRawQuestionsJson(
+        JSON.stringify([
+          { id: 'dup', type: 'tf', sub: 'S', chap: 'C', q: 'Q1', o: [], a: 'T' },
+          { id: 'dup', type: 'tf', sub: 'S', chap: 'C', q: 'Q2', o: [], a: 'F' },
+        ]),
+      ).ok,
+    ).toBe(false);
+    expect(
+      parseRawQuestionsJson(
+        JSON.stringify([
+          { id: 'q1', type: 'mcq', sub: 'S', chap: 'C', q: 'Q1', o: ['1', '', '4', '5'], a: 'B' },
+        ]),
+      ).ok,
+    ).toBe(false);
+  });
+
+  it('R3: restoreFromBackup rejects invalid/missing-field/unconfirmed-empty backups without touching existing DB, flags, or outbox', async () => {
+    await engine.upsertQuestions([
+      { id: 'keep-1', type: 'tf', sub: 'S', chap: 'C', q: 'Existing Q', o: [], a: 'T', d: '' },
+    ]);
+    await engine.setFlag('keep-1', { starred: true });
+    await engine.appendHistory([{ rid: 'hist-keep', id: 'keep-1', r: true, t: 1700000000000 }]);
+    const outboxBefore = await engine.db.outbox.count();
+
+    // 1. Bank backup containing 1 invalid question (answer points to empty option)
+    await expect(
+      engine.restoreFromBackup('bank', {
+        S: { C: [{ id: 'bad1', type: 'mcq', q: '2+2=?', o: ['1', '', '4', '5'], a: 'B' }] },
+      }),
+    ).rejects.toThrow(/无效题目/);
+
+    // 2. History backup missing `history` field entirely
+    await expect(engine.restoreFromBackup('history', { starred: ['keep-1'] })).rejects.toThrow(
+      /缺少 history 数组/,
+    );
+
+    // 3. Empty bank backup without explicit allowEmpty confirmation
+    const emptyCheck = validateBackupRestorePayload('bank', {});
+    expect(emptyCheck.ok).toBe(false);
+    if (!emptyCheck.ok) expect(emptyCheck.needsEmptyConfirm).toBe(true);
+    await expect(engine.restoreFromBackup('bank', {})).rejects.toThrow(/0 道题目/);
+
+    // Existing questions, history, starred flags, and outbox MUST remain 100% untouched
+    expect((await engine.db.questions.toArray()).map((q) => q.id)).toEqual(['keep-1']);
+    expect((await engine.db.flags.get('keep-1'))?.starred).toBe(true);
+    expect((await engine.db.history.toArray()).map((h) => h.rid)).toEqual(['hist-keep']);
+    expect(await engine.db.outbox.count()).toBe(outboxBefore);
+  });
+
+  it('R4: reconcileAdminSaveResponse ignores responses for switched users and preserves newer concurrent drafts', () => {
+    const qA1: Question = { id: 'a1', type: 'tf', sub: 'S', chap: 'C', q: 'A1', o: [], a: 'T', d: '' };
+    const snapshot = {
+      userId: 'user-A',
+      setId: 101,
+      loadSeq: 1,
+      draftRev: 2,
+      sentQuestions: [qA1],
+      sentDeleteIds: [],
+    };
+
+    // Case 1: Switched to user-B while user-A save was in flight -> must ignore completely
+    const switched = reconcileAdminSaveResponse({
+      snapshot,
+      currentLoadSeq: 2,
+      currentSelectedUid: 'user-B',
+      currentLoadedCtx: { userId: 'user-B', setId: 202, version: 5, bankName: 'B', serverQuestionIds: ['b1'] },
+      currentDraftRev: 3,
+      serverVersion: 6,
+    });
+    expect(switched.kind).toBe('ignore_stale_context');
+
+    // Case 2: Same user-A continued editing while save was in flight (draftRev 2 -> 4)
+    const newerDraft = reconcileAdminSaveResponse({
+      snapshot,
+      currentLoadSeq: 1,
+      currentSelectedUid: 'user-A',
+      currentLoadedCtx: { userId: 'user-A', setId: 101, version: 5, bankName: 'A', serverQuestionIds: ['a1'] },
+      currentDraftRev: 4,
+      serverVersion: 6,
+    });
+    expect(newerDraft.kind).toBe('apply_baseline_preserve_draft');
+    if (newerDraft.kind === 'apply_baseline_preserve_draft') {
+      expect(newerDraft.nextVersion).toBe(6);
+      expect(newerDraft.nextServerQuestionIds).toEqual(['a1']);
+    }
+
+    // Case 3: Clean save with no concurrent edits
+    const clean = reconcileAdminSaveResponse({
+      snapshot,
+      currentLoadSeq: 1,
+      currentSelectedUid: 'user-A',
+      currentLoadedCtx: { userId: 'user-A', setId: 101, version: 5, bankName: 'A', serverQuestionIds: ['a1'] },
+      currentDraftRev: 2,
+      serverVersion: 6,
+    });
+    expect(clean.kind).toBe('apply_clean');
+  });
+
+  it('R5: import enforces 200-char sub/chap limit upfront and quarantines legacy bad outbox ops so subsequent flags sync', async () => {
+    const sub200 = 'S'.repeat(200);
+    const sub201 = 'S'.repeat(201);
+    const san = sanitizeImportedBank([
+      { id: 'ok-200', type: 'tf', sub: sub200, chap: 'C1', q: 'Valid 200', o: [], a: 'T' },
+      { id: 'bad-201', type: 'tf', sub: sub201, chap: 'C1', q: 'Invalid 201', o: [], a: 'T' },
+    ]);
+    expect(san.questions.map((q) => q.id)).toEqual(['ok-200']);
+    expect(san.stats.ignored).toBe(1);
+    expect(san.stats.invalidItems[0]?.reason).toContain('200');
+
+    // Direct engine upsert also rejects >200-char sub before writing to IndexedDB/outbox
+    await expect(
+      engine.upsertQuestions([
+        { id: 'direct-201', type: 'tf', sub: sub201, chap: 'C1', q: 'Direct bad', o: [], a: 'T', d: '' },
+      ]),
+    ).rejects.toThrow(/同步契约/);
+
+    // Legacy stuck bad outbox op (seeded directly into outbox) gets quarantined, unblocking subsequent star op
+    await engine.db.outbox.add({
+      opId: 'legacy-bad-op',
+      op: 'upsert_question',
+      mutation: {
+        opId: 'legacy-bad-op',
+        op: 'upsert_question',
+        question: { id: 'old-bad', type: 'tf', sub: sub201, chap: 'C1', q: 'Stuck', o: [], a: 'T', d: '' },
+      } as SyncMutation,
+      createdAt: Date.now(),
+    });
+    await engine.setFlag('ok-200', { starred: true });
+
+    const pushedOps: string[] = [];
+    vi.spyOn(syncApi, 'push').mockImplementation(async (mutations) => {
+      for (const m of mutations) pushedOps.push(m.op);
+      return {
+        ok: true,
+        cursor: 2,
+        version: 2,
+        results: mutations.map((m) => ({ opId: m.opId, op: m.op, status: 'applied' })),
+      };
+    });
+    vi.spyOn(syncApi, 'pull').mockResolvedValue({
+      ok: true,
+      cursor: 2,
+      version: 2,
+      historyResetRequired: false,
+      meta: { bankName: null, lastPracticeTime: null },
+      questions: [],
+      history: [],
+      flags: [],
+      englishProgress: [],
+    });
+
+    const synced = await engine.syncNow({ quiet: true });
+    expect(synced).toBe(true);
+    expect(pushedOps).toEqual(['set_flag']);
+    expect(await engine.db.outbox.count()).toBe(0);
+    const quarantined = await engine.getQuarantinedOps();
+    expect(quarantined).toHaveLength(1);
+    expect(quarantined[0].opId).toBe('legacy-bad-op');
+  });
+
+  it('R6: restoreFromBackup waits for its own ops to push even when an earlier syncNow is paused on pull', async () => {
+    let resolveDelayedPull!: () => void;
+    let pullCalls = 0;
+    const pushBatches: string[][] = [];
+
+    vi.spyOn(syncApi, 'push').mockImplementation(async (mutations) => {
+      pushBatches.push(mutations.map((m) => m.op));
+      return {
+        ok: true,
+        cursor: 10 + pushBatches.length,
+        version: 2,
+        results: mutations.map((m) => ({ opId: m.opId, op: m.op, status: 'applied' })),
+      };
+    });
+
+    vi.spyOn(syncApi, 'pull').mockImplementation(async () => {
+      pullCalls += 1;
+      if (pullCalls === 1) {
+        await new Promise<void>((r) => {
+          resolveDelayedPull = r;
+        });
+      }
+      return {
+        ok: true,
+        cursor: 10 + pullCalls,
+        version: 2,
+        historyResetRequired: false,
+        meta: { bankName: null, lastPracticeTime: null },
+        questions: [],
+        history: [],
+        flags: [],
+        englishProgress: [],
+      };
+    });
+
+    // Start first sync (no outbox yet) so it enters and pauses inside pull #1
+    const firstSyncPromise = engine.syncNow({ quiet: true });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(pullCalls).toBe(1);
+
+    // Trigger restore while pull #1 is still in flight
+    const restorePromise = engine.restoreFromBackup('bank', {
+      S: { C: [{ id: 'r6-q1', type: 'tf', q: 'Restored', o: [], a: 'T' }] },
+    });
+
+    // Release delayed pull #1
+    resolveDelayedPull();
+    const [firstOk, restoreRes] = await Promise.all([firstSyncPromise, restorePromise]);
+    expect(firstOk).toBe(true);
+    expect(restoreRes.synced).toBe(true);
+    // Restore ops MUST have actually been pushed in a follow-up round!
+    expect(pushBatches.some((ops) => ops.includes('clear_bank') && ops.includes('upsert_question'))).toBe(true);
+    expect(await engine.db.outbox.count()).toBe(0);
+  });
+
+  it('R7: getPendingCount returns null on query failure and safe logout refuses to clear DB when unknown or cross-tab op appears', async () => {
+    // 1. Outbox query failure returns null (never 0)
+    vi.spyOn(engine.db.outbox, 'count').mockRejectedValueOnce(new Error('IDB read error'));
+    expect(await engine.getPendingCount()).toBeNull();
+
+    // 2. Safe logout with active engine blocks clearing when another tab wrote a pending op
+    const liveEngine = startSyncEngine(uid);
+    useAuthStore.setState({
+      status: 'authenticated',
+      user: { id: uid, username: 'tester', isAdmin: false },
+      sessionExpired: false,
+    });
+    const logoutApiSpy = vi.spyOn(authApi, 'logout').mockResolvedValue({ ok: true });
+
+    await liveEngine.setFlag('cross-tab-q', { starred: true });
+    const blockedRes = await useAuthStore.getState().logout(true, false, { requireEmptyOutbox: true });
+    expect(blockedRes).toEqual({ ok: false, reason: 'PENDING_DETECTED', pendingCount: 1 });
+    expect(logoutApiSpy).not.toHaveBeenCalled();
+    // Outbox entry is still safely preserved
+    expect(await liveEngine.getPendingCount()).toBe(1);
+
+    // 3. Safe logout also blocks when outbox count query throws (unknown state)
+    vi.spyOn(liveEngine.db.outbox, 'count').mockRejectedValueOnce(new Error('Locked DB'));
+    const unknownRes = await useAuthStore.getState().logout(true, false, { requireEmptyOutbox: true });
+    expect(unknownRes).toEqual({ ok: false, reason: 'OUTBOX_UNKNOWN', pendingCount: null });
+    expect(logoutApiSpy).not.toHaveBeenCalled();
+  });
+
+  it('R8 & F06: submitDelayedExam & finishSession preserve snapshot on missing engine or save error and retry idempotently with 1 record per question', async () => {
+    const q1 = {
+      id: 'lab-r8-1',
+      type: 'tf' as const,
+      q: 'Lab Q1',
+      o: [],
+      a: 'T',
+      sub: 'S',
+      chap: 'C',
+      d: '',
+      version: 1,
+      deletedAt: null,
+      updatedAt: 1,
+    };
+
+    // Start delayed exam session with 1 answered question
+    stopLabSyncEngine();
+    useLabQuizStore.getState().setUserId(uid);
+    useLabQuizStore.getState().startSession({
+      mode: 'smart_interleave',
+      questions: [q1],
+      title: 'Delayed Sim',
+      settings: { ...useLabQuizStore.getState().settings, delayedFeedback: true },
+    });
+    const instId = useLabQuizStore.getState().queue[0].instanceId;
+    useLabQuizStore.getState().recordAnswer(instId, {
+      answered: true,
+      userAns: 'T',
+      ok: true,
+      durationMs: 2200,
+      blindUsed: false,
+      hintsUsed: 0,
+      recordedAt: 1700000050000,
+    });
+    expect(readUnfinishedLabSnapshot(uid)).not.toBeNull();
+
+    // Case 1: No active LabSyncEngine -> finishSession / submitDelayedExam MUST return false and keep snapshot
+    const noEngineOk = await useLabQuizStore.getState().finishSession();
+    expect(noEngineOk).toBe(false);
+    expect(useLabQuizStore.getState().submittingDelayed).toBe(false);
+    expect(useLabQuizStore.getState().finished).toBe(false);
+    expect(readUnfinishedLabSnapshot(uid)).not.toBeNull();
+
+    // Case 2: Engine appendHistory throws on attempt 1 -> returns false, resets submittingDelayed, keeps snapshot
+    const activeLab = startLabSyncEngine(uid);
+    const appendSpy = vi
+      .spyOn(activeLab, 'appendHistory')
+      .mockRejectedValueOnce(new Error('QuotaExceededError'));
+    const failOk = await useLabQuizStore.getState().submitDelayedExam();
+    expect(failOk).toBe(false);
+    expect(useLabQuizStore.getState().submittingDelayed).toBe(false);
+    expect(useLabQuizStore.getState().delayedGraded).toBe(false);
+    expect(readUnfinishedLabSnapshot(uid)).not.toBeNull();
+
+    // Case 3: Retry succeeds -> clears snapshot and writes exactly 1 history entry per question
+    appendSpy.mockRestore();
+    const retryOk = await useLabQuizStore.getState().finishSession();
+    expect(retryOk).toBe(true);
+    expect(useLabQuizStore.getState().delayedGraded).toBe(true);
+    expect(useLabQuizStore.getState().finished).toBe(true);
+    expect(readUnfinishedLabSnapshot(uid)).toBeNull();
+    const storedHist = await activeLab.db.history.toArray();
+    expect(storedHist).toHaveLength(1);
+    expect(storedHist[0].id).toBe('lab-r8-1');
+  });
+
+  it('F10 legacy snapshot compatibility: findLatestHistoryRidForQuestion resolves existing rid for in-place update', async () => {
+    await engine.appendHistory([
+      { rid: 'legacy-rid-1', id: 'q-legacy', r: false, t: 1700000001000, d: 1500 },
+      { rid: 'legacy-rid-2', id: 'q-legacy', r: false, t: 1700000005000, d: 2100 },
+    ]);
+    const found = await engine.findLatestHistoryRidForQuestion('q-legacy');
+    expect(found).toBe('legacy-rid-2');
+    await engine.updateHistoryEntry(found!, { r: true });
+    const all = await engine.db.history.toArray();
+    expect(all).toHaveLength(2);
+    expect(all.find((h) => h.rid === 'legacy-rid-2')?.r).toBe(true);
   });
 });

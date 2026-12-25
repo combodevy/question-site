@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, Plus, RefreshCw, Save, Search, Trash2 } from 'lucide-react';
-import { normalizeQuestion, type Question, type QuestionType } from '@qs/shared';
+import { type Question, type QuestionType } from '@qs/shared';
 import { ApiError, adminApi, type AdminUserRow } from '@/lib/api';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 import { useUiStore } from '@/store/useUiStore';
@@ -8,41 +8,16 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import {
+  parseRawQuestionsJson,
+  reconcileAdminSaveResponse,
+  validateQuestionListStrict,
+  type AdminSaveSnapshot,
+  type LoadedBankContext,
+} from './bankEditorHelpers';
 
 interface AdminBankEditorViewProps {
   initialUserId?: string;
-}
-
-interface LoadedBankContext {
-  userId: string;
-  setId: number;
-  version: number;
-  bankName: string;
-}
-
-function parseRawQuestionsJson(raw: string): { ok: true; questions: Question[] } | { ok: false; error: string } {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? `JSON 语法错误：${e.message}` : 'JSON 解析失败' };
-  }
-  if (!Array.isArray(parsed)) {
-    return { ok: false, error: 'JSON 必须是题目数组 [...]' };
-  }
-  const normalized: Question[] = [];
-  for (let i = 0; i < parsed.length; i += 1) {
-    const item = parsed[i];
-    if (!item || typeof item !== 'object') {
-      return { ok: false, error: `第 ${i + 1} 项不是有效的题目对象` };
-    }
-    const q = normalizeQuestion(item);
-    if (!q) {
-      return { ok: false, error: `第 ${i + 1} 项无法解析为有效题目` };
-    }
-    normalized.push(q);
-  }
-  return { ok: true, questions: normalized };
 }
 
 export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initialUserId }) => {
@@ -82,6 +57,12 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
   } | null>(null);
   const [saving, setSaving] = useState(false);
   const loadSeqRef = useRef(0);
+  const draftRevRef = useRef(0);
+  const savingRef = useRef(false);
+  const selectedUidRef = useRef(selectedUid);
+  selectedUidRef.current = selectedUid;
+  const loadedCtxRef = useRef<LoadedBankContext | null>(loadedCtx);
+  loadedCtxRef.current = loadedCtx;
 
   // Sync when navigating from AdminUsersView with a new initialUserId
   useEffect(() => {
@@ -153,7 +134,9 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
 
   const loadTargetBank = useCallback(
     async (uid: string) => {
+      if (savingRef.current) return;
       const seq = ++loadSeqRef.current;
+      draftRevRef.current += 1;
       setLoadingBank(true);
       setLoadError(null);
       setConflictInfo(null);
@@ -191,12 +174,15 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
           return;
         }
         const nextQs = detail.questions || [];
-        setLoadedCtx({
+        const nextCtx: LoadedBankContext = {
           userId: uid,
           setId: detail.bank_info.id,
           version: detail.bank_info.version,
           bankName: detail.bank_info.name,
-        });
+          serverQuestionIds: nextQs.map((q) => q.id),
+        };
+        setLoadedCtx(nextCtx);
+        loadedCtxRef.current = nextCtx;
         setBankName(detail.bank_info.name);
         setQuestions(nextQs);
         setRawJson(JSON.stringify(nextQs, null, 2));
@@ -278,6 +264,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
   }, [questions]);
 
   const updateQuestionAt = (idx: number, patch: Partial<Question>) => {
+    draftRevRef.current += 1;
     setVisualDirty(true);
     setQuestions((prev) => {
       const next = [...prev];
@@ -289,12 +276,14 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
   const handleDeleteVisualAt = (idx: number) => {
     const target = questions[idx];
     if (!target) return;
+    draftRevRef.current += 1;
     setVisualDirty(true);
     setExplicitDeletedIds((prev) => (prev.includes(target.id) ? prev : [...prev, target.id]));
     setQuestions((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const switchMode = (nextMode: 'visual' | 'json') => {
+    if (savingRef.current) return;
     if (nextMode === mode) return;
     if (nextMode === 'visual') {
       if (jsonDirty) {
@@ -305,13 +294,11 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
           return;
         }
         setJsonError(null);
+        draftRevRef.current += 1;
         const nextIds = new Set(parsed.questions.map((q) => q.id));
-        const removedInJson = questions.map((q) => q.id).filter((id) => !nextIds.has(id));
-        setExplicitDeletedIds((prev) => {
-          const merged = new Set(prev.filter((id) => !nextIds.has(id)));
-          for (const id of removedInJson) merged.add(id);
-          return Array.from(merged);
-        });
+        const serverIds = loadedCtx?.serverQuestionIds ?? questions.map((q) => q.id);
+        const removedInJson = serverIds.filter((id) => !nextIds.has(id));
+        setExplicitDeletedIds(removedInJson);
         setQuestions(parsed.questions);
         setJsonDirty(false);
         setVisualDirty(true);
@@ -327,6 +314,10 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
   };
 
   const handleSelectUser = async (nextUid: string) => {
+    if (savingRef.current) {
+      pushToast('正在保存当前用户题库，请等待保存完成后再切换用户', 'warning');
+      return;
+    }
     if (nextUid === selectedUid) return;
     if (visualDirty || jsonDirty) {
       const ok = await confirm({
@@ -341,6 +332,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
   };
 
   const handleSave = async () => {
+    if (savingRef.current) return;
     if (loadingBank) {
       pushToast('正在加载目标题库，请稍候', 'warning');
       return;
@@ -350,8 +342,8 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       return;
     }
 
-    let payloadQs = questions;
-    let deletesToSend: string[] | undefined = explicitDeletedIds;
+    let payloadQs: Question[] = [];
+    let deletesToSend: string[] = [];
 
     if (mode === 'json') {
       const parsed = parseRawQuestionsJson(rawJson);
@@ -362,11 +354,56 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       }
       setJsonError(null);
       payloadQs = parsed.questions;
-      setQuestions(parsed.questions);
-      // In Raw JSON mode, full-list diff applies (protected by strict expectedVersion check on server)
-      deletesToSend = undefined;
+
+      const nextIdSet = new Set(payloadQs.map((q) => q.id));
+      const removedIds = loadedCtx.serverQuestionIds.filter((id) => !nextIdSet.has(id));
+      if (removedIds.length > 0) {
+        const targetLabel =
+          userOptions.find((u) => u.value === loadedCtx.userId)?.label || loadedCtx.userId;
+        const okDelete = await confirm({
+          title: '确认从云端题库移除题目',
+          message: `目标用户：${targetLabel}\n题库名称：${bankName || loadedCtx.bankName || '默认题库'}\n本次 JSON 保存缺少原有 ${removedIds.length} 道题目（原共 ${loadedCtx.serverQuestionIds.length} 道，保存后剩余 ${payloadQs.length} 道）。确认永久移除这些缺失题目吗？`,
+          danger: true,
+        });
+        if (!okDelete) return;
+      }
+      deletesToSend = removedIds;
+    } else {
+      const validated = validateQuestionListStrict(questions);
+      if (!validated.ok) {
+        setJsonError(validated.error);
+        pushToast(validated.error, 'error');
+        return;
+      }
+      setJsonError(null);
+      payloadQs = validated.questions;
+      const serverSet = new Set(loadedCtx.serverQuestionIds);
+      const keptSet = new Set(payloadQs.map((q) => q.id));
+      deletesToSend = Array.from(
+        new Set(explicitDeletedIds.filter((id) => serverSet.has(id) && !keptSet.has(id))),
+      );
+      if (deletesToSend.length > 0 && payloadQs.length === 0) {
+        const targetLabel =
+          userOptions.find((u) => u.value === loadedCtx.userId)?.label || loadedCtx.userId;
+        const okEmpty = await confirm({
+          title: '确认清空目标用户题库',
+          message: `目标用户：${targetLabel}\n题库名称：${bankName || loadedCtx.bankName || '默认题库'}\n确认移除全部 ${deletesToSend.length} 道题目吗？`,
+          danger: true,
+        });
+        if (!okEmpty) return;
+      }
     }
 
+    const saveSnapshot: AdminSaveSnapshot = {
+      userId: loadedCtx.userId,
+      setId: loadedCtx.setId,
+      loadSeq: loadSeqRef.current,
+      draftRev: draftRevRef.current,
+      sentQuestions: payloadQs,
+      sentDeleteIds: deletesToSend,
+    };
+
+    savingRef.current = true;
     setSaving(true);
     setConflictInfo(null);
     try {
@@ -379,22 +416,61 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         deletesToSend,
       );
       const nextVersion = typeof res.version === 'number' ? res.version : loadedCtx.version + 1;
-      setLoadedCtx((prev) => (prev ? { ...prev, version: nextVersion, bankName: bankName || prev.bankName } : prev));
-      setExplicitDeletedIds([]);
-      setVisualDirty(false);
-      setJsonDirty(false);
-      setRawJson(JSON.stringify(payloadQs, null, 2));
-      pushToast(`已保存 ${payloadQs.length} 道题目（v${nextVersion}）并递增同步序列`, 'success');
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
-        setConflictInfo({
-          message: e.message,
-        });
-        pushToast('保存被拦截：云端题库版本已更新，草稿已保留', 'warning');
+      const reconciled = reconcileAdminSaveResponse({
+        snapshot: saveSnapshot,
+        currentLoadSeq: loadSeqRef.current,
+        currentSelectedUid: selectedUidRef.current,
+        currentLoadedCtx: loadedCtxRef.current,
+        currentDraftRev: draftRevRef.current,
+        serverVersion: nextVersion,
+      });
+
+      if (reconciled.kind === 'ignore_stale_context') {
+        return;
+      }
+
+      const nextCtx: LoadedBankContext = {
+        ...loadedCtxRef.current!,
+        version: reconciled.nextVersion,
+        bankName: bankName || loadedCtxRef.current!.bankName,
+        serverQuestionIds: reconciled.nextServerQuestionIds,
+      };
+      loadedCtxRef.current = nextCtx;
+      setLoadedCtx(nextCtx);
+
+      if (reconciled.kind === 'apply_baseline_preserve_draft') {
+        setExplicitDeletedIds((prev) => prev.filter((id) => !reconciled.committedDeleteSet.has(id)));
+        pushToast(
+          `上一次保存已生效（v${reconciled.nextVersion}），保存期间新增的本地草稿已保留`,
+          'info',
+        );
       } else {
-        pushToast(e instanceof Error ? e.message : String(e), 'error');
+        setQuestions(reconciled.savedQuestions);
+        setExplicitDeletedIds([]);
+        setVisualDirty(false);
+        setJsonDirty(false);
+        setRawJson(JSON.stringify(reconciled.savedQuestions, null, 2));
+        pushToast(
+          `已保存 ${reconciled.savedQuestions.length} 道题目（v${reconciled.nextVersion}）并递增同步序列`,
+          'success',
+        );
+      }
+    } catch (e) {
+      if (
+        loadSeqRef.current === saveSnapshot.loadSeq &&
+        selectedUidRef.current === saveSnapshot.userId
+      ) {
+        if (e instanceof ApiError && e.status === 409) {
+          setConflictInfo({
+            message: e.message,
+          });
+          pushToast('保存被拦截：云端题库版本已更新，草稿已保留', 'warning');
+        } else {
+          pushToast(e instanceof Error ? e.message : String(e), 'error');
+        }
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -415,8 +491,9 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
           <div className="inline-flex p-0.5 rounded-xl bg-surface-muted border border-line text-xs">
             <button
               type="button"
+              disabled={saving}
               onClick={() => switchMode('visual')}
-              className={`px-3 py-1.5 rounded-lg ${
+              className={`px-3 py-1.5 rounded-lg disabled:opacity-50 ${
                 mode === 'visual' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-ink-muted'
               }`}
             >
@@ -424,8 +501,9 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
             </button>
             <button
               type="button"
+              disabled={saving}
               onClick={() => switchMode('json')}
-              className={`px-3 py-1.5 rounded-lg ${
+              className={`px-3 py-1.5 rounded-lg disabled:opacity-50 ${
                 mode === 'json' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-ink-muted'
               }`}
             >
@@ -435,7 +513,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
           <Button
             size="sm"
             variant="outline"
-            disabled={loadingBank || !selectedUid}
+            disabled={loadingBank || saving || !selectedUid}
             onClick={() => void loadTargetBank(selectedUid)}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingBank ? 'animate-spin' : ''}`} />
@@ -445,7 +523,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
             size="sm"
             variant="primary"
             loading={saving}
-            disabled={!canEdit}
+            disabled={!canEdit || saving}
             onClick={() => void handleSave()}
           >
             <Save className="w-3.5 h-3.5" />
@@ -458,6 +536,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         <div className="sm:col-span-4">
           <CustomSelect
             fullWidth
+            disabled={saving}
             ariaLabel="选择用户"
             value={selectedUid}
             onChange={(v) => void handleSelectUser(v)}
@@ -560,6 +639,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
               rows={20}
               value={rawJson}
               onChange={(e) => {
+                draftRevRef.current += 1;
                 setRawJson(e.target.value);
                 setJsonDirty(true);
                 setJsonError(null);
@@ -621,11 +701,16 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
                 size="sm"
                 variant="outline"
                 onClick={() => {
+                  draftRevRef.current += 1;
                   setVisualDirty(true);
+                  const newId =
+                    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                      ? crypto.randomUUID()
+                      : `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
                   setQuestions((prev) => [
                     ...prev,
                     {
-                      id: `q-${Date.now()}`,
+                      id: newId,
                       type: 'mcq',
                       sub: '默认科目',
                       chap: '默认章节',

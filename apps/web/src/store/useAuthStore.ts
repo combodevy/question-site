@@ -15,6 +15,12 @@ import { useQuizStore } from '@/store/useQuizStore';
 
 export type AuthStatus = 'booting' | 'authenticated' | 'unauthenticated';
 
+export interface LogoutResult {
+  ok: boolean;
+  reason?: 'PENDING_DETECTED' | 'OUTBOX_UNKNOWN';
+  pendingCount?: number | null;
+}
+
 interface AuthState {
   status: AuthStatus;
   user: AuthUserSummary | null;
@@ -24,7 +30,11 @@ interface AuthState {
   bootstrap: () => Promise<void>;
   login: (username: string, password: string) => Promise<void>;
   signup: (username: string, password: string) => Promise<void>;
-  logout: (clearLocalDb?: boolean, logoutAll?: boolean) => Promise<void>;
+  logout: (
+    clearLocalDb?: boolean,
+    logoutAll?: boolean,
+    opts?: { requireEmptyOutbox?: boolean },
+  ) => Promise<LogoutResult>;
   refreshMe: () => Promise<void>;
   fetchSavedAccounts: () => Promise<SavedAccountItem[]>;
   switchAccount: (targetUserId: string) => Promise<void>;
@@ -126,8 +136,28 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     void get().fetchSavedAccounts();
   },
 
-  logout: async (clearLocalDb = true, logoutAll = false) => {
+  logout: async (clearLocalDb = true, logoutAll = false, opts) => {
     const uid = get().user?.id;
+    const engine = getSyncEngine();
+
+    // R7: Before clearing local DB under safe sign-out, pause new writes and re-verify outbox count.
+    // Never treat query failure or unavailable engine as zero; never silently wipe new cross-tab ops.
+    if (clearLocalDb && opts?.requireEmptyOutbox) {
+      if (!engine) {
+        return { ok: false, reason: 'OUTBOX_UNKNOWN', pendingCount: null };
+      }
+      engine.pauseWrites();
+      const livePending = await engine.getPendingCount();
+      if (livePending === null) {
+        engine.resumeWrites();
+        return { ok: false, reason: 'OUTBOX_UNKNOWN', pendingCount: null };
+      }
+      if (livePending > 0) {
+        engine.resumeWrites();
+        return { ok: false, reason: 'PENDING_DETECTED', pendingCount: livePending };
+      }
+    }
+
     useQuizStore.getState().detachSession();
     stopSyncEngine();
     setStoredToken(null);
@@ -137,6 +167,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
     set({ status: 'unauthenticated', user: null, sessionExpired: false });
     void get().fetchSavedAccounts();
+    return { ok: true };
   },
 
   refreshMe: async () => {

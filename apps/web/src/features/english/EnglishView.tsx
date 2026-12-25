@@ -1797,11 +1797,11 @@ export const EnglishView: React.FC<{
             })}
           </div>
 
-          {/* Desktop/iPad Question Number Navigator Strip (p-1 ensures zero ring clipping on left/top/bottom!) */}
+          {/* Desktop/iPad Question Number Navigator Strip (overflow-visible + p-1.5 prevents ring/border clipping) */}
           <div
             ref={navStripRef}
             data-testid="eng-q-navigator"
-            className="hidden md:flex flex-wrap items-center gap-1.5 overflow-x-auto max-w-full p-1 custom-scroll"
+            className="hidden md:flex flex-wrap items-center gap-1.5 max-w-full p-1.5 overflow-visible"
             aria-label={bi('题号导航条', 'Question navigator')}
           >
             {secQs.map((q) => {
@@ -1810,7 +1810,9 @@ export const EnglishView: React.FC<{
               const flagged = flaggedNos.has(q.no);
               const isCur = currentActiveNo === q.no;
 
-              let cls = 'bg-canvas border-line text-ink-muted hover:text-ink hover:border-accent/50';
+              let cls = isCur
+                ? 'bg-canvas border-accent text-ink font-bold'
+                : 'bg-canvas border-line text-ink-muted hover:text-ink hover:border-accent/50';
               if (sess.graded && target) {
                 cls =
                   ans === target
@@ -1819,7 +1821,9 @@ export const EnglishView: React.FC<{
               } else if (flagged) {
                 cls = 'bg-amber-500/15 border-amber-500/60 text-amber-700 dark:text-amber-300 font-semibold';
               } else if (ans) {
-                cls = 'bg-accent-soft border-accent/40 text-accent font-semibold';
+                cls = isCur
+                  ? 'bg-accent-soft border-accent text-accent font-bold'
+                  : 'bg-accent-soft border-accent/40 text-accent font-semibold';
               }
 
               return (
@@ -1836,7 +1840,7 @@ export const EnglishView: React.FC<{
                         : bi(`Q${q.no}：未答`, `Q${q.no}: Unanswered`)
                   }
                   className={`relative h-7 min-w-[30px] px-2 rounded-lg border text-[11px] font-mono tabular-nums transition-all cursor-pointer flex-shrink-0 ${cls} ${
-                    isCur ? 'border-accent ring-2 ring-accent/40 font-bold shadow-xs' : ''
+                    isCur ? 'ring-2 ring-accent/40 shadow-sm' : ''
                   }`}
                 >
                   {q.no}

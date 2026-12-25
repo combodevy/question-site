@@ -321,21 +321,30 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const handleSelfOverride = (markCorrect: boolean) => {
     if (!q || !saved) return;
     recordAnswer(q.id, { ...saved, ok: markCorrect, selfCheck: true });
+    const engine = getSyncEngine();
     if (saved.historyRid) {
-      void getSyncEngine()?.updateHistoryEntry(saved.historyRid, { r: markCorrect });
-    } else {
-      const now = Date.now();
-      const rid = `${q.id}::self::${now}`;
-      recordAnswer(q.id, { ...saved, ok: markCorrect, selfCheck: true, historyRid: rid });
-      void getSyncEngine()?.appendHistory([
-        {
-          rid,
-          id: q.id,
-          r: markCorrect,
-          t: now,
-          d: saved.durationMs || 1000,
-        },
-      ]);
+      void engine?.updateHistoryEntry(saved.historyRid, { r: markCorrect });
+    } else if (engine) {
+      void (async () => {
+        const legacyRid = await engine.findLatestHistoryRidForQuestion(q.id);
+        if (legacyRid) {
+          recordAnswer(q.id, { ...saved, ok: markCorrect, selfCheck: true, historyRid: legacyRid });
+          await engine.updateHistoryEntry(legacyRid, { r: markCorrect });
+        } else {
+          const now = Date.now();
+          const rid = `${q.id}::self::${now}`;
+          recordAnswer(q.id, { ...saved, ok: markCorrect, selfCheck: true, historyRid: rid });
+          await engine.appendHistory([
+            {
+              rid,
+              id: q.id,
+              r: markCorrect,
+              t: now,
+              d: saved.durationMs || 1000,
+            },
+          ]);
+        }
+      })();
     }
     pushToast(
       markCorrect ? bi('已按自测标记为答对', 'Marked correct via self-check') : bi('已标记为答错', 'Marked wrong'),

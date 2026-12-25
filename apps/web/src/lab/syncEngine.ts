@@ -152,12 +152,12 @@ export class LabSyncEngine {
 
   /* ---------- Isolated Lab Mutations ---------- */
 
-  async getPendingCount(): Promise<number> {
-    if (this.destroyed) return 0;
+  async getPendingCount(): Promise<number | null> {
+    if (this.destroyed) return null;
     try {
       return await this.db.outbox.count();
     } catch {
-      return 0;
+      return null;
     }
   }
 

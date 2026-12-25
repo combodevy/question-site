@@ -137,7 +137,6 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
     recordAnswer,
     patchAnswerConfidence,
     requeueQuestionLater,
-    submitDelayedExam,
     retryCurrentItem,
     finishSession,
     exitSession,
@@ -767,7 +766,9 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
             <Button
               variant="primary"
               size="sm"
-              onClick={() => submitDelayedExam()}
+              loading={submittingDelayed}
+              disabled={submittingDelayed}
+              onClick={() => void handleFinishSession()}
               data-testid="lab-delayed-submit-btn"
             >
               <Check className="w-3.5 h-3.5" />
@@ -1223,7 +1224,13 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                   {bi('下一题', 'Next')}
                 </Button>
               ) : (
-                <Button size="sm" variant="primary" onClick={() => submitDelayedExam()}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={submittingDelayed}
+                  disabled={submittingDelayed}
+                  onClick={() => void handleFinishSession()}
+                >
                   {bi('交卷看精析', 'Grade All')}
                 </Button>
               )}
