@@ -388,7 +388,7 @@ describe('Normalized v2 incremental sync protocol (/api/sync/push & /api/sync/pu
         expect(typeof item.serverQuestion.updatedAt).toBe('number');
     });
 
-    it('R3: rejects intra-batch conflicting duplicate rids in append_history instead of silently dropping via INSERT OR IGNORE', async () => {
+    it('R3 & Round-5 P1: rejects intra-batch, same-request cross-op, and cross-request conflicting rids while keeping same-attempt retries idempotent without clobbering update_history', async () => {
         const { db, app } = createTestContext();
         cleanups.push(() => db.close());
 
@@ -398,6 +398,7 @@ describe('Normalized v2 incremental sync protocol (/api/sync/push & /api/sync/pu
         });
         const token = su.json?.token as string;
 
+        // 1. Intra-batch duplicate rid conflict -> status: 'conflict', 0 rows written
         const pushBad = await reqJson(app, '/api/sync/push', {
             method: 'POST',
             token,
@@ -416,29 +417,97 @@ describe('Normalized v2 incremental sync protocol (/api/sync/push & /api/sync/pu
         });
         expect(pushBad.status).toBe(200);
         const res0 = (pushBad.json?.results as Array<{ status: string; error?: string }>)[0];
-        expect(res0.status).toBe('invalid');
+        expect(res0.status).toBe('conflict');
         expect(res0.error).toContain('same');
+        expect(((await reqJson(app, '/api/sync/pull?cursor=0', { token })).json?.history as unknown[]).length).toBe(0);
 
-        // Zero rows written for the conflicting batch
-        const pullAfterBad = await reqJson(app, '/api/sync/pull?cursor=0', { token });
-        expect((pullAfterBad.json?.history as unknown[]).length).toBe(0);
+        // 2. Same HTTP request, 2 different opIds sharing rid 'cross-1' with different (id, t)
+        const crossSameReq = await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'cross-op-1',
+                        op: 'append_history',
+                        entries: [{ rid: 'cross-1', id: 'q1', r: false, t: 100 }],
+                    },
+                    {
+                        opId: 'cross-op-2',
+                        op: 'append_history',
+                        entries: [{ rid: 'cross-1', id: 'q2', r: true, t: 200 }],
+                    },
+                ],
+            },
+        });
+        expect(crossSameReq.status).toBe(200);
+        const crossResults = crossSameReq.json?.results as Array<{ opId: string; status: string }>;
+        expect(crossResults.map((r) => [r.opId, r.status])).toEqual([
+            ['cross-op-1', 'applied'],
+            ['cross-op-2', 'conflict'],
+        ]);
 
-        // Idempotent retry of a valid opId still returns duplicate without error
-        const validPayload = {
-            mutations: [
-                {
-                    opId: 'valid-hist-op-1',
-                    op: 'append_history',
-                    entries: [
-                        { rid: 'r1', id: 'q1', r: true, t: 100 },
-                        { rid: 'r2', id: 'q2', r: false, t: 200 },
-                    ],
-                },
-            ],
-        };
-        const first = await reqJson(app, '/api/sync/push', { method: 'POST', token, body: validPayload });
-        expect((first.json?.results as Array<{ status: string }>)[0].status).toBe('applied');
-        const retry = await reqJson(app, '/api/sync/push', { method: 'POST', token, body: validPayload });
-        expect((retry.json?.results as Array<{ status: string }>)[0].status).toBe('duplicate');
+        // 3. Separate HTTP request with conflicting rid 'cross-1' -> conflict
+        const crossNextReq = await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'cross-op-3',
+                        op: 'append_history',
+                        entries: [{ rid: 'cross-1', id: 'q3', r: true, t: 300 }],
+                    },
+                ],
+            },
+        });
+        expect((crossNextReq.json?.results as Array<{ status: string }>)[0].status).toBe('conflict');
+
+        // 4. Later update_history overrides r: false -> true; BOTH same-opId retry AND new-opId retry
+        //    of the exact same attempt (q1 @ t=100, r: false) stay idempotent and NEVER clobber r: true!
+        const overrideRes = await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [{ opId: 'override-cross-1', op: 'update_history', rid: 'cross-1', r: true }],
+            },
+        });
+        expect((overrideRes.json?.results as Array<{ status: string }>)[0].status).toBe('applied');
+
+        const sameOpRetry = await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'cross-op-1',
+                        op: 'append_history',
+                        entries: [{ rid: 'cross-1', id: 'q1', r: false, t: 100 }],
+                    },
+                ],
+            },
+        });
+        expect((sameOpRetry.json?.results as Array<{ status: string }>)[0].status).toBe('duplicate');
+
+        const newOpSameAttempt = await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'cross-op-1-retry-new-id',
+                        op: 'append_history',
+                        entries: [{ rid: 'cross-1', id: 'q1', r: false, t: 100 }],
+                    },
+                ],
+            },
+        });
+        expect((newOpSameAttempt.json?.results as Array<{ status: string }>)[0].status).toBe('applied');
+
+        // Verify DB still has exactly 1 row for cross-1 with q1, t=100, and overridden r=true
+        const finalPull = await reqJson(app, '/api/sync/pull?cursor=0', { token });
+        expect(finalPull.json?.history).toEqual([
+            expect.objectContaining({ rid: 'cross-1', id: 'q1', r: true, t: 100 }),
+        ]);
     });
 });

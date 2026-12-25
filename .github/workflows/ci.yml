@@ -36,6 +36,9 @@ jobs:
       - name: Web unit & built-artifact tests (Vitest)
         run: npm run test:web
 
+      - name: Isolated HTTP smoke test (API bundle + Web dist + Sync/Backup read-back)
+        run: npm run smoke
+
       - name: Syntax check (all JS modules + repo scripts)
         run: node scripts/ci-check.mjs
 

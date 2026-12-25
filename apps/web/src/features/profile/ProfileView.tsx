@@ -69,6 +69,7 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
   const [logoutSyncBusy, setLogoutSyncBusy] = useState(false);
   const [quarantinedOps, setQuarantinedOps] = useState<QuarantinedOutboxOp[]>([]);
   const [quarantinePage, setQuarantinePage] = useState(1);
+  const [quarantineHidden, setQuarantineHidden] = useState(false);
   const [quarantineBusyId, setQuarantineBusyId] = useState<string | null>(null);
   const [oldPw, setOldPw] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -742,7 +743,7 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
         )}
       </Card>
 
-      {/* Quarantined Legacy Outbox Ops Recovery Card (R5 — uncapped + paginated + exportable) */}
+      {/* Quarantined Legacy / Server-Rejected Outbox Ops Recovery Card (R5 + P2) */}
       {quarantinedOps.length > 0 && (() => {
         const PAGE_SIZE = 10;
         const totalPages = Math.max(1, Math.ceil(quarantinedOps.length / PAGE_SIZE));
@@ -755,92 +756,124 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
                 <AlertTriangle className="w-4 h-4" />
                 <span>
                   {bi(
-                    `已隔离 ${quarantinedOps.length} 条格式异常的待同步项（尚未上传，其余同步正常）`,
+                    `已隔离 ${quarantinedOps.length} 条异常待同步项（尚未上传，其余同步正常）`,
                     `${quarantinedOps.length} quarantined sync item(s) not yet uploaded`,
                   )}
                 </span>
               </div>
-              <Button size="sm" variant="outline" onClick={handleExportQuarantinedOps}>
-                <Download className="w-3.5 h-3.5" />
-                {bi('导出全部隔离项 JSON', 'Export All JSON')}
-              </Button>
-            </div>
-            <div className="space-y-2">
-              {pageItems.map((item) => (
-                <div
-                  key={item.opId}
-                  className="p-3 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-2 text-xs"
+              <div className="flex items-center gap-1.5">
+                <Button size="sm" variant="outline" onClick={handleExportQuarantinedOps}>
+                  <Download className="w-3.5 h-3.5" />
+                  {bi('导出全部 JSON', 'Export All JSON')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setQuarantineHidden((v) => !v)}
                 >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="font-medium text-ink">
-                      {item.op} ({item.opId.slice(0, 8)})
-                    </div>
-                    <div className="text-ink-muted">{item.reason}</div>
-                  </div>
-                  <div className="flex items-center gap-1.5 flex-shrink-0">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      loading={quarantineBusyId === item.opId}
-                      onClick={async () => {
-                        setQuarantineBusyId(item.opId);
-                        try {
-                          const ok = await getSyncEngine()?.repairAndRetryQuarantinedOp(item.opId);
-                          pushToast(
-                            ok
-                              ? bi('已截断超长字段并重新同步成功', 'Repaired and synced')
-                              : bi('无法自动修复该项，请手动检查后清理', 'Could not auto-repair item'),
-                            ok ? 'success' : 'warning',
-                          );
-                          await loadCloudData();
-                        } finally {
-                          setQuarantineBusyId(null);
-                        }
-                      }}
-                    >
-                      {bi('自动修正并重试', 'Auto-fix & Retry')}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={async () => {
-                        await getSyncEngine()?.dismissQuarantinedOp(item.opId);
-                        await loadCloudData();
-                      }}
-                    >
-                      {bi('移除提示', 'Dismiss')}
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-            {totalPages > 1 && (
-              <div className="flex items-center justify-between pt-1 text-xs text-ink-muted">
-                <span>
-                  {bi(
-                    `第 ${curPage} / ${totalPages} 页（共 ${quarantinedOps.length} 条）`,
-                    `Page ${curPage} / ${totalPages} (${quarantinedOps.length} total)`,
-                  )}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={curPage <= 1}
-                    onClick={() => setQuarantinePage((p) => Math.max(1, p - 1))}
-                  >
-                    {bi('上一页', 'Prev')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={curPage >= totalPages}
-                    onClick={() => setQuarantinePage((p) => Math.min(totalPages, p + 1))}
-                  >
-                    {bi('下一页', 'Next')}
-                  </Button>
-                </div>
+                  {quarantineHidden
+                    ? bi('展开明细', 'Show Details')
+                    : bi('暂时折叠提醒', 'Hide Notice')}
+                </Button>
               </div>
+            </div>
+            {!quarantineHidden && (
+              <>
+                <div className="space-y-2">
+                  {pageItems.map((item) => (
+                    <div
+                      key={item.opId}
+                      className="p-3 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="font-medium text-ink">
+                          {item.op} ({item.opId.slice(0, 8)})
+                        </div>
+                        <div className="text-ink-muted">{item.reason}</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          loading={quarantineBusyId === item.opId}
+                          onClick={async () => {
+                            setQuarantineBusyId(item.opId);
+                            try {
+                              const ok = await getSyncEngine()?.repairAndRetryQuarantinedOp(item.opId);
+                              pushToast(
+                                ok
+                                  ? bi('已修正并重新同步成功', 'Repaired and synced')
+                                  : bi('无法自动修复该项，建议先导出 JSON 后再处理', 'Could not auto-repair; export JSON first'),
+                                ok ? 'success' : 'warning',
+                              );
+                              await loadCloudData();
+                            } finally {
+                              setQuarantineBusyId(null);
+                            }
+                          }}
+                        >
+                          {bi('自动修正并重试', 'Auto-fix & Retry')}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-red-500 hover:bg-red-500/10"
+                          onClick={async () => {
+                            const okDiscard = await confirm({
+                              title: bi('永久放弃该待修复同步项', 'Permanently Discard Quarantined Item'),
+                              message: bi(
+                                `操作 ${item.op}（${item.opId.slice(0, 8)}）尚未上传到云端。若永久放弃，该隔离记录将被删除且不可恢复；如需留档请先点击上方“导出全部 JSON”。确定永久放弃吗？`,
+                                `Operation ${item.op} (${item.opId.slice(0, 8)}) has not been uploaded. Permanently discard it? Export JSON first if you want a backup.`,
+                              ),
+                              danger: true,
+                            });
+                            if (!okDiscard) return;
+                            const res = await getSyncEngine()?.discardQuarantinedOp(item.opId);
+                            if (res && !res.ok) {
+                              pushToast(
+                                bi('删除失败（读取隔离列表异常），现有隔离数据未受影响', 'Failed to discard item; quarantined data preserved'),
+                                'error',
+                              );
+                              return;
+                            }
+                            await loadCloudData();
+                          }}
+                        >
+                          {bi('永久放弃', 'Discard')}
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {totalPages > 1 && (
+                  <div className="flex items-center justify-between pt-1 text-xs text-ink-muted">
+                    <span>
+                      {bi(
+                        `第 ${curPage} / ${totalPages} 页（共 ${quarantinedOps.length} 条）`,
+                        `Page ${curPage} / ${totalPages} (${quarantinedOps.length} total)`,
+                      )}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={curPage <= 1}
+                        onClick={() => setQuarantinePage((p) => Math.max(1, p - 1))}
+                      >
+                        {bi('上一页', 'Prev')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={curPage >= totalPages}
+                        onClick={() => setQuarantinePage((p) => Math.min(totalPages, p + 1))}
+                      >
+                        {bi('下一页', 'Next')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </Card>
         );

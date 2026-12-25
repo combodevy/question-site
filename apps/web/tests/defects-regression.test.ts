@@ -541,7 +541,9 @@ describe('Audit regressions (F03–F18 & R1–R8)', () => {
     });
 
     const synced = await engine.syncNow({ quiet: true });
-    expect(synced).toBe(true);
+    // P1: Sync run that quarantined bad ops MUST NOT return true as fully synced,
+    // while healthy star op still pushed cleanly and outbox is drained!
+    expect(synced).toBe(false);
     expect(pushedOps).toEqual(['set_flag']);
     expect(await engine.db.outbox.count()).toBe(0);
     const quarantined = await engine.getQuarantinedOps();
@@ -854,7 +856,8 @@ describe('Audit regressions (F03–F18 & R1–R8)', () => {
     });
 
     const synced = await liveEngine.syncNow({ quiet: true });
-    expect(synced).toBe(true);
+    // P1: Sync run with quarantined ops reports false (not fully synced), while healthy star still pushed
+    expect(synced).toBe(false);
     // Healthy star op pushed cleanly despite 51 bad ops ahead of it
     expect(pushedOps).toEqual([{ op: 'set_flag', questionId: 'good-star-q' }]);
     // Normal outbox is now empty, YET all 51 quarantined ops (including op-1!) are retained without truncation
@@ -887,5 +890,100 @@ describe('Audit regressions (F03–F18 & R1–R8)', () => {
     const afterRelogin = await reopened.getQuarantinedOps();
     expect(afterRelogin).toHaveLength(51);
     expect(afterRelogin[0].opId).toBe('op-1');
+  });
+
+  it('Round-5 P1: moves server-rejected (invalid / rid-conflict) ops into quarantine atomically while letting healthy ops sync and blocking safe sign-out', async () => {
+    const appliedOnServer: string[] = [];
+    vi.spyOn(syncApi, 'push').mockImplementation(async (mutations) => ({
+      ok: true,
+      cursor: 12,
+      version: 3,
+      results: mutations.map((m) => {
+        if (m.op === 'append_history') {
+          return {
+            opId: m.opId,
+            op: m.op,
+            status: 'conflict' as const,
+            error: '同一批作答记录存在冲突的重复标识 rid: same',
+          };
+        }
+        appliedOnServer.push(m.op);
+        return { opId: m.opId, op: m.op, status: 'applied' as const };
+      }),
+    }));
+    vi.spyOn(syncApi, 'pull').mockResolvedValue({
+      ok: true,
+      cursor: 12,
+      version: 3,
+      historyResetRequired: false,
+      meta: { bankName: null, lastPracticeTime: null },
+      questions: [],
+      history: [],
+      flags: [
+        { questionId: 'star-healthy', starred: true, mistakeHidden: false, updatedAt: Date.now(), syncSeq: 12 },
+      ],
+      englishProgress: [],
+    });
+
+    const liveEngine = startSyncEngine(uid);
+    // Let initial boot sync settle before enqueueing our test batch
+    await liveEngine.syncNow({ quiet: true });
+
+    // Enqueue 1 healthy star op + 1 structurally valid append_history that server rejects as conflict/invalid
+    await liveEngine.setFlag('star-healthy', { starred: true });
+    await liveEngine.appendHistory([
+      { rid: 'same', id: 'q1', r: true, t: 100 },
+      { rid: 'same', id: 'q2', r: false, t: 200 },
+    ]);
+
+    const ok = await liveEngine.syncNow({ quiet: true });
+    // Rejected op MUST NOT count as fully synced
+    expect(ok).toBe(false);
+    // Healthy star op WAS applied on server
+    expect(appliedOnServer).toEqual(['set_flag']);
+    // Outbox is drained, rejected op is preserved in quarantine with original payload + reason
+    expect(await liveEngine.db.outbox.count()).toBe(0);
+    const quarantined = await liveEngine.getQuarantinedOps();
+    expect(quarantined).toHaveLength(1);
+    expect(quarantined[0].op).toBe('append_history');
+    expect(quarantined[0].reason).toContain('rid: same');
+
+    // Safe sign-out MUST be blocked because quarantinedCount === 1
+    useAuthStore.setState({
+      status: 'authenticated',
+      user: { id: uid, username: 'tester', isAdmin: false },
+      sessionExpired: false,
+    });
+    const logoutSpy = vi.spyOn(authApi, 'logout').mockResolvedValue({ ok: true });
+    const blocked = await useAuthStore.getState().logout(true, false, { requireEmptyOutbox: true });
+    expect(blocked).toEqual({
+      ok: false,
+      reason: 'PENDING_DETECTED',
+      pendingCount: 0,
+      quarantinedCount: 1,
+    });
+    expect(logoutSpy).not.toHaveBeenCalled();
+  });
+
+  it('Round-5 P2: discardQuarantinedOp is transactional, preserves all items on read error, and only removes selected item on success', async () => {
+    await engine.db.meta.put({
+      key: 'quarantinedOps',
+      value: [
+        { opId: 'q-op-1', op: 'append_history', reason: 'bad 1', mutation: { opId: 'q-op-1' }, quarantinedAt: 1 },
+        { opId: 'q-op-2', op: 'append_history', reason: 'bad 2', mutation: { opId: 'q-op-2' }, quarantinedAt: 2 },
+      ],
+    });
+
+    // 1. Simulated read failure inside transaction MUST abort cleanly and preserve BOTH items!
+    const getSpy = vi.spyOn(engine.db.meta, 'get').mockRejectedValueOnce(new Error('Transient IDB error'));
+    const failedRes = await engine.discardQuarantinedOp('q-op-1');
+    expect(failedRes.ok).toBe(false);
+    getSpy.mockRestore();
+    expect((await engine.getQuarantinedOps()).map((x) => x.opId)).toEqual(['q-op-1', 'q-op-2']);
+
+    // 2. Normal discard removes ONLY the selected item
+    const okRes = await engine.discardQuarantinedOp('q-op-1');
+    expect(okRes).toEqual({ ok: true, removed: true });
+    expect((await engine.getQuarantinedOps()).map((x) => x.opId)).toEqual(['q-op-2']);
   });
 });

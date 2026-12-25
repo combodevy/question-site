@@ -181,16 +181,39 @@ async function main() {
     assert.equal(labPull.status, 200);
     assert.equal(labPull.json?.history?.length, 1);
 
-    // 5. Cloud backup roundtrip
+    // 4b. Cross-op rid conflict rejection check
+    const conflictPush = await reqJson(baseUrl, '/api/sync/push', {
+      method: 'POST',
+      token,
+      body: {
+        mutations: [
+          {
+            opId: 'smoke-conflict-rid',
+            op: 'append_history',
+            entries: [{ rid: 's-rid-1', id: 'other-q', r: false, t: 1700009999999 }],
+          },
+        ],
+      },
+    });
+    assert.equal(conflictPush.status, 200);
+    assert.equal(conflictPush.json?.results?.[0]?.status, 'conflict');
+
+    // 5. Cloud backup create + read-back content verification
+    const bkPayload = {
+      Math: { C1: [{ id: 'sq1', type: 'mcq', q: '2+2=?', o: ['1', '4'], a: 'B' }] },
+    };
     const bk = await reqJson(baseUrl, '/api/user-backups', {
       method: 'POST',
       token,
-      body: { type: 'bank', payload: { Math: { C1: [{ id: 'sq1', type: 'mcq', q: '2+2=?', o: ['1', '4'], a: 'B' }] } } },
+      body: { type: 'bank', payload: bkPayload },
     });
     assert.equal(bk.status, 200);
     assert.ok(typeof bk.json?.id === 'number');
+    const bkRead = await reqJson(baseUrl, `/api/user-backups?id=${bk.json.id}`, { token });
+    assert.equal(bkRead.status, 200);
+    assert.deepEqual(bkRead.json?.payload, bkPayload);
 
-    console.log('✅ Smoke test passed (API bundle + Web dist + Auth + Sync v2 + Lab + Backups)');
+    console.log('✅ Smoke test passed (API bundle + Web dist + Auth + Sync v2 + Lab + Backup read-back)');
   } catch (err) {
     if (stderrBuf.trim()) {
       console.error('Server stderr:\n' + stderrBuf);

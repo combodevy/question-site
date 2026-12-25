@@ -89,14 +89,56 @@ export function createLabSyncRouter(): Hono<AppEnv> {
                 const seq = syncSeq;
 
                 if (m.op === 'lab_append_history') {
+                    const getLabHistByRid = rawDb.prepare(
+                        'SELECT rid, question_id, answered_at FROM lab_answer_history WHERE user_id = ? AND rid = ?'
+                    );
+                    const batchRidMap = new Map<string, { id: string; r: boolean; t: number }>();
+                    const entriesToInsert: typeof m.entries = [];
+                    let conflictError: string | null = null;
+
+                    for (const h of m.entries) {
+                        const prev = batchRidMap.get(h.rid);
+                        if (prev) {
+                            if (prev.id !== h.id || prev.t !== h.t || prev.r !== h.r) {
+                                conflictError = `同一批精练作答记录存在冲突的重复标识 rid: ${h.rid}`;
+                                break;
+                            }
+                            continue;
+                        }
+                        batchRidMap.set(h.rid, { id: h.id, r: h.r, t: h.t });
+
+                        const existingRow = getLabHistByRid.get(authUser.id, h.rid) as
+                            | { rid: string; question_id: string; answered_at: number }
+                            | undefined;
+                        if (existingRow) {
+                            if (existingRow.question_id !== h.id || existingRow.answered_at !== h.t) {
+                                conflictError = `精练记录标识 rid "${h.rid}" 与云端已有记录冲突（题目或作答时间不一致）`;
+                                break;
+                            }
+                            continue;
+                        }
+                        entriesToInsert.push(h);
+                    }
+
+                    if (conflictError) {
+                        syncSeq -= 1;
+                        results.push({
+                            opId: m.opId,
+                            op: m.op,
+                            status: 'conflict',
+                            error: conflictError,
+                        });
+                        continue;
+                    }
+
                     const insertHist = rawDb.prepare(
-                        `INSERT OR IGNORE INTO lab_answer_history
+                        `INSERT INTO lab_answer_history
                             (user_id, rid, question_id, is_correct, answered_at, duration_ms, capped,
                              confidence, rating, mode, blind_recall, requeued, sync_seq)
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
                     );
                     let maxEntryT = lastPracticeTime ?? 0;
-                    for (const h of m.entries) {
+                    for (const h of entriesToInsert) {
                         insertHist.run(
                             authUser.id,
                             h.rid,
@@ -112,6 +154,9 @@ export function createLabSyncRouter(): Hono<AppEnv> {
                             h.requeued ? 1 : 0,
                             seq
                         );
+                        if (h.t > maxEntryT) maxEntryT = h.t;
+                    }
+                    for (const h of m.entries) {
                         if (h.t > maxEntryT) maxEntryT = h.t;
                     }
                     if (typeof m.lastPracticeTime === 'number' && m.lastPracticeTime > maxEntryT) {

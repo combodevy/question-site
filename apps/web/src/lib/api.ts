@@ -282,6 +282,7 @@ export interface SyncPushResultItem {
   opId: string;
   op: SyncMutation['op'];
   status: 'applied' | 'duplicate' | 'conflict' | 'invalid' | 'not_found';
+  error?: string;
   version?: number;
   syncSeq?: number;
   serverVersion?: number;

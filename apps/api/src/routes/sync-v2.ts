@@ -284,36 +284,60 @@ export function createSyncV2Router(): Hono<AppEnv> {
                         .run(now, seq, authUser.id);
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
                 } else if (m.op === 'append_history') {
-                    // Reject intra-batch conflicting duplicate rids instead of silently dropping rows via INSERT OR IGNORE (R3)
+                    // Validate intra-batch AND cross-op/cross-request rid uniqueness against DB before inserting any row (R3/P1).
+                    // Same attempt retries (matching user_id + rid + question_id + answered_at) stay idempotent
+                    // and NEVER overwrite a later update_history (改判) result.
+                    const getHistByRid = rawDb.prepare(
+                        'SELECT rid, question_id, is_correct, answered_at FROM v2_answer_history WHERE user_id = ? AND rid = ?'
+                    );
                     const batchRidMap = new Map<string, { id: string; r: boolean; t: number }>();
-                    let duplicateRidConflict: string | null = null;
+                    const entriesToInsert: typeof m.entries = [];
+                    let conflictError: string | null = null;
+
                     for (const h of m.entries) {
-                        const prev = batchRidMap.get(h.rid);
-                        if (prev && (prev.id !== h.id || prev.r !== h.r || prev.t !== h.t)) {
-                            duplicateRidConflict = h.rid;
-                            break;
+                        const prevInBatch = batchRidMap.get(h.rid);
+                        if (prevInBatch) {
+                            if (prevInBatch.id !== h.id || prevInBatch.t !== h.t || prevInBatch.r !== h.r) {
+                                conflictError = `同一批作答记录存在冲突的重复标识 rid: ${h.rid}`;
+                                break;
+                            }
+                            continue;
                         }
                         batchRidMap.set(h.rid, { id: h.id, r: h.r, t: h.t });
+
+                        const existingRow = getHistByRid.get(authUser.id, h.rid) as
+                            | { rid: string; question_id: string; is_correct: number; answered_at: number }
+                            | undefined;
+                        if (existingRow) {
+                            if (existingRow.question_id !== h.id || existingRow.answered_at !== h.t) {
+                                conflictError = `作答记录标识 rid "${h.rid}" 与云端已有记录冲突（题目或作答时间不一致）`;
+                                break;
+                            }
+                            // Idempotent retry of the exact same attempt — preserve existing row (including any later update_history override)
+                            continue;
+                        }
+                        entriesToInsert.push(h);
                     }
-                    if (duplicateRidConflict) {
+
+                    if (conflictError) {
                         syncSeq -= 1;
                         results.push({
                             opId: m.opId,
                             op: m.op,
-                            status: 'invalid',
-                            error: `同一批作答记录存在冲突的重复标识 rid: ${duplicateRidConflict}`,
+                            status: 'conflict',
+                            error: conflictError,
                         });
                         continue;
                     }
 
                     const insertHist = rawDb.prepare(
-                        `INSERT OR IGNORE INTO v2_answer_history
+                        `INSERT INTO v2_answer_history
                             (user_id, rid, question_id, is_correct, answered_at, duration_ms, capped, sync_seq)
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
                     );
                     let maxEntryT = lastPracticeTime ?? 0;
-                    for (const h of m.entries) {
-                        insertHist.run(
+                    for (const h of entriesToInsert) {
+                        const info = insertHist.run(
                             authUser.id,
                             h.rid,
                             h.id,
@@ -323,6 +347,12 @@ export function createSyncV2Router(): Hono<AppEnv> {
                             h.capped ? 1 : 0,
                             seq
                         );
+                        if (info.changes !== 1) {
+                            throw new Error(`Unexpected insert failure for history rid ${h.rid}`);
+                        }
+                        if (h.t > maxEntryT) maxEntryT = h.t;
+                    }
+                    for (const h of m.entries) {
                         if (h.t > maxEntryT) maxEntryT = h.t;
                     }
                     if (typeof m.lastPracticeTime === 'number' && m.lastPracticeTime > maxEntryT) {

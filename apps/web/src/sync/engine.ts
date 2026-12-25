@@ -369,59 +369,95 @@ export class SyncEngine {
     }
   }
 
-  async dismissQuarantinedOp(opId: string): Promise<void> {
-    if (this.destroyed) return;
-    const list = await this.getQuarantinedOps();
-    const next = list.filter((item) => item.opId !== opId);
-    await this.db.meta.put({ key: QUARANTINED_OPS_META_KEY, value: next });
-    await this.refreshMetaAndNotify();
+  async discardQuarantinedOp(
+    opId: string,
+  ): Promise<{ ok: boolean; removed: boolean; error?: string }> {
+    if (this.destroyed) {
+      return { ok: false, removed: false, error: '同步引擎已停止' };
+    }
+    try {
+      let removed = false;
+      // Atomic read-modify-write inside a single transaction; read failure aborts without touching stored list (P2)
+      await this.db.transaction('rw', this.db.meta, async () => {
+        const row = await this.db.meta.get(QUARANTINED_OPS_META_KEY);
+        const list = Array.isArray(row?.value) ? (row.value as QuarantinedOutboxOp[]) : [];
+        const next = list.filter((item) => item.opId !== opId);
+        if (next.length !== list.length) {
+          removed = true;
+          await this.db.meta.put({ key: QUARANTINED_OPS_META_KEY, value: next });
+        }
+      });
+      if (removed) {
+        await this.refreshMetaAndNotify();
+        this.broadcast();
+      }
+      return { ok: true, removed };
+    } catch (e) {
+      return {
+        ok: false,
+        removed: false,
+        error: e instanceof Error ? e.message : String(e),
+      };
+    }
   }
 
   async repairAndRetryQuarantinedOp(opId: string): Promise<boolean> {
     this.assertWritable();
-    const list = await this.getQuarantinedOps();
-    const target = list.find((item) => item.opId === opId);
-    if (!target || !target.mutation || typeof target.mutation !== 'object') return false;
-    const raw = structuredClone(target.mutation) as Record<string, unknown>;
-    if (raw.op === 'upsert_question' && raw.question && typeof raw.question === 'object') {
-      const q = raw.question as Record<string, unknown>;
-      if (typeof q.sub === 'string' && q.sub.length > 200) q.sub = q.sub.slice(0, 200);
-      if (typeof q.chap === 'string' && q.chap.length > 200) q.chap = q.chap.slice(0, 200);
-      if (typeof q.q === 'string' && q.q.length > 20000) q.q = q.q.slice(0, 20000);
-      if (typeof q.a === 'string' && q.a.length > 20000) q.a = q.a.slice(0, 20000);
-    }
-    raw.opId = makeOpId();
-    const parsed = SyncMutationSchema.safeParse(raw);
-    if (!parsed.success) return false;
     const now = Date.now();
-    await this.db.transaction('rw', this.db.outbox, this.db.meta, this.db.questions, async () => {
-      if (parsed.data.op === 'upsert_question') {
-        const existing = await this.db.questions.get(parsed.data.question.id);
-        if (existing) {
-          await this.db.questions.put({
-            ...existing,
-            sub: parsed.data.question.sub,
-            chap: parsed.data.question.chap,
-            q: parsed.data.question.q,
-            a: parsed.data.question.a,
-            updatedAt: now,
-          });
+    let newOpId: string | null = null;
+
+    try {
+      await this.db.transaction('rw', this.db.outbox, this.db.meta, this.db.questions, async () => {
+        const row = await this.db.meta.get(QUARANTINED_OPS_META_KEY);
+        const list = Array.isArray(row?.value) ? (row.value as QuarantinedOutboxOp[]) : [];
+        const target = list.find((item) => item.opId === opId);
+        if (!target || !target.mutation || typeof target.mutation !== 'object') return;
+
+        const raw = structuredClone(target.mutation) as Record<string, unknown>;
+        if (raw.op === 'upsert_question' && raw.question && typeof raw.question === 'object') {
+          const q = raw.question as Record<string, unknown>;
+          if (typeof q.sub === 'string' && q.sub.length > 200) q.sub = q.sub.slice(0, 200);
+          if (typeof q.chap === 'string' && q.chap.length > 200) q.chap = q.chap.slice(0, 200);
+          if (typeof q.q === 'string' && q.q.length > 20000) q.q = q.q.slice(0, 20000);
+          if (typeof q.a === 'string' && q.a.length > 20000) q.a = q.a.slice(0, 20000);
         }
-      }
-      await this.db.outbox.add({
-        opId: parsed.data.opId,
-        op: parsed.data.op,
-        mutation: parsed.data,
-        createdAt: now,
+        raw.opId = makeOpId();
+        const parsed = SyncMutationSchema.safeParse(raw);
+        if (!parsed.success) return;
+
+        if (parsed.data.op === 'upsert_question') {
+          const existing = await this.db.questions.get(parsed.data.question.id);
+          if (existing) {
+            await this.db.questions.put({
+              ...existing,
+              sub: parsed.data.question.sub,
+              chap: parsed.data.question.chap,
+              q: parsed.data.question.q,
+              a: parsed.data.question.a,
+              updatedAt: now,
+            });
+          }
+        }
+        await this.db.outbox.add({
+          opId: parsed.data.opId,
+          op: parsed.data.op,
+          mutation: parsed.data,
+          createdAt: now,
+        });
+        await this.db.meta.put({
+          key: QUARANTINED_OPS_META_KEY,
+          value: list.filter((item) => item.opId !== opId),
+        });
+        newOpId = parsed.data.opId;
       });
-      await this.db.meta.put({
-        key: QUARANTINED_OPS_META_KEY,
-        value: list.filter((item) => item.opId !== opId),
-      });
-    });
+    } catch {
+      return false;
+    }
+
+    if (!newOpId) return false;
     await this.refreshMetaAndNotify();
     this.broadcast();
-    return this.syncAndConfirmOps([parsed.data.opId]);
+    return this.syncAndConfirmOps([newOpId]);
   }
 
   async refreshMetaAndNotify(): Promise<void> {
@@ -993,18 +1029,27 @@ export class SyncEngine {
   async syncAndConfirmOps(opIds: string[]): Promise<boolean> {
     if (this.destroyed) return false;
     if (!opIds.length) return this.syncNow();
+    const targetSet = new Set(opIds);
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const ok = await this.syncNow();
       if (this.destroyed) return false;
-      const remaining = await this.db.outbox.where('opId').anyOf(opIds).count();
+      const [remaining, qOps] = await Promise.all([
+        this.db.outbox.where('opId').anyOf(opIds).count(),
+        this.getQuarantinedOps(),
+      ]);
+      // Any target op moved to quarantine was rejected and NEVER counts as synced (P1)
+      if (qOps.some((q) => targetSet.has(q.opId))) return false;
       if (remaining === 0) return ok;
       if (!ok) return false;
       // Earlier in-flight sync completed without pushing these newly enqueued ops -> loop once more
     }
 
-    const stillRemaining = await this.db.outbox.where('opId').anyOf(opIds).count();
-    return stillRemaining === 0;
+    const [stillRemaining, qOps] = await Promise.all([
+      this.db.outbox.where('opId').anyOf(opIds).count(),
+      this.getQuarantinedOps(),
+    ]);
+    return stillRemaining === 0 && !qOps.some((q) => targetSet.has(q.opId));
   }
 
   async restoreFromBackup(
@@ -1339,7 +1384,8 @@ export class SyncEngine {
       }
 
       // 1. Push Outbox in count- and byte-bounded batches, quarantining any legacy invalid ops
-      //    so they never permanently head-of-line block subsequent healthy mutations (R5).
+      //    or server-rejected ops atomically so healthy ops still push without losing rejected data (R5/P1).
+      let hadRejectedOps = false;
       while (!this.destroyed) {
         const candidates = await this.db.outbox.orderBy('seq').limit(PUSH_BATCH_SIZE).toArray();
         if (!candidates.length) break;
@@ -1362,13 +1408,14 @@ export class SyncEngine {
         }
 
         if (invalidOps.length > 0) {
+          hadRejectedOps = true;
           await this.db.transaction('rw', this.db.outbox, this.db.meta, async () => {
             const existingRow = await this.db.meta.get(QUARANTINED_OPS_META_KEY);
             const existingList = Array.isArray(existingRow?.value)
               ? (existingRow.value as QuarantinedOutboxOp[])
               : [];
             const seen = new Set(existingList.map((x) => x.opId));
-            // Never cap/truncate quarantined ops — retain all entries until user repairs, exports, or dismisses (R5)
+            // Never cap/truncate quarantined ops — retain all entries until user repairs, exports, or discards (R5)
             const merged = [
               ...existingList,
               ...invalidOps.filter((x) => !seen.has(x.opId)),
@@ -1380,7 +1427,7 @@ export class SyncEngine {
             useUiStore
               .getState()
               .pushToast(
-                `已隔离 ${invalidOps.length} 条格式异常的历史同步项（保留原内容，可在账户页修复或清理），其余改动已继续同步`,
+                `已隔离 ${invalidOps.length} 条格式异常的同步项（保留原内容，可在账户页修复或导出），其余改动已继续同步`,
                 'warning',
               );
           }
@@ -1396,6 +1443,7 @@ export class SyncEngine {
           batchBytes += itemBytes;
         }
 
+        const batchByOpId = new Map(batch.map((b) => [b.opId, b]));
         const res = await syncApi.push(
           batch.map((b) => b.mutation),
           this.userId,
@@ -1404,36 +1452,91 @@ export class SyncEngine {
 
         let conflictNotified = false;
         let removedCount = 0;
+        let serverRejectedCount = 0;
 
-        await this.db.transaction('rw', this.db.outbox, this.db.questions, async () => {
-          const opsToRemove: string[] = [];
-          for (const item of res.results) {
-            if (item.status === 'conflict' && item.serverQuestion) {
-              if (item.serverQuestion.purged) {
-                await this.db.questions.delete(item.serverQuestion.id);
+        await this.db.transaction(
+          'rw',
+          this.db.outbox,
+          this.db.questions,
+          this.db.meta,
+          async () => {
+            const opsToRemove: string[] = [];
+            const rejectedToQuarantine: QuarantinedOutboxOp[] = [];
+
+            for (const item of res.results) {
+              if (item.status === 'conflict' && item.serverQuestion) {
+                if (item.serverQuestion.purged) {
+                  await this.db.questions.delete(item.serverQuestion.id);
+                } else {
+                  await this.db.questions.put({
+                    ...item.serverQuestion,
+                    version: item.serverQuestion.version ?? item.serverVersion ?? 1,
+                    deletedAt:
+                      item.serverQuestion.deletedAt !== undefined
+                        ? item.serverQuestion.deletedAt
+                        : item.serverDeleted
+                          ? Date.now()
+                          : null,
+                    updatedAt: item.serverQuestion.updatedAt ?? Date.now(),
+                  });
+                }
+                conflictNotified = true;
+                opsToRemove.push(item.opId);
+              } else if (
+                item.status === 'applied' ||
+                item.status === 'duplicate' ||
+                item.status === 'not_found'
+              ) {
+                opsToRemove.push(item.opId);
               } else {
-                await this.db.questions.put({
-                  ...item.serverQuestion,
-                  version: item.serverQuestion.version ?? item.serverVersion ?? 1,
-                  deletedAt:
-                    item.serverQuestion.deletedAt !== undefined
-                      ? item.serverQuestion.deletedAt
-                      : item.serverDeleted
-                        ? Date.now()
-                        : null,
-                  updatedAt: item.serverQuestion.updatedAt ?? Date.now(),
+                // P1: Server rejected this op (status: 'invalid' or non-question 'conflict' such as rid collision).
+                // Move atomically into quarantinedOps with original payload + reason; NEVER treat as applied!
+                const orig = batchByOpId.get(item.opId);
+                rejectedToQuarantine.push({
+                  opId: item.opId,
+                  op: item.op,
+                  reason:
+                    item.error ||
+                    (item.status === 'conflict'
+                      ? '服务端检测到记录冲突，已拒绝写入'
+                      : '服务端校验拒绝该同步操作'),
+                  mutation: orig?.mutation ?? { opId: item.opId, op: item.op },
+                  quarantinedAt: Date.now(),
                 });
+                opsToRemove.push(item.opId);
               }
-              conflictNotified = true;
             }
-            opsToRemove.push(item.opId);
-          }
-          removedCount = opsToRemove.length;
-          if (opsToRemove.length) {
-            await this.db.outbox.where('opId').anyOf(opsToRemove).delete();
-          }
-        });
 
+            if (rejectedToQuarantine.length > 0) {
+              serverRejectedCount = rejectedToQuarantine.length;
+              hadRejectedOps = true;
+              const existingRow = await this.db.meta.get(QUARANTINED_OPS_META_KEY);
+              const existingList = Array.isArray(existingRow?.value)
+                ? (existingRow.value as QuarantinedOutboxOp[])
+                : [];
+              const seen = new Set(existingList.map((x) => x.opId));
+              const merged = [
+                ...existingList,
+                ...rejectedToQuarantine.filter((x) => !seen.has(x.opId)),
+              ];
+              await this.db.meta.put({ key: QUARANTINED_OPS_META_KEY, value: merged });
+            }
+
+            removedCount = opsToRemove.length;
+            if (opsToRemove.length) {
+              await this.db.outbox.where('opId').anyOf(opsToRemove).delete();
+            }
+          },
+        );
+
+        if (serverRejectedCount > 0 && !opts?.quiet && !this.destroyed) {
+          useUiStore
+            .getState()
+            .pushToast(
+              `有 ${serverRejectedCount} 条记录被服务端拒绝并转入隔离区（其余正常记录已同步），请在账户页查看或导出`,
+              'warning',
+            );
+        }
         if (conflictNotified && !opts?.quiet && !this.destroyed) {
           useUiStore.getState().pushToast('检测到云端较新版本，已自动合并更新', 'warning');
         }
@@ -1578,10 +1681,12 @@ export class SyncEngine {
       if (this.destroyed) return false;
 
       useSyncStore.getState().setStatus({
-        status: 'synced',
+        status: hadRejectedOps ? 'error' : 'synced',
         pendingCount,
         lastSyncedAt: Date.now(),
-        lastError: null,
+        lastError: hadRejectedOps
+          ? '部分同步项被服务端拒绝或格式异常，已转入隔离区等待处理'
+          : null,
         cursor: typeof cursorNow === 'number' ? cursorNow : 0,
         version: typeof versionNow === 'number' ? versionNow : 0,
       });
@@ -1589,7 +1694,8 @@ export class SyncEngine {
       if (pendingCount > 0 && !this.writesPaused) {
         this.schedulePush();
       }
-      return true;
+      // P1: Never report full sync success when ops in this round were rejected/quarantined
+      return !hadRejectedOps;
     } catch (err) {
       if (this.destroyed) return false;
       if (err instanceof ApiError && err.status === 409 && err.message === 'ACCOUNT_MISMATCH') {
