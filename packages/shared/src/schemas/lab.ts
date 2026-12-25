@@ -64,6 +64,9 @@ export const LabSyncMutationSchema = z.discriminatedUnion('op', [
     r: z.boolean().optional(),
     conf: LabConfidenceSchema.optional(),
     rating: FsrsRatingSchema.optional(),
+    questionId: z.string().min(1).optional(),
+    answeredAt: z.number().finite().optional(),
+    dependsOnOpId: z.string().min(1).optional(),
   }),
   z.object({
     opId: z.string().min(1),

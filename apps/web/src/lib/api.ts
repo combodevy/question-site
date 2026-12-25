@@ -477,7 +477,13 @@ export const labSyncApi = {
       ok: true;
       cursor: number;
       version: number;
-      results: Array<{ opId: string; op: LabSyncMutation['op']; status: string; syncSeq?: number }>;
+      results: Array<{
+        opId: string;
+        op: LabSyncMutation['op'];
+        status: 'applied' | 'duplicate' | 'conflict' | 'invalid' | 'not_found';
+        error?: string;
+        syncSeq?: number;
+      }>;
     }>('/api/lab/sync/push', {
       method: 'POST',
       body: { mutations },

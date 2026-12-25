@@ -1,4 +1,5 @@
 import {
+  LabSyncMutationSchema,
   parseLabSettings,
   type FsrsRating,
   type LabConfidence,
@@ -14,11 +15,25 @@ import {
   type QsLabDatabase,
 } from '@/lab/db';
 import { useLabSyncStore } from '@/lab/useLabSyncStore';
+import { useUiStore } from '@/store/useUiStore';
 
 const LAB_BROADCAST_CHANNEL = 'qs_lab_sync';
 const PUSH_BATCH_SIZE = 400;
 const HISTORY_CHUNK_SIZE = 1000;
 const MAX_PUSH_BATCH_BYTES = 4 * 1024 * 1024;
+const LAB_QUARANTINED_OPS_META_KEY = 'labQuarantinedOps';
+
+export interface LabQuarantinedOutboxOp {
+  opId: string;
+  op: string;
+  reason: string;
+  mutation: unknown;
+  quarantinedAt: number;
+}
+
+export type LabUnsyncedStatus =
+  | { ok: true; pendingCount: number; quarantinedCount: number }
+  | { ok: false; error: string };
 
 function utf8ByteLength(str: string): number {
   if (typeof TextEncoder !== 'undefined') {
@@ -109,20 +124,24 @@ export class LabSyncEngine {
 
   async refreshMetaAndNotify(): Promise<void> {
     if (this.destroyed) return;
-    const [pendingCount, cursorMeta, bankCursorMeta, versionMeta] = await Promise.all([
-      this.db.outbox.count(),
-      this.db.meta.get('labCursor'),
-      this.db.meta.get('bankCursor'),
-      this.db.meta.get('version'),
-    ]);
-    if (this.destroyed) return;
-    useLabSyncStore.getState().setStatus({
-      pendingCount,
-      cursor: typeof cursorMeta?.value === 'number' ? cursorMeta.value : 0,
-      bankCursor: typeof bankCursorMeta?.value === 'number' ? bankCursorMeta.value : 0,
-      version: typeof versionMeta?.value === 'number' ? versionMeta.value : 0,
-    });
-    useLabSyncStore.getState().bumpRevision();
+    try {
+      const [pendingCount, cursorMeta, bankCursorMeta, versionMeta] = await Promise.all([
+        this.db.outbox.count(),
+        this.db.meta.get('labCursor'),
+        this.db.meta.get('bankCursor'),
+        this.db.meta.get('version'),
+      ]);
+      if (this.destroyed) return;
+      useLabSyncStore.getState().setStatus({
+        pendingCount,
+        cursor: typeof cursorMeta?.value === 'number' ? cursorMeta.value : 0,
+        bankCursor: typeof bankCursorMeta?.value === 'number' ? bankCursorMeta.value : 0,
+        version: typeof versionMeta?.value === 'number' ? versionMeta.value : 0,
+      });
+      useLabSyncStore.getState().bumpRevision();
+    } catch {
+      if (this.destroyed) return;
+    }
   }
 
   private schedulePush(): void {
@@ -159,6 +178,135 @@ export class LabSyncEngine {
     } catch {
       return null;
     }
+  }
+
+  async getUnsyncedStatus(): Promise<LabUnsyncedStatus> {
+    if (this.destroyed) {
+      return { ok: false, error: '精练同步引擎已停止' };
+    }
+    try {
+      const [pendingCount, qRow] = await Promise.all([
+        this.db.outbox.count(),
+        this.db.meta.get(LAB_QUARANTINED_OPS_META_KEY),
+      ]);
+      const quarantinedCount = Array.isArray(qRow?.value) ? qRow.value.length : 0;
+      return { ok: true, pendingCount, quarantinedCount };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  async getQuarantinedOps(): Promise<LabQuarantinedOutboxOp[]> {
+    if (this.destroyed) return [];
+    try {
+      const row = await this.db.meta.get(LAB_QUARANTINED_OPS_META_KEY);
+      return Array.isArray(row?.value) ? (row.value as LabQuarantinedOutboxOp[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async discardQuarantinedOp(
+    opId: string,
+  ): Promise<{ ok: boolean; removed: boolean; error?: string }> {
+    if (this.destroyed) {
+      return { ok: false, removed: false, error: '精练同步引擎已停止' };
+    }
+    try {
+      let removed = false;
+      await this.db.transaction('rw', this.db.meta, async () => {
+        const row = await this.db.meta.get(LAB_QUARANTINED_OPS_META_KEY);
+        const list = Array.isArray(row?.value) ? (row.value as LabQuarantinedOutboxOp[]) : [];
+        const next = list.filter((item) => item.opId !== opId);
+        if (next.length !== list.length) {
+          removed = true;
+          await this.db.meta.put({ key: LAB_QUARANTINED_OPS_META_KEY, value: next });
+        }
+      });
+      if (removed) {
+        await this.refreshMetaAndNotify();
+        this.broadcast();
+      }
+      return { ok: true, removed };
+    } catch (e) {
+      return {
+        ok: false,
+        removed: false,
+        error: e instanceof Error ? e.message : String(e),
+      };
+    }
+  }
+
+  /**
+   * Splits a rejected multi-entry `lab_append_history` batch into individual single-entry ops
+   * (or re-enqueues a single op with a fresh opId) so healthy records upload cleanly while
+   * any conflicting record stays isolated on its own (Round-6 P1).
+   */
+  async splitAndRetryQuarantinedOp(opId: string): Promise<boolean> {
+    if (this.destroyed) return false;
+    const now = Date.now();
+    const newOpIds: string[] = [];
+
+    try {
+      await this.db.transaction('rw', this.db.outbox, this.db.meta, async () => {
+        const row = await this.db.meta.get(LAB_QUARANTINED_OPS_META_KEY);
+        const list = Array.isArray(row?.value) ? (row.value as LabQuarantinedOutboxOp[]) : [];
+        const target = list.find((item) => item.opId === opId);
+        if (!target || !target.mutation || typeof target.mutation !== 'object') return;
+
+        const raw = structuredClone(target.mutation) as Record<string, unknown>;
+        const outboxRows: LabOutboxEntry[] = [];
+
+        if (raw.op === 'lab_append_history' && Array.isArray(raw.entries) && raw.entries.length > 1) {
+          for (const entry of raw.entries) {
+            const candidate: LabSyncMutation = {
+              opId: makeOpId(),
+              op: 'lab_append_history',
+              entries: [entry as LabHistoryEntry],
+              ...(raw.lastPracticeTime !== undefined
+                ? { lastPracticeTime: raw.lastPracticeTime as number | null }
+                : {}),
+            };
+            const parsed = LabSyncMutationSchema.safeParse(candidate);
+            if (parsed.success) {
+              newOpIds.push(parsed.data.opId);
+              outboxRows.push({
+                opId: parsed.data.opId,
+                op: parsed.data.op,
+                mutation: parsed.data,
+                createdAt: now,
+              });
+            }
+          }
+        } else {
+          raw.opId = makeOpId();
+          const parsed = LabSyncMutationSchema.safeParse(raw);
+          if (parsed.success) {
+            newOpIds.push(parsed.data.opId);
+            outboxRows.push({
+              opId: parsed.data.opId,
+              op: parsed.data.op,
+              mutation: parsed.data,
+              createdAt: now,
+            });
+          }
+        }
+
+        if (!outboxRows.length) return;
+        await this.db.outbox.bulkAdd(outboxRows);
+        await this.db.meta.put({
+          key: LAB_QUARANTINED_OPS_META_KEY,
+          value: list.filter((item) => item.opId !== opId),
+        });
+      });
+    } catch {
+      return false;
+    }
+
+    if (!newOpIds.length) return false;
+    await this.refreshMetaAndNotify();
+    this.broadcast();
+    return this.syncNow();
   }
 
   async appendHistory(entries: LabHistoryEntry[]): Promise<void> {
@@ -208,6 +356,18 @@ export class LabSyncEngine {
         ...(patch.rating !== undefined ? { rating: patch.rating } : {}),
       };
       await this.db.history.put(nextEntry);
+
+      // P1: Bind lab_update_history to the exact attempt (questionId + answeredAt) and any pending append opId
+      const pendingOps = await this.db.outbox.orderBy('seq').toArray();
+      let dependsOnOpId: string | undefined;
+      for (let i = pendingOps.length - 1; i >= 0; i -= 1) {
+        const pm = pendingOps[i].mutation;
+        if (pm.op === 'lab_append_history' && pm.entries.some((e) => e.rid === rid)) {
+          dependsOnOpId = pm.opId;
+          break;
+        }
+      }
+
       const m: LabSyncMutation = {
         opId: makeOpId(),
         op: 'lab_update_history',
@@ -215,6 +375,9 @@ export class LabSyncEngine {
         ...(patch.r !== undefined ? { r: patch.r } : {}),
         ...(patch.conf !== undefined ? { conf: patch.conf } : {}),
         ...(patch.rating !== undefined ? { rating: patch.rating } : {}),
+        questionId: existing.id,
+        answeredAt: existing.t,
+        ...(dependsOnOpId ? { dependsOnOpId } : {}),
       };
       await this.db.outbox.add({ opId: m.opId, op: m.op, mutation: m, createdAt: now });
       updated = true;
@@ -366,31 +529,123 @@ export class LabSyncEngine {
         });
       }
 
+      let hadRejectedOps = false;
       while (!this.destroyed) {
         const candidates = await this.db.outbox.orderBy('seq').limit(PUSH_BATCH_SIZE).toArray();
         if (!candidates.length) break;
 
+        const invalidOps: LabQuarantinedOutboxOp[] = [];
+        const validCandidates: LabOutboxEntry[] = [];
+        for (const item of candidates) {
+          const parsed = LabSyncMutationSchema.safeParse(item.mutation);
+          if (!parsed.success) {
+            invalidOps.push({
+              opId: item.opId,
+              op: item.op,
+              reason: parsed.error.issues[0]?.message || '不符合精练云端同步契约',
+              mutation: item.mutation,
+              quarantinedAt: Date.now(),
+            });
+          } else {
+            validCandidates.push({ ...item, mutation: parsed.data });
+          }
+        }
+
+        if (invalidOps.length > 0) {
+          hadRejectedOps = true;
+          await this.db.transaction('rw', this.db.outbox, this.db.meta, async () => {
+            const existingRow = await this.db.meta.get(LAB_QUARANTINED_OPS_META_KEY);
+            const existingList = Array.isArray(existingRow?.value)
+              ? (existingRow.value as LabQuarantinedOutboxOp[])
+              : [];
+            const seen = new Set(existingList.map((x) => x.opId));
+            const merged = [
+              ...existingList,
+              ...invalidOps.filter((x) => !seen.has(x.opId)),
+            ];
+            await this.db.meta.put({ key: LAB_QUARANTINED_OPS_META_KEY, value: merged });
+            await this.db.outbox.where('opId').anyOf(invalidOps.map((x) => x.opId)).delete();
+          });
+          if (!validCandidates.length) continue;
+        }
+
         const batch: LabOutboxEntry[] = [];
         let batchBytes = 64;
-        for (const item of candidates) {
+        for (const item of validCandidates) {
           const itemBytes = utf8ByteLength(JSON.stringify(item.mutation)) + 2;
           if (batch.length > 0 && batchBytes + itemBytes > MAX_PUSH_BATCH_BYTES) break;
           batch.push(item);
           batchBytes += itemBytes;
         }
 
+        const batchByOpId = new Map(batch.map((b) => [b.opId, b]));
         const res = await labSyncApi.push(
           batch.map((b) => b.mutation),
           this.userId,
         );
         if (this.destroyed) return false;
 
-        const opsToRemove = res.results.map((r) => r.opId);
-        if (opsToRemove.length) {
-          await this.db.outbox.where('opId').anyOf(opsToRemove).delete();
-        } else {
-          break;
+        let removedCount = 0;
+        let serverRejectedCount = 0;
+
+        await this.db.transaction('rw', this.db.outbox, this.db.meta, async () => {
+          const opsToRemove: string[] = [];
+          const rejectedToQuarantine: LabQuarantinedOutboxOp[] = [];
+
+          for (const item of res.results) {
+            if (item.status === 'applied' || item.status === 'duplicate') {
+              opsToRemove.push(item.opId);
+            } else {
+              // Round-6 P1 & P2: Never silently drop rejected/conflict/not_found Lab ops!
+              // Atomically save original batch + reason into quarantine before removing from outbox.
+              const orig = batchByOpId.get(item.opId);
+              rejectedToQuarantine.push({
+                opId: item.opId,
+                op: item.op,
+                reason:
+                  item.error ||
+                  (item.status === 'not_found'
+                    ? '目标精练作答记录在云端已不存在（可能已在其他设备清空），本次改判未生效'
+                    : item.status === 'conflict'
+                      ? '服务端检测到精练记录冲突，已拒绝写入'
+                      : '服务端拒绝该精练同步操作'),
+                mutation: orig?.mutation ?? { opId: item.opId, op: item.op },
+                quarantinedAt: Date.now(),
+              });
+              opsToRemove.push(item.opId);
+            }
+          }
+
+          if (rejectedToQuarantine.length > 0) {
+            serverRejectedCount = rejectedToQuarantine.length;
+            hadRejectedOps = true;
+            const existingRow = await this.db.meta.get(LAB_QUARANTINED_OPS_META_KEY);
+            const existingList = Array.isArray(existingRow?.value)
+              ? (existingRow.value as LabQuarantinedOutboxOp[])
+              : [];
+            const seen = new Set(existingList.map((x) => x.opId));
+            const merged = [
+              ...existingList,
+              ...rejectedToQuarantine.filter((x) => !seen.has(x.opId)),
+            ];
+            await this.db.meta.put({ key: LAB_QUARANTINED_OPS_META_KEY, value: merged });
+          }
+
+          removedCount = opsToRemove.length;
+          if (opsToRemove.length) {
+            await this.db.outbox.where('opId').anyOf(opsToRemove).delete();
+          }
+        });
+
+        if (serverRejectedCount > 0 && !_opts?.quiet && !this.destroyed) {
+          useUiStore
+            .getState()
+            .pushToast(
+              `有 ${serverRejectedCount} 批精练记录未成功入库并已转入隔离区，可在“设置与数据”页拆分重传或导出`,
+              'warning',
+            );
         }
+        if (removedCount === 0) break;
       }
 
       if (this.destroyed) return false;
@@ -531,16 +786,21 @@ export class LabSyncEngine {
       if (this.destroyed) return false;
 
       useLabSyncStore.getState().setStatus({
-        status: 'synced',
+        status: hadRejectedOps ? 'error' : 'synced',
         pendingCount,
         lastSyncedAt: Date.now(),
-        lastError: null,
+        lastError: hadRejectedOps
+          ? '部分精练记录被服务端拒绝或目标已清空，已转入隔离区等待处理'
+          : null,
         cursor: typeof cursorNow?.value === 'number' ? cursorNow.value : 0,
         bankCursor: typeof bankCursorNow?.value === 'number' ? bankCursorNow.value : 0,
         version: typeof versionNow?.value === 'number' ? versionNow.value : 0,
       });
       useLabSyncStore.getState().bumpRevision();
-      return true;
+      if (pendingCount > 0) {
+        this.schedulePush();
+      }
+      return !hadRejectedOps;
     } catch (err) {
       if (this.destroyed) return false;
       if (err instanceof ApiError && err.status === 409 && err.message === 'ACCOUNT_MISMATCH') {

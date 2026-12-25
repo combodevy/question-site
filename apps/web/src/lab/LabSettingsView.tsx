@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Brain,
   Database,
+  Download,
   RefreshCw,
   RotateCcw,
   Settings2,
@@ -10,7 +12,7 @@ import {
 } from 'lucide-react';
 import type { LabSettings } from '@qs/shared';
 import type { LiveLabSnapshot, LabStats } from '@/lab/hooks';
-import { getLabSyncEngine } from '@/lab/syncEngine';
+import { getLabSyncEngine, type LabQuarantinedOutboxOp } from '@/lab/syncEngine';
 import { useLabSyncStore } from '@/lab/useLabSyncStore';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
@@ -29,10 +31,32 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
   const { confirm, pushToast } = useUiStore();
   const [settings, setSettings] = useState<LabSettings>(data.settings);
   const [syncingNow, setSyncingNow] = useState(false);
+  const [quarantinedOps, setQuarantinedOps] = useState<LabQuarantinedOutboxOp[]>([]);
+  const [quarantineHidden, setQuarantineHidden] = useState(false);
+  const [quarantineBusyId, setQuarantineBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     setSettings(data.settings);
   }, [data.settings]);
+
+  useEffect(() => {
+    void getLabSyncEngine()
+      ?.getQuarantinedOps()
+      .then((ops) => setQuarantinedOps(ops));
+  }, [sync.dataRevision]);
+
+  const handleExportLabQuarantined = () => {
+    if (!quarantinedOps.length) return;
+    const blob = new Blob([JSON.stringify(quarantinedOps, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `lab_quarantined_sync_ops_${Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   const commitSettings = (next: LabSettings) => {
     setSettings(next);
@@ -168,6 +192,108 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
           </span>
         </div>
       </Card>
+
+      {/* Lab Quarantined Ops Recovery Card (Round-6 P1 & P2) */}
+      {quarantinedOps.length > 0 && (
+        <Card className="border-amber-500/35 bg-amber-500/[0.04] space-y-3 anim-stagger">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-amber-800 dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4" />
+              <span>
+                {bi(
+                  `已隔离 ${quarantinedOps.length} 批未入库精练记录（其余同步正常）`,
+                  `${quarantinedOps.length} quarantined Lab sync batch(es)`,
+                )}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button size="sm" variant="outline" onClick={handleExportLabQuarantined}>
+                <Download className="w-3.5 h-3.5" />
+                {bi('导出全部 JSON', 'Export All JSON')}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setQuarantineHidden((v) => !v)}>
+                {quarantineHidden ? bi('展开明细', 'Show Details') : bi('暂时折叠提醒', 'Hide Notice')}
+              </Button>
+            </div>
+          </div>
+          {!quarantineHidden && (
+            <div className="space-y-2">
+              {quarantinedOps.map((item) => {
+                const isMultiAppend =
+                  item.op === 'lab_append_history' &&
+                  Boolean(
+                    item.mutation &&
+                      typeof item.mutation === 'object' &&
+                      Array.isArray((item.mutation as { entries?: unknown[] }).entries) &&
+                      ((item.mutation as { entries: unknown[] }).entries.length > 1),
+                  );
+                return (
+                  <div
+                    key={item.opId}
+                    className="p-3 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="font-medium text-ink">
+                        {item.op} ({item.opId.slice(0, 8)})
+                      </div>
+                      <div className="text-ink-muted">{item.reason}</div>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        loading={quarantineBusyId === item.opId}
+                        onClick={async () => {
+                          setQuarantineBusyId(item.opId);
+                          try {
+                            const ok = await getLabSyncEngine()?.splitAndRetryQuarantinedOp(item.opId);
+                            const nextOps = (await getLabSyncEngine()?.getQuarantinedOps()) ?? [];
+                            setQuarantinedOps(nextOps);
+                            pushToast(
+                              ok
+                                ? bi('已拆分重传并全部同步成功', 'Retried and synced')
+                                : bi('健康记录已尝试重传，仍有冲突项保留在隔离区', 'Healthy items retried; conflicting items remain quarantined'),
+                              ok ? 'success' : 'warning',
+                            );
+                          } finally {
+                            setQuarantineBusyId(null);
+                          }
+                        }}
+                      >
+                        {isMultiAppend ? bi('拆分重传', 'Split & Retry') : bi('重试上传', 'Retry')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-red-500 hover:bg-red-500/10"
+                        onClick={async () => {
+                          const okDiscard = await confirm({
+                            title: bi('永久放弃该精练隔离项', 'Permanently Discard Lab Item'),
+                            message: bi(
+                              `操作 ${item.op}（${item.opId.slice(0, 8)}）尚未上传到云端。若永久放弃将不可恢复，建议先导出 JSON 留档。确定放弃吗？`,
+                              `Operation ${item.op} (${item.opId.slice(0, 8)}) is not uploaded. Export JSON first if needed. Discard permanently?`,
+                            ),
+                            danger: true,
+                          });
+                          if (!okDiscard) return;
+                          const res = await getLabSyncEngine()?.discardQuarantinedOp(item.opId);
+                          if (res && !res.ok) {
+                            pushToast(bi('删除失败，隔离数据未受影响', 'Discard failed; data preserved'), 'error');
+                            return;
+                          }
+                          setQuarantinedOps((await getLabSyncEngine()?.getQuarantinedOps()) ?? []);
+                        }}
+                      >
+                        {bi('永久放弃', 'Discard')}
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      )}
 
       {/* Danger Zone */}
       <Card className="border-red-500/30 space-y-3 anim-stagger" style={{ '--stagger-i': 2 } as React.CSSProperties}>

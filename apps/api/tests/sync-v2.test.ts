@@ -510,4 +510,142 @@ describe('Normalized v2 incremental sync protocol (/api/sync/push & /api/sync/pu
             expect.objectContaining({ rid: 'cross-1', id: 'q1', r: true, t: 100 }),
         ]);
     });
+
+    it('Round-6 P1: rejected append_history prevents subsequent update_history from mutating an older record (same-batch, legacy, cross-request, replay, and valid Q1 override)', async () => {
+        const { db, app } = createTestContext();
+        cleanups.push(() => db.close());
+
+        const su = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'classic_upd_guard', password: 'Password123' },
+        });
+        const token = su.json?.token as string;
+
+        // Seed Q1 with rid 'r', r=false, t=100
+        const seed = await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'seed-q1',
+                        op: 'append_history',
+                        entries: [{ rid: 'r', id: 'q1', r: false, t: 100 }],
+                    },
+                ],
+            },
+        });
+        expect((seed.json?.results as Array<{ status: string }>)[0].status).toBe('applied');
+
+        // 1. Same batch (new client with questionId + answeredAt + dependsOnOpId)
+        const sameBatchNew = await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'bad-q2-append',
+                        op: 'append_history',
+                        entries: [{ rid: 'r', id: 'q2', r: false, t: 200 }],
+                    },
+                    {
+                        opId: 'bad-q2-update',
+                        op: 'update_history',
+                        rid: 'r',
+                        r: true,
+                        questionId: 'q2',
+                        answeredAt: 200,
+                        dependsOnOpId: 'bad-q2-append',
+                    },
+                ],
+            },
+        });
+        expect((sameBatchNew.json?.results as Array<{ status: string }>).map((x) => x.status)).toEqual([
+            'conflict',
+            'conflict',
+        ]);
+
+        // 2. Same batch (legacy client without questionId/answeredAt/dependsOnOpId)
+        const sameBatchLegacy = await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'legacy-bad-append',
+                        op: 'append_history',
+                        entries: [{ rid: 'r', id: 'q2', r: false, t: 200 }],
+                    },
+                    {
+                        opId: 'legacy-bad-update',
+                        op: 'update_history',
+                        rid: 'r',
+                        r: true,
+                    },
+                ],
+            },
+        });
+        expect((sameBatchLegacy.json?.results as Array<{ status: string }>).map((x) => x.status)).toEqual([
+            'conflict',
+            'conflict',
+        ]);
+
+        // 3. Cross-request / reconnect replay with Q2 target or unapplied dependsOnOpId -> conflict
+        const crossReqUpd = await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'cross-q2-upd',
+                        op: 'update_history',
+                        rid: 'r',
+                        r: true,
+                        questionId: 'q2',
+                        answeredAt: 200,
+                    },
+                    {
+                        opId: 'replay-dep-upd',
+                        op: 'update_history',
+                        rid: 'r',
+                        r: true,
+                        dependsOnOpId: 'bad-q2-append',
+                    },
+                ],
+            },
+        });
+        expect((crossReqUpd.json?.results as Array<{ status: string }>).map((x) => x.status)).toEqual([
+            'conflict',
+            'conflict',
+        ]);
+
+        // Q1 must still be untouched (r: false)
+        const checkUnchanged = await reqJson(app, '/api/sync/pull?cursor=0', { token });
+        expect(checkUnchanged.json?.history).toEqual([
+            expect.objectContaining({ rid: 'r', id: 'q1', r: false, t: 100 }),
+        ]);
+
+        // 4. Legitimate override explicitly targeting Q1 (id='q1', t=100) -> applied!
+        const validQ1Upd = await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'valid-q1-upd',
+                        op: 'update_history',
+                        rid: 'r',
+                        r: true,
+                        questionId: 'q1',
+                        answeredAt: 100,
+                    },
+                ],
+            },
+        });
+        expect((validQ1Upd.json?.results as Array<{ status: string }>)[0].status).toBe('applied');
+        const checkUpdated = await reqJson(app, '/api/sync/pull?cursor=0', { token });
+        expect(checkUpdated.json?.history).toEqual([
+            expect.objectContaining({ rid: 'r', id: 'q1', r: true, t: 100 }),
+        ]);
+    });
 });

@@ -462,18 +462,22 @@ export class SyncEngine {
 
   async refreshMetaAndNotify(): Promise<void> {
     if (this.destroyed) return;
-    const [pendingCount, cursorMeta, versionMeta] = await Promise.all([
-      this.db.outbox.count(),
-      this.db.meta.get('cursor'),
-      this.db.meta.get('version'),
-    ]);
-    if (this.destroyed) return;
-    useSyncStore.getState().setStatus({
-      pendingCount,
-      cursor: typeof cursorMeta?.value === 'number' ? cursorMeta.value : 0,
-      version: typeof versionMeta?.value === 'number' ? versionMeta.value : 0,
-    });
-    useSyncStore.getState().bumpRevision();
+    try {
+      const [pendingCount, cursorMeta, versionMeta] = await Promise.all([
+        this.db.outbox.count(),
+        this.db.meta.get('cursor'),
+        this.db.meta.get('version'),
+      ]);
+      if (this.destroyed) return;
+      useSyncStore.getState().setStatus({
+        pendingCount,
+        cursor: typeof cursorMeta?.value === 'number' ? cursorMeta.value : 0,
+        version: typeof versionMeta?.value === 'number' ? versionMeta.value : 0,
+      });
+      useSyncStore.getState().bumpRevision();
+    } catch {
+      if (this.destroyed) return;
+    }
   }
 
   private schedulePush(): void {
@@ -795,11 +799,26 @@ export class SyncEngine {
       const existing = await this.db.history.get(rid);
       if (!existing) return;
       await this.db.history.put({ ...existing, r: patch.r });
+
+      // P1: Bind update_history to the exact attempt (questionId + answeredAt) and any pending append opId
+      const pendingOps = await this.db.outbox.orderBy('seq').toArray();
+      let dependsOnOpId: string | undefined;
+      for (let i = pendingOps.length - 1; i >= 0; i -= 1) {
+        const pm = pendingOps[i].mutation;
+        if (pm.op === 'append_history' && pm.entries.some((e) => e.rid === rid)) {
+          dependsOnOpId = pm.opId;
+          break;
+        }
+      }
+
       const m: SyncMutation = {
         opId: makeOpId(),
         op: 'update_history',
         rid,
         r: patch.r,
+        questionId: existing.id,
+        answeredAt: existing.t,
+        ...(dependsOnOpId ? { dependsOnOpId } : {}),
       };
       await this.db.outbox.add({ opId: m.opId, op: m.op, mutation: m, createdAt: now });
       updated = true;
@@ -1485,21 +1504,24 @@ export class SyncEngine {
               } else if (
                 item.status === 'applied' ||
                 item.status === 'duplicate' ||
-                item.status === 'not_found'
+                (item.status === 'not_found' && item.op !== 'update_history')
               ) {
                 opsToRemove.push(item.opId);
               } else {
-                // P1: Server rejected this op (status: 'invalid' or non-question 'conflict' such as rid collision).
-                // Move atomically into quarantinedOps with original payload + reason; NEVER treat as applied!
+                // P1 & P2: Server rejected this op (invalid, non-question conflict, or update_history not_found).
+                // Move atomically into quarantinedOps with original payload + reason; NEVER treat as applied
+                // and NEVER recreate deleted history on not_found!
                 const orig = batchByOpId.get(item.opId);
                 rejectedToQuarantine.push({
                   opId: item.opId,
                   op: item.op,
                   reason:
                     item.error ||
-                    (item.status === 'conflict'
-                      ? '服务端检测到记录冲突，已拒绝写入'
-                      : '服务端校验拒绝该同步操作'),
+                    (item.status === 'not_found'
+                      ? '目标作答记录在云端已不存在（可能已在其他设备清空），本次改判未生效'
+                      : item.status === 'conflict'
+                        ? '服务端检测到记录冲突，已拒绝写入'
+                        : '服务端校验拒绝该同步操作'),
                   mutation: orig?.mutation ?? { opId: item.opId, op: item.op },
                   quarantinedAt: Date.now(),
                 });

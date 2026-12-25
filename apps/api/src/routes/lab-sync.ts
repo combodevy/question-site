@@ -78,6 +78,8 @@ export function createLabSyncRouter(): Hono<AppEnv> {
             );
 
             const results: Array<Record<string, unknown>> = [];
+            const failedOpIdsInBatch = new Set<string>();
+            const rejectedRidsInBatch = new Set<string>();
 
             for (const m of mutations) {
                 if (checkApplied.get(authUser.id, m.opId)) {
@@ -122,6 +124,8 @@ export function createLabSyncRouter(): Hono<AppEnv> {
 
                     if (conflictError) {
                         syncSeq -= 1;
+                        failedOpIdsInBatch.add(m.opId);
+                        for (const h of m.entries) rejectedRidsInBatch.add(h.rid);
                         results.push({
                             opId: m.opId,
                             op: m.op,
@@ -165,13 +169,32 @@ export function createLabSyncRouter(): Hono<AppEnv> {
                     if (maxEntryT > 0) lastPracticeTime = maxEntryT;
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
                 } else if (m.op === 'lab_update_history') {
+                    // P1: Prevent an update belonging to a rejected lab_append_history from mutating an older record
+                    if (m.dependsOnOpId) {
+                        if (
+                            failedOpIdsInBatch.has(m.dependsOnOpId) ||
+                            !checkApplied.get(authUser.id, m.dependsOnOpId)
+                        ) {
+                            syncSeq -= 1;
+                            results.push({
+                                opId: m.opId,
+                                op: m.op,
+                                status: 'conflict',
+                                error: '前置精练新增记录未成功入库，已阻止改判误写旧记录',
+                            });
+                            continue;
+                        }
+                    }
+
                     const existing = rawDb
                         .prepare(
-                            'SELECT rid, is_correct, confidence, rating FROM lab_answer_history WHERE user_id = ? AND rid = ?'
+                            'SELECT rid, question_id, answered_at, is_correct, confidence, rating FROM lab_answer_history WHERE user_id = ? AND rid = ?'
                         )
                         .get(authUser.id, m.rid) as
                         | {
                               rid: string;
+                              question_id: string;
+                              answered_at: number;
                               is_correct: number;
                               confidence: number | null;
                               rating: number | null;
@@ -179,9 +202,51 @@ export function createLabSyncRouter(): Hono<AppEnv> {
                         | undefined;
                     if (!existing) {
                         syncSeq -= 1;
-                        results.push({ opId: m.opId, op: m.op, status: 'not_found' });
+                        results.push({
+                            opId: m.opId,
+                            op: m.op,
+                            status: 'not_found',
+                            error: '目标精练作答记录在云端已不存在（可能已在其他设备清空）',
+                        });
                         continue;
                     }
+
+                    if (m.questionId !== undefined && existing.question_id !== m.questionId) {
+                        syncSeq -= 1;
+                        results.push({
+                            opId: m.opId,
+                            op: m.op,
+                            status: 'conflict',
+                            error: '精练改判目标题目与云端记录不一致，已阻止误写旧记录',
+                        });
+                        continue;
+                    }
+                    if (m.answeredAt !== undefined && existing.answered_at !== m.answeredAt) {
+                        syncSeq -= 1;
+                        results.push({
+                            opId: m.opId,
+                            op: m.op,
+                            status: 'conflict',
+                            error: '精练改判目标作答时间与云端记录不一致，已阻止误写旧记录',
+                        });
+                        continue;
+                    }
+                    if (
+                        m.questionId === undefined &&
+                        m.answeredAt === undefined &&
+                        !m.dependsOnOpId &&
+                        rejectedRidsInBatch.has(m.rid)
+                    ) {
+                        syncSeq -= 1;
+                        results.push({
+                            opId: m.opId,
+                            op: m.op,
+                            status: 'conflict',
+                            error: '同批次对应新增记录已冲突被拒，已阻止歧义改判误写旧记录',
+                        });
+                        continue;
+                    }
+
                     const nextCorrect =
                         typeof m.r === 'boolean' ? (m.r ? 1 : 0) : existing.is_correct;
                     const nextConf = m.conf !== undefined ? m.conf : existing.confidence;

@@ -33,7 +33,7 @@ import {
   stopSyncEngine,
   validateBackupRestorePayload,
 } from '../src/sync/engine';
-import { authApi, syncApi } from '../src/lib/api';
+import { authApi, labSyncApi, syncApi } from '../src/lib/api';
 import { deleteLabDb } from '../src/lab/db';
 import { LabSyncEngine, startLabSyncEngine, stopLabSyncEngine } from '../src/lab/syncEngine';
 import { useAuthStore } from '../src/store/useAuthStore';
@@ -985,5 +985,211 @@ describe('Audit regressions (F03–F18 & R1–R8)', () => {
     const okRes = await engine.discardQuarantinedOp('q-op-1');
     expect(okRes).toEqual({ ok: true, removed: true });
     expect((await engine.getQuarantinedOps()).map((x) => x.opId)).toEqual(['q-op-2']);
+  });
+
+  it('Round-6 P1: LabSyncEngine quarantines rejected mixed batch, syncs independent star, survives reload, splits healthy record to upload once, and handles lost-response duplicate replay', async () => {
+    const serverAppliedHistory: LabHistoryEntry[] = [];
+    const serverAppliedFlags: string[] = [];
+    const seenOpIds = new Set<string>();
+
+    // Simulate server already having Q1 with rid 'r-conflict'
+    serverAppliedHistory.push({ rid: 'r-conflict', id: 'q1', r: true, t: 100, conf: 3 });
+
+    vi.spyOn(labSyncApi, 'push').mockImplementation(async (mutations) => ({
+      ok: true,
+      cursor: 20,
+      version: 2,
+      results: mutations.map((m) => {
+        if (seenOpIds.has(m.opId)) {
+          return { opId: m.opId, op: m.op, status: 'duplicate' as const };
+        }
+        if (m.op === 'lab_append_history') {
+          const hasConflict = m.entries.some((e) =>
+            serverAppliedHistory.some((ex) => ex.rid === e.rid && (ex.id !== e.id || ex.t !== e.t)),
+          );
+          if (hasConflict) {
+            return {
+              opId: m.opId,
+              op: m.op,
+              status: 'conflict' as const,
+              error: '精练记录标识 rid "r-conflict" 与云端已有记录冲突',
+            };
+          }
+          seenOpIds.add(m.opId);
+          for (const e of m.entries) {
+            if (!serverAppliedHistory.some((ex) => ex.rid === e.rid)) {
+              serverAppliedHistory.push(e);
+            }
+          }
+          return { opId: m.opId, op: m.op, status: 'applied' as const };
+        }
+        if (m.op === 'lab_set_flag') {
+          seenOpIds.add(m.opId);
+          serverAppliedFlags.push(m.questionId);
+          return { opId: m.opId, op: m.op, status: 'applied' as const };
+        }
+        seenOpIds.add(m.opId);
+        return { opId: m.opId, op: m.op, status: 'applied' as const };
+      }),
+    }));
+    vi.spyOn(labSyncApi, 'pull').mockResolvedValue({
+      ok: true,
+      cursor: 20,
+      bankCursor: 1,
+      version: 2,
+      historyResetRequired: false,
+      meta: { bankName: null, lastPracticeTime: null },
+      settings: useLabQuizStore.getState().settings,
+      questions: [],
+      history: [],
+      flags: [],
+    });
+
+    const activeLab = startLabSyncEngine(uid);
+    await activeLab.syncNow({ quiet: true });
+
+    // Submit mixed batch (Q2 conflicting rid + Q3 healthy rid) + independent star op
+    await activeLab.appendHistory([
+      { rid: 'r-conflict', id: 'q2', r: false, t: 200, conf: 2 },
+      { rid: 'r-healthy-q3', id: 'q3', r: true, t: 300, conf: 3 },
+    ]);
+    await activeLab.setFlag('lab-star-q', { starred: true });
+
+    const firstSyncOk = await activeLab.syncNow({ quiet: true });
+    expect(firstSyncOk).toBe(false); // Rejected batch must NOT report synced!
+    expect(serverAppliedFlags).toEqual(['lab-star-q']); // Independent star synced cleanly
+    expect(await activeLab.db.outbox.count()).toBe(0);
+
+    // Reload simulation: stop and re-open LabSyncEngine -> quarantined batch survives!
+    stopLabSyncEngine();
+    const reloadedLab = startLabSyncEngine(uid);
+    const quarantinedAfterReload = await reloadedLab.getQuarantinedOps();
+    expect(quarantinedAfterReload).toHaveLength(1);
+    expect(quarantinedAfterReload[0].op).toBe('lab_append_history');
+
+    // Split & retry quarantined batch -> healthy Q3 uploads ONCE while conflicting Q2 stays quarantined alone
+    const splitRes = await reloadedLab.splitAndRetryQuarantinedOp(quarantinedAfterReload[0].opId);
+    expect(splitRes).toBe(false); // Q2 still conflicts
+    expect(serverAppliedHistory.filter((h) => h.id === 'q3')).toHaveLength(1);
+    const remainingQuarantined = await reloadedLab.getQuarantinedOps();
+    expect(remainingQuarantined).toHaveLength(1);
+    expect(
+      (remainingQuarantined[0].mutation as { entries: LabHistoryEntry[] }).entries.map((e) => e.id),
+    ).toEqual(['q2']);
+
+    // Lost-response replay of the SAME opId returning 'duplicate' cleanly drains outbox with synced=true
+    const replayOpId = 'lost-resp-op-1';
+    seenOpIds.add(replayOpId);
+    await reloadedLab.db.outbox.add({
+      opId: replayOpId,
+      op: 'lab_set_flag',
+      mutation: { opId: replayOpId, op: 'lab_set_flag', questionId: 'lab-star-q', starred: true },
+      createdAt: Date.now(),
+    });
+    const replayOk = await reloadedLab.syncNow({ quiet: true });
+    expect(replayOk).toBe(true);
+    expect(await reloadedLab.db.outbox.count()).toBe(0);
+  });
+
+  it('Round-6 P1 & P2: updateHistoryEntry binds questionId/answeredAt/dependsOnOpId and not_found updates are quarantined without recreating deleted history (Classic & Lab)', async () => {
+    // 1. Classic: append + immediate update attaches questionId, answeredAt, dependsOnOpId
+    await engine.appendHistory([{ rid: 'bind-r1', id: 'q-bind', r: false, t: 555000 }]);
+    await engine.updateHistoryEntry('bind-r1', { r: true });
+    const classicOps = await engine.db.outbox.orderBy('seq').toArray();
+    const appendOp = classicOps.find((o) => o.op === 'append_history')!;
+    const updateOp = classicOps.find((o) => o.op === 'update_history')!;
+    expect(updateOp.mutation).toMatchObject({
+      op: 'update_history',
+      rid: 'bind-r1',
+      r: true,
+      questionId: 'q-bind',
+      answeredAt: 555000,
+      dependsOnOpId: appendOp.opId,
+    });
+
+    // 2. Classic P2: Device B cleared history -> server returns not_found for update_history
+    await engine.db.outbox.where('opId').equals(appendOp.opId).delete();
+    vi.spyOn(syncApi, 'push').mockResolvedValueOnce({
+      ok: true,
+      cursor: 30,
+      version: 4,
+      results: [
+        {
+          opId: updateOp.opId,
+          op: 'update_history',
+          status: 'not_found',
+          error: '目标作答记录在云端已不存在（可能已在其他设备清空）',
+        },
+      ],
+    });
+    vi.spyOn(syncApi, 'pull').mockResolvedValueOnce({
+      ok: true,
+      cursor: 30,
+      version: 4,
+      historyResetRequired: true,
+      meta: { bankName: null, lastPracticeTime: null },
+      questions: [],
+      history: [],
+      flags: [],
+      englishProgress: [],
+    });
+
+    const classicNotFoundOk = await engine.syncNow({ quiet: true });
+    expect(classicNotFoundOk).toBe(false);
+    expect(await engine.db.history.count()).toBe(0); // Deleted history NOT recreated!
+    const classicQ = await engine.getQuarantinedOps();
+    expect(classicQ).toHaveLength(1);
+    expect(classicQ[0].op).toBe('update_history');
+    expect(classicQ[0].reason).toContain('不存在');
+
+    // 3. Lab P1 & P2: append + update binds target metadata, and not_found quarantines without recreating history
+    await labEngine.appendHistory([{ rid: 'lab-bind-1', id: 'lq1', r: true, t: 666000, conf: 3 }]);
+    await labEngine.updateHistoryEntry('lab-bind-1', { conf: 1 });
+    const labOps = await labEngine.db.outbox.orderBy('seq').toArray();
+    const labAppend = labOps.find((o) => o.op === 'lab_append_history')!;
+    const labUpdate = labOps.find((o) => o.op === 'lab_update_history')!;
+    expect(labUpdate.mutation).toMatchObject({
+      op: 'lab_update_history',
+      rid: 'lab-bind-1',
+      conf: 1,
+      questionId: 'lq1',
+      answeredAt: 666000,
+      dependsOnOpId: labAppend.opId,
+    });
+
+    await labEngine.db.outbox.where('opId').equals(labAppend.opId).delete();
+    vi.spyOn(labSyncApi, 'push').mockResolvedValueOnce({
+      ok: true,
+      cursor: 31,
+      version: 5,
+      results: [
+        {
+          opId: labUpdate.opId,
+          op: 'lab_update_history',
+          status: 'not_found',
+          error: '目标精练作答记录在云端已不存在',
+        },
+      ],
+    });
+    vi.spyOn(labSyncApi, 'pull').mockResolvedValueOnce({
+      ok: true,
+      cursor: 31,
+      bankCursor: 1,
+      version: 5,
+      historyResetRequired: true,
+      meta: { bankName: null, lastPracticeTime: null },
+      settings: useLabQuizStore.getState().settings,
+      questions: [],
+      history: [],
+      flags: [],
+    });
+
+    const labNotFoundOk = await labEngine.syncNow({ quiet: true });
+    expect(labNotFoundOk).toBe(false);
+    expect(await labEngine.db.history.count()).toBe(0); // Deleted Lab history NOT recreated!
+    const labQ = await labEngine.getQuarantinedOps();
+    expect(labQ).toHaveLength(1);
+    expect(labQ[0].op).toBe('lab_update_history');
+    expect(labQ[0].reason).toContain('不存在');
   });
 });
