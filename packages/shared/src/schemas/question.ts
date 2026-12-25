@@ -54,6 +54,194 @@ export const QuestionSchema = z.object({
 });
 export type Question = z.infer<typeof QuestionSchema>;
 
+export interface ChoiceRemapSuccess {
+    ok: true;
+    options: string[];
+    answer: string;
+    autoFixed: boolean;
+    remappedFrom?: string;
+}
+
+export interface ChoiceRemapFailure {
+    ok: false;
+    error: string;
+}
+
+export type ChoiceRemapResult = ChoiceRemapSuccess | ChoiceRemapFailure;
+
+const OPTION_PREFIX_RE = /^\s*([A-ZＡ-Ｚ])[.．、，)\）]\s*/;
+
+function toAsciiUpperLetter(ch: string): string {
+    const code = ch.charCodeAt(0);
+    if (code >= 0xff21 && code <= 0xff3a) {
+        return String.fromCharCode(code - 0xff21 + 65);
+    }
+    return ch.toUpperCase();
+}
+
+/**
+ * Compacts empty choice options while remapping the answer letter(s) from their
+ * original option slots (before compaction) to their new positions (after compaction).
+ * Rejects answers that point to an empty option, duplicate/conflicting explicit labels,
+ * or out-of-range letters instead of silently pointing at a different option.
+ */
+export function remapChoiceOptionsAndAnswer(
+    rawOptions: unknown[],
+    rawAnswer: string,
+    qType: 'mcq' | 'multi',
+    strictLabels = true
+): ChoiceRemapResult {
+    const aText = String(rawAnswer ?? '').trim();
+    if (!aText) {
+        return { ok: false, error: '缺少正确答案 (a)' };
+    }
+
+    const origToNew = new Map<string, string>();
+    const emptyOrigLetters = new Set<string>();
+    const seenExplicitLabels = new Set<string>();
+    const opts: string[] = [];
+    let hadEmptyBeforeNonEmpty = false;
+    let sawEmpty = false;
+
+    for (let origIdx = 0; origIdx < rawOptions.length; origIdx += 1) {
+        const raw = rawOptions[origIdx];
+        const rawStr = raw == null ? '' : String(raw).trim();
+        const posLetter = origIdx < 26 ? String.fromCharCode(65 + origIdx) : '';
+
+        const prefixMatch = rawStr.match(OPTION_PREFIX_RE);
+        const explicitLabel = prefixMatch ? toAsciiUpperLetter(prefixMatch[1]) : null;
+        const cleaned = prefixMatch ? rawStr.slice(prefixMatch[0].length).trim() : rawStr;
+
+        if (strictLabels && explicitLabel) {
+            if (seenExplicitLabels.has(explicitLabel)) {
+                return { ok: false, error: `选项标签 ${explicitLabel} 重复` };
+            }
+            if (posLetter && explicitLabel !== posLetter) {
+                return {
+                    ok: false,
+                    error: `选项标签 ${explicitLabel} 与所在位置 ${posLetter} 冲突`,
+                };
+            }
+            seenExplicitLabels.add(explicitLabel);
+        }
+
+        const slotLetter = explicitLabel || posLetter;
+        if (!cleaned) {
+            if (slotLetter) emptyOrigLetters.add(slotLetter);
+            sawEmpty = true;
+            continue;
+        }
+
+        if (sawEmpty) hadEmptyBeforeNonEmpty = true;
+        const newLetter = String.fromCharCode(65 + opts.length);
+        opts.push(cleaned);
+        if (slotLetter) origToNew.set(slotLetter, newLetter);
+        if (posLetter && posLetter !== slotLetter && !origToNew.has(posLetter)) {
+            origToNew.set(posLetter, newLetter);
+        }
+    }
+
+    if (opts.length < 2) {
+        return { ok: false, error: `有效选项不足 2 个（当前 ${opts.length} 个）` };
+    }
+    if (opts.length > 16) {
+        return { ok: false, error: `选项过多（${opts.length} 个，上限 16 个）` };
+    }
+
+    const maxNewLetter = String.fromCharCode(64 + opts.length);
+    const maxOrigLetter = String.fromCharCode(64 + Math.min(26, rawOptions.length));
+
+    if (qType === 'mcq') {
+        let aUp = aText.toUpperCase();
+        let autoFixed = false;
+        if (!/^[A-Z]$/.test(aUp)) {
+            const exactTextIdx = opts.findIndex((o) => o.toLowerCase() === aText.toLowerCase());
+            if (exactTextIdx >= 0) {
+                return {
+                    ok: true,
+                    options: opts,
+                    answer: String.fromCharCode(65 + exactTextIdx),
+                    autoFixed: true,
+                };
+            }
+        }
+        const leadMatch = aUp.match(
+            /^(?:选项|ANSWER\s*[:：]?\s*)?([A-Z])(?:[.．、，)\）\s].*)?$/i
+        );
+        if (leadMatch && aUp.length > 1) {
+            const candidate = leadMatch[1].toUpperCase();
+            if (origToNew.has(candidate) || emptyOrigLetters.has(candidate)) {
+                aUp = candidate;
+                autoFixed = true;
+            }
+        }
+
+        if (!/^[A-Z]$/.test(aUp)) {
+            return {
+                ok: false,
+                error: `单选题答案 "${aText}" 不在有效选项范围 A–${maxNewLetter} 内`,
+            };
+        }
+        if (emptyOrigLetters.has(aUp)) {
+            return {
+                ok: false,
+                error: `单选题答案 "${aUp}" 指向空选项，已拒绝导入`,
+            };
+        }
+        const remapped = origToNew.get(aUp);
+        if (!remapped || remapped > maxNewLetter) {
+            return {
+                ok: false,
+                error: `单选题答案 "${aText}" 不在有效选项范围 A–${maxOrigLetter} 内`,
+            };
+        }
+        const wasRemapped = remapped !== aUp;
+        return {
+            ok: true,
+            options: opts,
+            answer: remapped,
+            autoFixed: autoFixed || wasRemapped || hadEmptyBeforeNonEmpty,
+            ...(wasRemapped ? { remappedFrom: aUp } : {}),
+        };
+    }
+
+    // Multi-choice
+    const cleanedLetters = aText.toUpperCase().replace(/[,，、\s;/|]+/g, '');
+    if (!/^[A-Z]+$/.test(cleanedLetters)) {
+        return { ok: false, error: `多选题答案 "${aText}" 必须是字母组合（如 AB）` };
+    }
+    const rawLetters = Array.from(new Set(cleanedLetters.split('')));
+    const mappedLetters: string[] = [];
+    for (const ch of rawLetters) {
+        if (emptyOrigLetters.has(ch)) {
+            return {
+                ok: false,
+                error: `多选题答案 "${aText}" 包含指向空选项的字母 ${ch}，已拒绝导入`,
+            };
+        }
+        const mapped = origToNew.get(ch);
+        if (!mapped || mapped > maxNewLetter) {
+            return {
+                ok: false,
+                error: `多选题答案 "${aText}" 含有超出范围 A–${maxOrigLetter} 的字母`,
+            };
+        }
+        mappedLetters.push(mapped);
+    }
+
+    const uniqSorted = Array.from(new Set(mappedLetters)).sort();
+    const joined = uniqSorted.join('');
+    const origSorted = rawLetters.slice().sort().join('');
+    const wasRemapped = joined !== origSorted;
+    return {
+        ok: true,
+        options: opts,
+        answer: joined,
+        autoFixed: joined !== aText || hadEmptyBeforeNonEmpty,
+        ...(wasRemapped ? { remappedFrom: origSorted } : {}),
+    };
+}
+
 export function normalizeQuestion(
     raw: unknown,
     defaultSub = '默认科目',
@@ -131,6 +319,16 @@ export function normalizeQuestion(
                   : 'mcq';
     }
 
+    let finalOpts = cleanOpts;
+    let finalAns = type === 'fill' || type === 'qa' ? aText.trim() : aText.toUpperCase().trim();
+    if ((type === 'mcq' || type === 'multi') && opts.length > 0 && cleanOpts.length < opts.length) {
+        const remapped = remapChoiceOptionsAndAnswer(opts, aText, type, false);
+        if (remapped.ok) {
+            finalOpts = remapped.options;
+            finalAns = remapped.answer;
+        }
+    }
+
     const rawSub =
         (typeof r.sub === 'string' && r.sub.trim()) ||
         (typeof r.subject === 'string' && r.subject.trim()) ||
@@ -162,8 +360,8 @@ export function normalizeQuestion(
         id,
         type,
         q: qText,
-        o: cleanOpts,
-        a: type === 'fill' || type === 'qa' ? aText.trim() : aText.toUpperCase().trim(),
+        o: finalOpts,
+        a: finalAns,
         sub,
         chap,
         d,

@@ -13,6 +13,7 @@ import type { LocalQuestion } from '@/db';
 import {
   AI_IMPORT_PROMPT,
   BANK_TEMPLATE_JSON,
+  areQuestionsContentEqual,
   extractTextFromFile,
   findSimilarPairs,
   parseLooseJson,
@@ -64,8 +65,19 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [importedIds, setImportedIds] = useState<string[] | null>(null);
+  const [inputRevision, setInputRevision] = useState(0);
+  const [previewRevision, setPreviewRevision] = useState(-1);
+  const parseSeqRef = useRef(0);
+
+  const isPreviewStale = Boolean(previewQs) && previewRevision !== inputRevision;
+
+  const markInputDirty = () => {
+    setInputRevision((r) => r + 1);
+    setImportedIds(null);
+  };
 
   const resetState = () => {
+    parseSeqRef.current += 1;
     setSourceLabel('');
     setPasteMode(false);
     setRawText('');
@@ -74,6 +86,8 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     setSyntaxDiag(null);
     setAutoRepairedSyntax(false);
     setImportedIds(null);
+    setInputRevision(0);
+    setPreviewRevision(-1);
   };
 
   const handleClose = () => {
@@ -81,7 +95,12 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     onClose();
   };
 
-  const processInput = (text: string, kind: 'json' | 'text', label: string) => {
+  const processInput = (
+    text: string,
+    kind: 'json' | 'text',
+    label: string,
+    revisionForPreview: number,
+  ) => {
     setRawText(text);
     setSourceLabel(label);
     setImportedIds(null);
@@ -89,11 +108,19 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     setAutoRepairedSyntax(false);
 
     if (kind === 'text') {
-      const res = parsePlainTextQuestions(text, defaultSub.trim() || '导入题目', defaultChap.trim() || '文本解析');
+      const res = parsePlainTextQuestions(
+        text,
+        defaultSub.trim() || '导入题目',
+        defaultChap.trim() || '文本解析',
+      );
       setPreviewQs(res.questions);
       setStats(res.stats);
+      setPreviewRevision(revisionForPreview);
       if (!res.questions.length) {
-        pushToast(bi('未能从文本中识别出标准题目，请检查编号与 "答案：" 行格式。', 'No questions recognized in text.'), 'warning');
+        pushToast(
+          bi('未能从文本中识别出标准题目，请检查编号与 "答案：" 行格式。', 'No questions recognized in text.'),
+          'warning',
+        );
       }
       return;
     }
@@ -102,14 +129,20 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     if (loose.data === null) {
       setPreviewQs(null);
       setStats(null);
+      setPreviewRevision(-1);
       setSyntaxDiag(loose.diag || null);
       return;
     }
 
     setAutoRepairedSyntax(loose.autoRepaired);
-    const san = sanitizeImportedBank(loose.data, defaultSub.trim() || '导入题目', defaultChap.trim() || '未分类');
+    const san = sanitizeImportedBank(
+      loose.data,
+      defaultSub.trim() || '导入题目',
+      defaultChap.trim() || '未分类',
+    );
     setPreviewQs(san.questions);
     setStats(san.stats);
+    setPreviewRevision(revisionForPreview);
   };
 
   const handleFile = async (file: File) => {
@@ -117,18 +150,24 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
       pushToast(bi('文件超过 10MB 上限', 'File exceeds 10MB limit'), 'error');
       return;
     }
+    const seq = ++parseSeqRef.current;
+    const nextRev = inputRevision + 1;
+    setInputRevision(nextRev);
+    setImportedIds(null);
     setBusy(true);
     try {
       const extracted = await extractTextFromFile(file);
+      if (seq !== parseSeqRef.current) return;
       setParseKind(extracted.kind);
-      processInput(extracted.text, extracted.kind, file.name);
+      processInput(extracted.text, extracted.kind, file.name, nextRev);
     } catch (err) {
+      if (seq !== parseSeqRef.current) return;
       pushToast(
         bi('文件解析失败：', 'Failed to read file: ') + (err instanceof Error ? err.message : String(err)),
         'error',
       );
     } finally {
-      setBusy(false);
+      if (seq === parseSeqRef.current) setBusy(false);
     }
   };
 
@@ -149,16 +188,7 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
 
       const ex = existingMap.get(q.id);
       if (!ex) add++;
-      else if (
-        ex.type === q.type &&
-        ex.q === q.q &&
-        ex.a === q.a &&
-        ex.sub === q.sub &&
-        ex.chap === q.chap &&
-        (ex.d || '') === (q.d || '') &&
-        (ex.psg || '') === (q.psg || '') &&
-        JSON.stringify(ex.o) === JSON.stringify(q.o)
-      ) {
+      else if (areQuestionsContentEqual(ex, q)) {
         unchanged++;
       } else {
         update++;
@@ -186,6 +216,10 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
 
   const handleImportCommit = async () => {
     if (!previewQs?.length) return;
+    if (isPreviewStale) {
+      pushToast(bi('输入内容已修改，请先重新解析预览后再导入', 'Input changed, please re-parse preview first'), 'warning');
+      return;
+    }
     const engine = getSyncEngine();
     if (!engine) return;
 
@@ -193,16 +227,7 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     const changedQs = previewQs.filter((q) => {
       const ex = existingMap.get(q.id);
       if (!ex) return true;
-      return !(
-        ex.type === q.type &&
-        ex.q === q.q &&
-        ex.a === q.a &&
-        ex.sub === q.sub &&
-        ex.chap === q.chap &&
-        (ex.d || '') === (q.d || '') &&
-        (ex.psg || '') === (q.psg || '') &&
-        JSON.stringify(ex.o) === JSON.stringify(q.o)
-      );
+      return !areQuestionsContentEqual(ex, q);
     });
     const skippedCount = previewQs.length - changedQs.length;
 
@@ -282,12 +307,14 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
               size="sm"
               variant="primary"
               loading={busy}
-              disabled={!previewQs?.length || Boolean(importedIds)}
+              disabled={!previewQs?.length || Boolean(importedIds) || isPreviewStale}
               onClick={() => void handleImportCommit()}
             >
               {importedIds
                 ? bi('已完成导入', 'Imported')
-                : bi(`导入 ${previewQs?.length || 0} 道题`, `Import ${previewQs?.length || 0} Qs`)}
+                : isPreviewStale
+                  ? bi('请先重新解析预览', 'Re-parse Required')
+                  : bi(`导入 ${previewQs?.length || 0} 道题`, `Import ${previewQs?.length || 0} Qs`)}
             </Button>
           </div>
         </div>
@@ -385,6 +412,7 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
                   const next = v as 'json' | 'text';
                   setParseKind(next);
                   writeSelectMemory('import_parse_kind', next);
+                  markInputDirty();
                 }}
                 triggerClassName="bg-surface rounded-lg"
                 options={[
@@ -394,13 +422,19 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
               />
               <input
                 value={defaultSub}
-                onChange={(e) => setDefaultSub(e.target.value)}
+                onChange={(e) => {
+                  setDefaultSub(e.target.value);
+                  markInputDirty();
+                }}
                 placeholder={bi('默认科目', 'Default Subject')}
                 className="h-9 px-2.5 rounded-lg bg-surface border border-line text-xs text-ink outline-none"
               />
               <input
                 value={defaultChap}
-                onChange={(e) => setDefaultChap(e.target.value)}
+                onChange={(e) => {
+                  setDefaultChap(e.target.value);
+                  markInputDirty();
+                }}
                 placeholder={bi('默认章节', 'Default Chapter')}
                 className="h-9 px-2.5 rounded-lg bg-surface border border-line text-xs text-ink outline-none"
               />
@@ -409,7 +443,10 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
             <textarea
               rows={6}
               value={rawText}
-              onChange={(e) => setRawText(e.target.value)}
+              onChange={(e) => {
+                setRawText(e.target.value);
+                markInputDirty();
+              }}
               placeholder={
                 parseKind === 'json'
                   ? '{\n  "科目": { "章节": [ { "type": "mcq", "q": "...", "o": ["..."], "a": "A" } ] }\n}'
@@ -417,12 +454,19 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
               }
               className="w-full p-3 rounded-xl bg-surface border border-line font-mono text-xs text-ink outline-none focus:border-accent"
             />
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {isPreviewStale ? (
+                <span className="text-xs text-amber-600 dark:text-amber-400">
+                  {bi('输入或解析配置已修改，请重新解析预览后再导入。', 'Input changed; re-parse preview before importing.')}
+                </span>
+              ) : (
+                <span />
+              )}
               <Button
                 size="sm"
                 variant="primary"
                 onClick={() =>
-                  processInput(rawText, parseKind, bi('粘贴内容', 'Pasted input'))
+                  processInput(rawText, parseKind, bi('粘贴内容', 'Pasted input'), inputRevision)
                 }
               >
                 {bi('解析并预览', 'Parse & Preview')}

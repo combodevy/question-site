@@ -8,6 +8,7 @@ import type {
 } from '@qs/shared';
 import type { LabQuestion } from '@/lab/db';
 import { getLabSyncEngine } from '@/lab/syncEngine';
+import { hasRecoverableQuizProgress } from '@/lib/keyboard';
 
 export interface LabQueueItem {
   instanceId: string;
@@ -89,8 +90,9 @@ export function readUnfinishedLabSnapshot(userId?: string): UnfinishedLabSnapsho
     ) {
       return null;
     }
-    const answeredCount = Object.keys(parsed.answers || {}).length;
-    if (answeredCount === 0 && (parsed.idx || 0) === 0) return null;
+    if (!hasRecoverableQuizProgress(parsed.idx || 0, parsed.answers, parsed.drafts)) {
+      return null;
+    }
     return parsed;
   } catch {
     return null;
@@ -107,9 +109,10 @@ export function clearUnfinishedLabSnapshot(userId?: string): void {
 
 function writeUnfinishedLabSnapshot(userId: string, state: LabQuizState): void {
   if (!state.active || state.finished || state.queue.length === 0) return;
-  const answeredCount = Object.keys(state.answers).length;
-  const hasDraft = Object.values(state.drafts).some((v) => Boolean(v));
-  if (answeredCount === 0 && state.idx === 0 && !hasDraft) return;
+  if (!hasRecoverableQuizProgress(state.idx, state.answers, state.drafts)) {
+    clearUnfinishedLabSnapshot(userId);
+    return;
+  }
   try {
     const snap: UnfinishedLabSnapshot = {
       version: 1,
@@ -146,6 +149,7 @@ interface LabQuizState {
   answers: Record<string, LabAnswerState>;
   drafts: Record<string, string>;
   delayedGraded: boolean;
+  submittingDelayed: boolean;
   finished: boolean;
   startedAt: number;
   qStartedAt: number;
@@ -157,9 +161,9 @@ interface LabQuizState {
   recordAnswer: (instanceId: string, state: LabAnswerState) => void;
   patchAnswerConfidence: (instanceId: string, conf: LabConfidence) => void;
   requeueQuestionLater: (instanceId: string, offset?: number) => boolean;
-  submitDelayedExam: () => void;
+  submitDelayedExam: () => Promise<boolean>;
   retryCurrentItem: () => void;
-  finishSession: () => void;
+  finishSession: () => Promise<boolean>;
   exitSession: () => void;
   detachSession: () => void;
   retryWrong: () => boolean;
@@ -185,6 +189,7 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
   answers: {},
   drafts: {},
   delayedGraded: false,
+  submittingDelayed: false,
   finished: false,
   startedAt: 0,
   qStartedAt: 0,
@@ -212,6 +217,7 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
       answers: {},
       drafts: {},
       delayedGraded: false,
+      submittingDelayed: false,
       finished: false,
       startedAt: now,
       qStartedAt: now,
@@ -248,7 +254,14 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
       if (snap.drafts?.[item.instanceId]) filteredDrafts[item.instanceId] = snap.drafts[item.instanceId];
     }
 
-    let nextIdx = Math.max(0, Math.min(snap.idx || 0, resolved.length - 1));
+    const targetInstanceAtIdx = snap.items[snap.idx || 0]?.instanceId;
+    const resolvedTargetIdx = targetInstanceAtIdx
+      ? resolved.findIndex((it) => it.instanceId === targetInstanceAtIdx)
+      : -1;
+    let nextIdx =
+      resolvedTargetIdx !== -1
+        ? resolvedTargetIdx
+        : Math.max(0, Math.min(snap.idx || 0, resolved.length - 1));
     if (filteredAnswers[resolved[nextIdx]?.instanceId]?.answered) {
       const firstUnanswered = resolved.findIndex((it) => !filteredAnswers[it.instanceId]?.answered);
       if (firstUnanswered !== -1) nextIdx = firstUnanswered;
@@ -264,6 +277,7 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
       answers: filteredAnswers,
       drafts: filteredDrafts,
       delayedGraded: false,
+      submittingDelayed: false,
       finished: false,
       startedAt: snap.startedAt || Date.now(),
       qStartedAt: Date.now(),
@@ -303,19 +317,10 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
     writeUnfinishedLabSnapshot(st.userId, get());
 
     if (!st.settings.delayedFeedback && cur.historyRid) {
-      const entry: LabHistoryEntry = {
-        rid: `${cur.historyRid}::conf`,
-        id: item.questionId,
-        r: cur.ok,
-        t: Date.now(),
-        d: cur.durationMs,
+      void getLabSyncEngine()?.updateHistoryEntry(cur.historyRid, {
         conf,
         ...(cur.ok && conf === 1 ? { rating: 2 } : {}),
-        mode: st.mode,
-        blind: cur.blindUsed,
-        requeued: item.isRequeued,
-      };
-      void getLabSyncEngine()?.appendHistory([entry]);
+      });
     }
   },
 
@@ -346,31 +351,43 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
     return true;
   },
 
-  submitDelayedExam: () => {
+  submitDelayedExam: async () => {
     const st = get();
-    if (st.delayedGraded) return;
-    const entries: LabHistoryEntry[] = [];
-    for (const item of st.queue) {
-      const ans = st.answers[item.instanceId];
-      if (!ans || !ans.answered) continue;
-      entries.push({
-        rid: ans.historyRid || `${item.questionId}::${ans.recordedAt}::${Math.random().toString(36).slice(2, 6)}`,
-        id: item.questionId,
-        r: ans.ok,
-        t: ans.recordedAt || Date.now(),
-        d: ans.durationMs,
-        ...(ans.conf ? { conf: ans.conf } : {}),
-        ...(ans.rating ? { rating: ans.rating } : {}),
-        mode: st.mode,
-        ...(ans.blindUsed ? { blind: true } : {}),
-        ...(item.isRequeued ? { requeued: true } : {}),
-      });
+    if (st.delayedGraded || st.submittingDelayed) return false;
+    set({ submittingDelayed: true });
+    try {
+      const entries: LabHistoryEntry[] = [];
+      for (const item of st.queue) {
+        const ans = st.answers[item.instanceId];
+        if (!ans || !ans.answered) continue;
+        entries.push({
+          rid:
+            ans.historyRid ||
+            `${item.questionId}::${ans.recordedAt}::${Math.random().toString(36).slice(2, 6)}`,
+          id: item.questionId,
+          r: ans.ok,
+          t: ans.recordedAt || Date.now(),
+          d: ans.durationMs,
+          ...(ans.conf ? { conf: ans.conf } : {}),
+          ...(ans.rating ? { rating: ans.rating } : {}),
+          mode: st.mode,
+          ...(ans.blindUsed ? { blind: true } : {}),
+          ...(item.isRequeued ? { requeued: true } : {}),
+        });
+      }
+      if (entries.length > 0) {
+        const engine = getLabSyncEngine();
+        if (engine) {
+          await engine.appendHistory(entries);
+        }
+      }
+      clearUnfinishedLabSnapshot(st.userId);
+      set({ delayedGraded: true, submittingDelayed: false, finished: true });
+      return true;
+    } catch {
+      set({ submittingDelayed: false });
+      return false;
     }
-    if (entries.length > 0) {
-      void getLabSyncEngine()?.appendHistory(entries);
-    }
-    clearUnfinishedLabSnapshot(st.userId);
-    set({ delayedGraded: true, finished: true });
   },
 
   retryCurrentItem: () => {
@@ -389,14 +406,14 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
     writeUnfinishedLabSnapshot(userId, get());
   },
 
-  finishSession: () => {
+  finishSession: async () => {
     const st = get();
     if (st.settings.delayedFeedback && !st.delayedGraded) {
-      st.submitDelayedExam();
-      return;
+      return st.submitDelayedExam();
     }
     clearUnfinishedLabSnapshot(st.userId);
     set({ finished: true });
+    return true;
   },
 
   exitSession: () => {
@@ -408,6 +425,7 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
       answers: {},
       drafts: {},
       delayedGraded: false,
+      submittingDelayed: false,
       finished: false,
     });
   },
@@ -420,6 +438,7 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
       answers: {},
       drafts: {},
       delayedGraded: false,
+      submittingDelayed: false,
       finished: false,
     });
   },

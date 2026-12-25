@@ -26,6 +26,7 @@ import type { LiveStudySnapshot } from '@/sync/hooks';
 import { useQuizStore } from '@/store/useQuizStore';
 import { useUiStore } from '@/store/useUiStore';
 import { getSyncEngine } from '@/sync/engine';
+import { findNextUnansweredIndex, shouldIgnoreQuizKeydown } from '@/lib/keyboard';
 import { useBi } from '@/i18n/useBi';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -155,14 +156,40 @@ export const QuizView: React.FC<QuizViewProps> = ({
     [clearAutoNext, setIndex],
   );
 
-  const handleFinishSession = useCallback(() => {
+  const handleFinishSession = useCallback(async () => {
     clearAutoNext();
+    const st = useQuizStore.getState();
+    const unanswered = st.queue.filter((item) => !st.answers[item.id]?.answered);
+    if (unanswered.length > 0 && st.queue.length > 0) {
+      const ok = await confirm({
+        title: bi('提前结算本次练习', 'Finish Session Early'),
+        message: bi(
+          `还有 ${unanswered.length} / ${st.queue.length} 题未作答。确定直接结算吗？`,
+          `${unanswered.length} of ${st.queue.length} questions are still unanswered. Finish anyway?`,
+        ),
+        confirmText: bi('仍然结算', 'Finish Now'),
+        cancelText: bi('去补答', 'Keep Answering'),
+      });
+      if (!ok) {
+        const nextUnanswered = findNextUnansweredIndex(
+          st.queue,
+          (item) => item.id,
+          st.answers,
+          st.idx,
+        );
+        if (nextUnanswered !== -1 && nextUnanswered !== st.idx) {
+          st.setIndex(nextUnanswered);
+        }
+        return;
+      }
+    }
     finishSession();
-  }, [clearAutoNext, finishSession]);
+  }, [clearAutoNext, finishSession, confirm, bi]);
 
   const scheduleAutoNext = useCallback(
     (targetQ: LocalQuestion, expectedIdx: number) => {
       if (!useUiStore.getState().autoNextOnCorrect) return;
+      const expectedStartedAt = useQuizStore.getState().startedAt;
       clearAutoNext();
       setAutoAdvancing(true);
       const hasRichContext = Boolean((targetQ.media && targetQ.media.length > 0) || targetQ.psg);
@@ -171,13 +198,38 @@ export const QuizView: React.FC<QuizViewProps> = ({
         autoNextTimerRef.current = null;
         setAutoAdvancing(false);
         const st = useQuizStore.getState();
-        if (!st.active || st.finished || st.idx !== expectedIdx) return;
-        if (st.idx < st.queue.length - 1) st.setIndex(st.idx + 1);
-        else st.finishSession();
+        if (
+          !st.active ||
+          st.finished ||
+          st.startedAt !== expectedStartedAt ||
+          st.idx !== expectedIdx ||
+          st.queue[st.idx]?.id !== targetQ.id ||
+          !useUiStore.getState().autoNextOnCorrect
+        ) {
+          return;
+        }
+        const nextUnanswered = findNextUnansweredIndex(
+          st.queue,
+          (item) => item.id,
+          st.answers,
+          st.idx,
+        );
+        if (nextUnanswered !== -1) {
+          st.setIndex(nextUnanswered);
+        } else {
+          st.finishSession();
+        }
       }, delay);
     },
     [clearAutoNext],
   );
+
+  // Cancel pending auto-advance when user opens modals/sheets or toggles off auto-next
+  useEffect(() => {
+    if (sheetOpen || anyModalOpen || !autoNextOnCorrect) {
+      clearAutoNext();
+    }
+  }, [sheetOpen, anyModalOpen, autoNextOnCorrect, clearAutoNext]);
 
   // Elapsed timer per unanswered question
   useEffect(() => {
@@ -197,17 +249,19 @@ export const QuizView: React.FC<QuizViewProps> = ({
     const capped = rawDuration > MAX_QUESTION_MS;
     const durationMs = Math.min(rawDuration, MAX_QUESTION_MS);
 
+    const now = Date.now();
+    const rid = `${q.id}::${now}::${Math.random().toString(36).slice(2, 6)}`;
     recordAnswer(q.id, {
       answered: true,
       userAns: userAnsRaw,
       ok,
       selfCheck,
       durationMs,
+      historyRid: rid,
     });
 
-    const now = Date.now();
     const entry: HistoryEntry = {
-      rid: `${q.id}::${now}::${Math.random().toString(36).slice(2, 6)}`,
+      rid,
       id: q.id,
       r: ok,
       t: now,
@@ -267,16 +321,22 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const handleSelfOverride = (markCorrect: boolean) => {
     if (!q || !saved) return;
     recordAnswer(q.id, { ...saved, ok: markCorrect, selfCheck: true });
-    const now = Date.now();
-    void getSyncEngine()?.appendHistory([
-      {
-        rid: `${q.id}::self::${now}`,
-        id: q.id,
-        r: markCorrect,
-        t: now,
-        d: 1000,
-      },
-    ]);
+    if (saved.historyRid) {
+      void getSyncEngine()?.updateHistoryEntry(saved.historyRid, { r: markCorrect });
+    } else {
+      const now = Date.now();
+      const rid = `${q.id}::self::${now}`;
+      recordAnswer(q.id, { ...saved, ok: markCorrect, selfCheck: true, historyRid: rid });
+      void getSyncEngine()?.appendHistory([
+        {
+          rid,
+          id: q.id,
+          r: markCorrect,
+          t: now,
+          d: saved.durationMs || 1000,
+        },
+      ]);
+    }
     pushToast(
       markCorrect ? bi('已按自测标记为答对', 'Marked correct via self-check') : bi('已标记为答错', 'Marked wrong'),
       markCorrect ? 'success' : 'info',
@@ -314,21 +374,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
     exitSession();
   };
 
-  // Keyboard shortcuts (strictly guarded against inputs/textareas and open modals)
+  // Keyboard shortcuts (strictly guarded against modifiers, IME, inputs/textareas, and open modals)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const ui = useUiStore.getState();
-      if (finished || sheetOpen || anyModalOpen || ui.dialog) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
+      if (finished || sheetOpen || psgOpenMobile || anyModalOpen || ui.dialog) return;
+      if (shouldIgnoreQuizKeydown(e, { blockRepeat: true })) return;
       if (!q) return;
 
       if (e.key === 'ArrowLeft' && idx > 0) {
@@ -339,7 +390,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         if (idx < queue.length - 1) goToIndex(idx + 1);
-        else handleFinishSession();
+        else void handleFinishSession();
         return;
       }
       if (e.key.toLowerCase() === 's') {
@@ -351,7 +402,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
         e.preventDefault();
         if (isAnswered) {
           if (idx < queue.length - 1) goToIndex(idx + 1);
-          else handleFinishSession();
+          else void handleFinishSession();
         } else if (q.type === 'multi' && multiDraft.size > 0) {
           submitMulti();
         }
@@ -916,7 +967,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 <ArrowRight className="w-4 h-4" />
               </Button>
             ) : (
-              <Button variant="primary" onClick={handleFinishSession}>
+              <Button variant="primary" onClick={() => void handleFinishSession()}>
                 <Check className="w-4 h-4" />
                 {bi('查看本次结算', 'Finish Session')}
               </Button>
@@ -967,7 +1018,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
         subtitle={bi(`共 ${queue.length} 题，已作答 ${answeredCount} 题`, `${answeredCount} / ${queue.length} answered`)}
         size="md"
         footer={
-          <Button variant="primary" size="sm" onClick={() => { setSheetOpen(false); handleFinishSession(); }}>
+          <Button variant="primary" size="sm" onClick={() => { setSheetOpen(false); void handleFinishSession(); }}>
             {bi('交卷结算', 'Finish Session')}
           </Button>
         }

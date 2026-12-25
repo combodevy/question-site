@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Check, Plus, Save, Search, Trash2 } from 'lucide-react';
-import type { Question, QuestionType } from '@qs/shared';
-import { adminApi, type AdminUserRow } from '@/lib/api';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Check, Plus, RefreshCw, Save, Search, Trash2 } from 'lucide-react';
+import { normalizeQuestion, type Question, type QuestionType } from '@qs/shared';
+import { ApiError, adminApi, type AdminUserRow } from '@/lib/api';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 import { useUiStore } from '@/store/useUiStore';
 import { Card } from '@/components/ui/Card';
@@ -13,18 +13,55 @@ interface AdminBankEditorViewProps {
   initialUserId?: string;
 }
 
+interface LoadedBankContext {
+  userId: string;
+  setId: number;
+  version: number;
+  bankName: string;
+}
+
+function parseRawQuestionsJson(raw: string): { ok: true; questions: Question[] } | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? `JSON 语法错误：${e.message}` : 'JSON 解析失败' };
+  }
+  if (!Array.isArray(parsed)) {
+    return { ok: false, error: 'JSON 必须是题目数组 [...]' };
+  }
+  const normalized: Question[] = [];
+  for (let i = 0; i < parsed.length; i += 1) {
+    const item = parsed[i];
+    if (!item || typeof item !== 'object') {
+      return { ok: false, error: `第 ${i + 1} 项不是有效的题目对象` };
+    }
+    const q = normalizeQuestion(item);
+    if (!q) {
+      return { ok: false, error: `第 ${i + 1} 项无法解析为有效题目` };
+    }
+    normalized.push(q);
+  }
+  return { ok: true, questions: normalized };
+}
+
 export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initialUserId }) => {
-  const { pushToast } = useUiStore();
+  const { confirm, pushToast } = useUiStore();
 
   const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const [pinnedTargetUser, setPinnedTargetUser] = useState<AdminUserRow | null>(null);
   const [selectedUid, setSelectedUid] = useState(
     () => initialUserId || readSelectMemory('admin_bank_uid', ''),
   );
-  const [setId, setSetId] = useState<number | null>(null);
+  const [loadedCtx, setLoadedCtx] = useState<LoadedBankContext | null>(null);
   const [bankName, setBankName] = useState('');
   const [questions, setQuestions] = useState<Question[]>([]);
+  const [explicitDeletedIds, setExplicitDeletedIds] = useState<string[]>([]);
   const [mode, setMode] = useState<'visual' | 'json'>('visual');
-  const [rawJson, setRawJson] = useState('');
+  const [rawJson, setRawJson] = useState('[]');
+  const [jsonDirty, setJsonDirty] = useState(false);
+  const [visualDirty, setVisualDirty] = useState(false);
+  const [jsonError, setJsonError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | QuestionType>(
     () =>
@@ -37,45 +74,163 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         'qa',
       ]) as 'all' | QuestionType,
   );
+  const [loadingBank, setLoadingBank] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [conflictInfo, setConflictInfo] = useState<{
+    message: string;
+    serverVersion?: number;
+  } | null>(null);
   const [saving, setSaving] = useState(false);
+  const loadSeqRef = useRef(0);
 
+  // Sync when navigating from AdminUsersView with a new initialUserId
   useEffect(() => {
+    if (initialUserId) {
+      setSelectedUid(initialUserId);
+    }
+  }, [initialUserId]);
+
+  // Load first 100 users as selector candidates; NEVER silently overwrite an explicit initialUserId
+  useEffect(() => {
+    let cancelled = false;
     void adminApi.usersList(1, 100, '').then((r) => {
+      if (cancelled) return;
       setUsers(r.users);
-      const savedOrInitial = initialUserId || readSelectMemory('admin_bank_uid', '');
-      const valid = r.users.some((u) => u.id === savedOrInitial);
-      if (valid) {
-        setSelectedUid(savedOrInitial);
+      if (initialUserId) {
+        setSelectedUid(initialUserId);
+        return;
+      }
+      const savedUid = readSelectMemory('admin_bank_uid', '');
+      if (savedUid) {
+        setSelectedUid(savedUid);
       } else if (r.users.length) {
         setSelectedUid(r.users[0].id);
       }
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [initialUserId]);
 
+  // If selectedUid is outside the first 100 users, fetch its dossier summary to pin in selector
   useEffect(() => {
-    if (!selectedUid) return;
-    void (async () => {
+    if (!selectedUid) {
+      setPinnedTargetUser(null);
+      return;
+    }
+    if (users.some((u) => u.id === selectedUid)) {
+      setPinnedTargetUser(null);
+      return;
+    }
+    let cancelled = false;
+    void adminApi
+      .userDossier(selectedUid)
+      .then((res) => {
+        if (cancelled) return;
+        setPinnedTargetUser({
+          id: res.user.id,
+          user_id: res.user.id,
+          email: res.user.email,
+          username: res.user.username,
+          is_admin: res.user.is_admin,
+          bank_count: res.sets.length,
+          question_count: res.studyStats.totalQuestions,
+          sync_count: 0,
+          conflict_count: 0,
+          error_count: 0,
+          last_active_at: '',
+          last_ip: '-',
+          last_device: '-',
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setPinnedTargetUser(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedUid, users]);
+
+  const loadTargetBank = useCallback(
+    async (uid: string) => {
+      const seq = ++loadSeqRef.current;
+      setLoadingBank(true);
+      setLoadError(null);
+      setConflictInfo(null);
+      setJsonError(null);
+      setLoadedCtx(null);
+      setBankName('');
+      setQuestions([]);
+      setRawJson('[]');
+      setExplicitDeletedIds([]);
+      setVisualDirty(false);
+      setJsonDirty(false);
+
+      if (!uid) {
+        setLoadingBank(false);
+        return;
+      }
+
       try {
-        const setsRes = await adminApi.usersSets(selectedUid);
+        const setsRes = await adminApi.usersSets(uid);
+        if (seq !== loadSeqRef.current) return;
         const first = setsRes.sets[0];
         if (!first) {
-          setSetId(null);
+          setLoadedCtx(null);
           setBankName('');
           setQuestions([]);
           setRawJson('[]');
+          setLoadingBank(false);
           return;
         }
         const detail = await adminApi.setDetails(first.id);
-        setSetId(first.id);
+        if (seq !== loadSeqRef.current) return;
+        if (detail.user_id && detail.user_id !== uid) {
+          setLoadError('返回题库归属与目标用户不一致，已禁止编辑');
+          setLoadingBank(false);
+          return;
+        }
+        const nextQs = detail.questions || [];
+        setLoadedCtx({
+          userId: uid,
+          setId: detail.bank_info.id,
+          version: detail.bank_info.version,
+          bankName: detail.bank_info.name,
+        });
         setBankName(detail.bank_info.name);
-        setQuestions(detail.questions || []);
-        setRawJson(JSON.stringify(detail.questions || [], null, 2));
+        setQuestions(nextQs);
+        setRawJson(JSON.stringify(nextQs, null, 2));
       } catch (e) {
-        pushToast(e instanceof Error ? e.message : String(e), 'error');
+        if (seq !== loadSeqRef.current) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        setLoadError(msg);
+        pushToast(msg, 'error');
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoadingBank(false);
+        }
       }
-    })();
-  }, [selectedUid, pushToast]);
+    },
+    [pushToast],
+  );
+
+  useEffect(() => {
+    void loadTargetBank(selectedUid);
+  }, [selectedUid, loadTargetBank]);
+
+  const userOptions = useMemo(() => {
+    const list = pinnedTargetUser && !users.some((u) => u.id === pinnedTargetUser.id)
+      ? [pinnedTargetUser, ...users]
+      : users;
+    const opts = list.map((u) => ({
+      value: u.id,
+      label: `${u.username} (${u.question_count} 题)`,
+    }));
+    if (selectedUid && !opts.some((o) => o.value === selectedUid)) {
+      opts.unshift({ value: selectedUid, label: `目标用户 (${selectedUid.slice(0, 8)}…)` });
+    }
+    return opts;
+  }, [users, pinnedTargetUser, selectedUid]);
 
   const filtered = useMemo(() => {
     const qLower = search.trim().toLowerCase();
@@ -93,7 +248,6 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       });
   }, [questions, search, typeFilter]);
 
-  // Fixed TF-aware quality audit
   const auditIssues = useMemo(() => {
     const issues: string[] = [];
     const seenStem = new Map<string, number>();
@@ -124,6 +278,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
   }, [questions]);
 
   const updateQuestionAt = (idx: number, patch: Partial<Question>) => {
+    setVisualDirty(true);
     setQuestions((prev) => {
       const next = [...prev];
       next[idx] = { ...next[idx], ...patch, _editedAt: Date.now() };
@@ -131,33 +286,120 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
     });
   };
 
-  const handleSave = async () => {
-    if (!selectedUid || !setId) {
-      pushToast('该用户尚未建立题库', 'warning');
+  const handleDeleteVisualAt = (idx: number) => {
+    const target = questions[idx];
+    if (!target) return;
+    setVisualDirty(true);
+    setExplicitDeletedIds((prev) => (prev.includes(target.id) ? prev : [...prev, target.id]));
+    setQuestions((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const switchMode = (nextMode: 'visual' | 'json') => {
+    if (nextMode === mode) return;
+    if (nextMode === 'visual') {
+      if (jsonDirty) {
+        const parsed = parseRawQuestionsJson(rawJson);
+        if (!parsed.ok) {
+          setJsonError(parsed.error);
+          pushToast(parsed.error, 'error');
+          return;
+        }
+        setJsonError(null);
+        const nextIds = new Set(parsed.questions.map((q) => q.id));
+        const removedInJson = questions.map((q) => q.id).filter((id) => !nextIds.has(id));
+        setExplicitDeletedIds((prev) => {
+          const merged = new Set(prev.filter((id) => !nextIds.has(id)));
+          for (const id of removedInJson) merged.add(id);
+          return Array.from(merged);
+        });
+        setQuestions(parsed.questions);
+        setJsonDirty(false);
+        setVisualDirty(true);
+      }
+      setMode('visual');
       return;
     }
+    // visual -> json: serialize current questions into rawJson
+    setRawJson(JSON.stringify(questions, null, 2));
+    setJsonError(null);
+    setJsonDirty(false);
+    setMode('json');
+  };
+
+  const handleSelectUser = async (nextUid: string) => {
+    if (nextUid === selectedUid) return;
+    if (visualDirty || jsonDirty) {
+      const ok = await confirm({
+        title: '存在未保存的修改',
+        message: '当前用户题库有未保存的草稿修改，切换用户将放弃未保存内容。确定继续吗？',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setSelectedUid(nextUid);
+    writeSelectMemory('admin_bank_uid', nextUid);
+  };
+
+  const handleSave = async () => {
+    if (loadingBank) {
+      pushToast('正在加载目标题库，请稍候', 'warning');
+      return;
+    }
+    if (!loadedCtx || loadedCtx.userId !== selectedUid) {
+      pushToast('当前目标题库尚未就绪或用户不匹配，请先刷新', 'warning');
+      return;
+    }
+
     let payloadQs = questions;
+    let deletesToSend: string[] | undefined = explicitDeletedIds;
+
     if (mode === 'json') {
-      try {
-        const parsed = JSON.parse(rawJson) as Question[];
-        if (!Array.isArray(parsed)) throw new Error('JSON 必须是题目数组 [...]');
-        payloadQs = parsed;
-        setQuestions(parsed);
-      } catch (e) {
-        pushToast(e instanceof Error ? e.message : 'JSON 解析失败', 'error');
+      const parsed = parseRawQuestionsJson(rawJson);
+      if (!parsed.ok) {
+        setJsonError(parsed.error);
+        pushToast(parsed.error, 'error');
         return;
       }
+      setJsonError(null);
+      payloadQs = parsed.questions;
+      setQuestions(parsed.questions);
+      // In Raw JSON mode, full-list diff applies (protected by strict expectedVersion check on server)
+      deletesToSend = undefined;
     }
+
     setSaving(true);
+    setConflictInfo(null);
     try {
-      await adminApi.updateUserBank(selectedUid, setId, bankName || '默认题库', payloadQs);
-      pushToast(`已保存 ${payloadQs.length} 道题目并递增同步序列`, 'success');
+      const res = await adminApi.updateUserBank(
+        loadedCtx.userId,
+        loadedCtx.setId,
+        bankName || loadedCtx.bankName || '默认题库',
+        payloadQs,
+        loadedCtx.version,
+        deletesToSend,
+      );
+      const nextVersion = typeof res.version === 'number' ? res.version : loadedCtx.version + 1;
+      setLoadedCtx((prev) => (prev ? { ...prev, version: nextVersion, bankName: bankName || prev.bankName } : prev));
+      setExplicitDeletedIds([]);
+      setVisualDirty(false);
+      setJsonDirty(false);
+      setRawJson(JSON.stringify(payloadQs, null, 2));
+      pushToast(`已保存 ${payloadQs.length} 道题目（v${nextVersion}）并递增同步序列`, 'success');
     } catch (e) {
-      pushToast(e instanceof Error ? e.message : String(e), 'error');
+      if (e instanceof ApiError && e.status === 409) {
+        setConflictInfo({
+          message: e.message,
+        });
+        pushToast('保存被拦截：云端题库版本已更新，草稿已保留', 'warning');
+      } else {
+        pushToast(e instanceof Error ? e.message : String(e), 'error');
+      }
     } finally {
       setSaving(false);
     }
   };
+
+  const canEdit = Boolean(loadedCtx && loadedCtx.userId === selectedUid && !loadingBank && !loadError);
 
   return (
     <div className="space-y-5">
@@ -165,14 +407,15 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         <div>
           <h1 className="text-xl font-semibold text-ink">用户题库在线编辑与质检</h1>
           <p className="text-xs text-ink-muted mt-0.5">
-            支持单/多/判/填/问五类题型过滤，完整保留 media/psg/大小写
+            支持单/多/判/填/问五类题型过滤，带乐观版本锁防止覆盖用户新同步题目
+            {loadedCtx && ` | 基线版本 v${loadedCtx.version}`}
           </p>
         </div>
         <div className="flex items-center gap-2">
           <div className="inline-flex p-0.5 rounded-xl bg-surface-muted border border-line text-xs">
             <button
               type="button"
-              onClick={() => setMode('visual')}
+              onClick={() => switchMode('visual')}
               className={`px-3 py-1.5 rounded-lg ${
                 mode === 'visual' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-ink-muted'
               }`}
@@ -181,10 +424,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
             </button>
             <button
               type="button"
-              onClick={() => {
-                setRawJson(JSON.stringify(questions, null, 2));
-                setMode('json');
-              }}
+              onClick={() => switchMode('json')}
               className={`px-3 py-1.5 rounded-lg ${
                 mode === 'json' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-ink-muted'
               }`}
@@ -192,7 +432,22 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
               Raw JSON
             </button>
           </div>
-          <Button size="sm" variant="primary" loading={saving} onClick={() => void handleSave()}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={loadingBank || !selectedUid}
+            onClick={() => void loadTargetBank(selectedUid)}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingBank ? 'animate-spin' : ''}`} />
+            刷新
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            loading={saving}
+            disabled={!canEdit}
+            onClick={() => void handleSave()}
+          >
             <Save className="w-3.5 h-3.5" />
             保存推送
           </Button>
@@ -205,11 +460,8 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
             fullWidth
             ariaLabel="选择用户"
             value={selectedUid}
-            onChange={(v) => {
-              setSelectedUid(v);
-              writeSelectMemory('admin_bank_uid', v);
-            }}
-            options={users.map((u) => ({ value: u.id, label: `${u.username} (${u.question_count} 题)` }))}
+            onChange={(v) => void handleSelectUser(v)}
+            options={userOptions}
           />
         </div>
 
@@ -245,108 +497,152 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         </div>
       </Card>
 
-      {auditIssues.length > 0 ? (
-        <details className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200">
-          <summary className="cursor-pointer font-semibold inline-flex items-center gap-1.5">
-            <AlertTriangle className="w-4 h-4" />
-            发现 {auditIssues.length} 处质量隐患
-          </summary>
-          <ul className="mt-2 space-y-1 list-disc pl-5 max-h-36 overflow-y-auto">
-            {auditIssues.map((msg, i) => (
-              <li key={i}>{msg}</li>
-            ))}
-          </ul>
-        </details>
-      ) : (
-        questions.length > 0 && (
-          <div className="px-3 py-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1.5">
-            <Check className="w-4 h-4" />
-            质量巡检通过（0 异常）
+      {conflictInfo && (
+        <div className="p-3.5 rounded-xl border border-red-500/40 bg-red-500/10 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            <span>{conflictInfo.message}</span>
           </div>
-        )
-      )}
-
-      {mode === 'json' ? (
-        <textarea
-          rows={20}
-          value={rawJson}
-          onChange={(e) => setRawJson(e.target.value)}
-          className="w-full p-4 rounded-2xl bg-surface border border-line font-mono text-xs text-ink outline-none focus:border-accent"
-        />
-      ) : (
-        <div className="space-y-3">
-          {filtered.slice(0, 60).map(({ item, index }) => (
-            <Card key={item.id} padding="sm" className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Badge tone="accent">{item.type}</Badge>
-                  <input
-                    value={item.sub}
-                    onChange={(e) => updateQuestionAt(index, { sub: e.target.value })}
-                    className="h-7 px-2 rounded-lg bg-canvas border border-line text-xs text-ink w-28"
-                  />
-                  <input
-                    value={item.chap}
-                    onChange={(e) => updateQuestionAt(index, { chap: e.target.value })}
-                    className="h-7 px-2 rounded-lg bg-canvas border border-line text-xs text-ink w-32"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setQuestions((prev) => prev.filter((_, i) => i !== index))}
-                  className="p-1.5 text-ink-muted hover:text-red-500"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <textarea
-                rows={2}
-                value={item.q}
-                onChange={(e) => updateQuestionAt(index, { q: e.target.value })}
-                className="w-full p-2.5 rounded-xl bg-canvas border border-line text-xs text-ink outline-none"
-              />
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-ink-muted">答案：</span>
-                <input
-                  value={item.a}
-                  onChange={(e) => updateQuestionAt(index, { a: e.target.value })}
-                  className="h-7 px-2 rounded-lg bg-canvas border border-line font-mono text-xs text-ink w-40"
-                />
-                {item.media && item.media.length > 0 && (
-                  <Badge tone="neutral">media: {item.media.length}</Badge>
-                )}
-                {item.psg && <Badge tone="neutral">含阅读材料</Badge>}
-              </div>
-            </Card>
-          ))}
-          {filtered.length > 60 && (
-            <div className="text-center text-xs text-ink-muted py-2">
-              仅显示前 60 题，可使用上方筛选或 Raw JSON 模式。
-            </div>
-          )}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() =>
-              setQuestions((prev) => [
-                ...prev,
-                {
-                  id: `q-${Date.now()}`,
-                  type: 'mcq',
-                  sub: '默认科目',
-                  chap: '默认章节',
-                  q: '新题目题干',
-                  o: ['选项 A', '选项 B', '选项 C', '选项 D'],
-                  a: 'A',
-                  d: '',
-                },
-              ])
-            }
-          >
-            <Plus className="w-3.5 h-3.5" />
-            追加一道新题
+          <Button size="sm" variant="outline" onClick={() => void loadTargetBank(selectedUid)}>
+            <RefreshCw className="w-3.5 h-3.5" />
+            加载最新题库（放弃本地草稿）
           </Button>
         </div>
+      )}
+
+      {jsonError && (
+        <div className="p-3 rounded-xl border border-red-500/40 bg-red-500/10 text-xs text-red-700 dark:text-red-300">
+          {jsonError}
+        </div>
+      )}
+
+      {loadError ? (
+        <Card className="p-6 text-center space-y-3">
+          <div className="text-sm font-medium text-red-600 dark:text-red-400">
+            目标题库加载失败：{loadError}
+          </div>
+          <div className="text-xs text-ink-muted">
+            为防止误改其他用户数据，编辑器已锁定。请重试加载或返回用户列表重新选择。
+          </div>
+          <Button size="sm" variant="outline" onClick={() => void loadTargetBank(selectedUid)}>
+            重新加载
+          </Button>
+        </Card>
+      ) : loadingBank ? (
+        <Card className="p-8 text-center text-xs text-ink-muted">正在加载目标用户题库…</Card>
+      ) : !loadedCtx ? (
+        <Card className="p-8 text-center text-xs text-ink-muted">该用户尚未建立云端题库。</Card>
+      ) : (
+        <>
+          {auditIssues.length > 0 ? (
+            <details className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200">
+              <summary className="cursor-pointer font-semibold inline-flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4" />
+                发现 {auditIssues.length} 处质量隐患
+              </summary>
+              <ul className="mt-2 space-y-1 list-disc pl-5 max-h-36 overflow-y-auto">
+                {auditIssues.map((msg, i) => (
+                  <li key={i}>{msg}</li>
+                ))}
+              </ul>
+            </details>
+          ) : (
+            questions.length > 0 && (
+              <div className="px-3 py-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1.5">
+                <Check className="w-4 h-4" />
+                质量巡检通过（0 异常）
+              </div>
+            )
+          )}
+
+          {mode === 'json' ? (
+            <textarea
+              rows={20}
+              value={rawJson}
+              onChange={(e) => {
+                setRawJson(e.target.value);
+                setJsonDirty(true);
+                setJsonError(null);
+              }}
+              className="w-full p-4 rounded-2xl bg-surface border border-line font-mono text-xs text-ink outline-none focus:border-accent"
+            />
+          ) : (
+            <div className="space-y-3">
+              {filtered.slice(0, 60).map(({ item, index }) => (
+                <Card key={item.id} padding="sm" className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Badge tone="accent">{item.type}</Badge>
+                      <input
+                        value={item.sub}
+                        onChange={(e) => updateQuestionAt(index, { sub: e.target.value })}
+                        className="h-7 px-2 rounded-lg bg-canvas border border-line text-xs text-ink w-28"
+                      />
+                      <input
+                        value={item.chap}
+                        onChange={(e) => updateQuestionAt(index, { chap: e.target.value })}
+                        className="h-7 px-2 rounded-lg bg-canvas border border-line text-xs text-ink w-32"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteVisualAt(index)}
+                      className="p-1.5 text-ink-muted hover:text-red-500"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={item.q}
+                    onChange={(e) => updateQuestionAt(index, { q: e.target.value })}
+                    className="w-full p-2.5 rounded-xl bg-canvas border border-line text-xs text-ink outline-none"
+                  />
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-ink-muted">答案：</span>
+                    <input
+                      value={item.a}
+                      onChange={(e) => updateQuestionAt(index, { a: e.target.value })}
+                      className="h-7 px-2 rounded-lg bg-canvas border border-line font-mono text-xs text-ink w-40"
+                    />
+                    {item.media && item.media.length > 0 && (
+                      <Badge tone="neutral">media: {item.media.length}</Badge>
+                    )}
+                    {item.psg && <Badge tone="neutral">含阅读材料</Badge>}
+                  </div>
+                </Card>
+              ))}
+              {filtered.length > 60 && (
+                <div className="text-center text-xs text-ink-muted py-2">
+                  仅显示前 60 题，可使用上方筛选或 Raw JSON 模式。
+                </div>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setVisualDirty(true);
+                  setQuestions((prev) => [
+                    ...prev,
+                    {
+                      id: `q-${Date.now()}`,
+                      type: 'mcq',
+                      sub: '默认科目',
+                      chap: '默认章节',
+                      q: '新题目题干',
+                      o: ['选项 A', '选项 B', '选项 C', '选项 D'],
+                      a: 'A',
+                      d: '',
+                    },
+                  ]);
+                }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                追加一道新题
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

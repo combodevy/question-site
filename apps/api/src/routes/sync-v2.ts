@@ -308,6 +308,21 @@ export function createSyncV2Router(): Hono<AppEnv> {
                     }
                     if (maxEntryT > 0) lastPracticeTime = maxEntryT;
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
+                } else if (m.op === 'update_history') {
+                    const existing = rawDb
+                        .prepare('SELECT rid FROM v2_answer_history WHERE user_id = ? AND rid = ?')
+                        .get(authUser.id, m.rid) as { rid: string } | undefined;
+                    if (!existing) {
+                        syncSeq -= 1;
+                        results.push({ opId: m.opId, op: m.op, status: 'not_found' });
+                        continue;
+                    }
+                    rawDb
+                        .prepare(
+                            'UPDATE v2_answer_history SET is_correct = ?, sync_seq = ? WHERE user_id = ? AND rid = ?'
+                        )
+                        .run(m.r ? 1 : 0, seq, authUser.id, m.rid);
+                    results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
                 } else if (m.op === 'clear_history') {
                     rawDb.prepare('DELETE FROM v2_answer_history WHERE user_id = ?').run(authUser.id);
                     rawDb

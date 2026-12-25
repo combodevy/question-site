@@ -217,4 +217,59 @@ describe('Science Lab isolated sync protocol (/api/lab/sync)', () => {
             'c-r1',
         ]);
     });
+
+    it('F10: lab_update_history updates confidence/rating in-place without duplicating attempts', async () => {
+        const { db, app } = createTestContext();
+        cleanups.push(() => db.close());
+
+        const su = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'labupd', password: 'Password123' },
+        });
+        const token = su.json?.token as string;
+
+        const p1 = await reqJson(app, '/api/lab/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'lu-1',
+                        op: 'lab_append_history',
+                        entries: [{ rid: 'lr-1', id: 'q1', r: true, t: 1700000500000, d: 6200, conf: 3 }],
+                    },
+                ],
+            },
+        });
+        expect(p1.status).toBe(200);
+        const c1 = p1.json?.cursor as number;
+
+        const p2 = await reqJson(app, '/api/lab/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    { opId: 'lu-2', op: 'lab_update_history', rid: 'lr-1', conf: 1, rating: 2 },
+                ],
+            },
+        });
+        expect(p2.status).toBe(200);
+        expect((p2.json?.results as Array<{ status: string }>)[0].status).toBe('applied');
+
+        const pullDelta = await reqJson(app, `/api/lab/sync/pull?cursor=${c1}&bankCursor=0`, { token });
+        expect(pullDelta.json?.history).toEqual([
+            expect.objectContaining({
+                rid: 'lr-1',
+                id: 'q1',
+                r: true,
+                t: 1700000500000,
+                d: 6200,
+                conf: 1,
+                rating: 2,
+            }),
+        ]);
+
+        const pullAll = await reqJson(app, '/api/lab/sync/pull?cursor=0&bankCursor=0', { token });
+        expect((pullAll.json?.history as unknown[]).length).toBe(1);
+    });
 });

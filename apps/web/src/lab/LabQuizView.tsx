@@ -32,6 +32,7 @@ import type { LiveLabSnapshot, LabStats } from '@/lab/hooks';
 import { useLabAuthStore } from '@/lab/useLabAuthStore';
 import { useLabQuizStore } from '@/lab/useLabQuizStore';
 import { getLabSyncEngine } from '@/lab/syncEngine';
+import { hasMeaningfulDraft, shouldIgnoreQuizKeydown } from '@/lib/keyboard';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { Button } from '@/components/ui/Button';
@@ -128,6 +129,8 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
     title,
     startedAt,
     qStartedAt,
+    delayedGraded,
+    submittingDelayed,
     finished,
     setIndex,
     setDraft,
@@ -142,6 +145,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
   } = useLabQuizStore();
 
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [delayedExitOpen, setDelayedExitOpen] = useState(false);
   const [psgOpenMobile, setPsgOpenMobile] = useState(false);
   const { mounted: psgMobileMounted, phase: psgMobilePhase } = useAnimatedPresence(psgOpenMobile, 210);
   const [psgFontSize, setPsgFontSize] = useState(15);
@@ -406,21 +410,34 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
     void getLabSyncEngine()?.setFlag(q.id, { starred: !isStarred });
   };
 
+  const handleFinishSession = async () => {
+    const ok = await finishSession();
+    if (!ok && settings.delayedFeedback && !delayedGraded) {
+      pushToast(
+        bi('交卷保存失败，会话与草稿已保留，请重试。', 'Failed to save submission; your answers are still intact.'),
+        'error',
+      );
+    } else if (ok && settings.delayedFeedback) {
+      setDelayedExitOpen(false);
+    }
+  };
+
   const handleExit = async () => {
     const answeredCount = Object.values(answers).filter((a) => a.answered).length;
-    if (!finished && answeredCount < queue.length && answeredCount > 0) {
-      const msg = settings.delayedFeedback
-        ? bi(
-            `模拟考模式尚有未交卷的 ${answeredCount} 题未上传。确定放弃本次会话吗？`,
-            `Delayed exam mode has ${answeredCount} unsubmitted items. Exit and discard?`,
-          )
-        : bi(
-            `已完成 ${answeredCount} / ${queue.length} 题（已作答记录已保存）。确定提前退出吗？`,
-            `Completed ${answeredCount}/${queue.length}. Answered records are saved. Exit now?`,
-          );
+    const hasDraft = Object.values(drafts).some((v) => hasMeaningfulDraft(v));
+
+    if (!finished && settings.delayedFeedback && !delayedGraded && (answeredCount > 0 || hasDraft)) {
+      setDelayedExitOpen(true);
+      return;
+    }
+
+    if (!finished && answeredCount < queue.length && (answeredCount > 0 || hasDraft)) {
       const ok = await confirm({
         title: bi('退出科学精练', 'Exit Lab Session'),
-        message: msg,
+        message: bi(
+          `已完成 ${answeredCount} / ${queue.length} 题（已作答记录已保存）。确定提前退出吗？`,
+          `Completed ${answeredCount}/${queue.length}. Answered records are saved. Exit now?`,
+        ),
       });
       if (!ok) return;
     }
@@ -440,19 +457,23 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
     }
   };
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts (strictly guarded against modifiers, IME, inputs, and open overlays)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const ui = useUiStore.getState();
-      if (finished || sheetOpen || anyModalOpen || ui.dialog || !item || !q) return;
-      const target = e.target as HTMLElement | null;
       if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
+        finished ||
+        sheetOpen ||
+        delayedExitOpen ||
+        psgOpenMobile ||
+        anyModalOpen ||
+        ui.dialog ||
+        !item ||
+        !q
       ) {
+        return;
+      }
+      if (shouldIgnoreQuizKeydown(e, { blockRepeat: true })) {
         return;
       }
 
@@ -464,7 +485,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         if (idx < queue.length - 1) setIndex(idx + 1);
-        else finishSession();
+        else void handleFinishSession();
         return;
       }
       if (e.key.toLowerCase() === 's') {
@@ -521,7 +542,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
         e.preventDefault();
         if (isAnswered) {
           if (idx < queue.length - 1) setIndex(idx + 1);
-          else finishSession();
+          else void handleFinishSession();
         } else if (q.type === 'multi' && optionsRevealed && multiDraft.size > 0) {
           submitMulti();
         }
@@ -1322,7 +1343,13 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                 <ArrowRight className="w-4 h-4" />
               </Button>
             ) : (
-              <Button variant="primary" onClick={finishSession} data-testid="lab-finish-btn">
+              <Button
+                variant="primary"
+                loading={submittingDelayed}
+                disabled={submittingDelayed}
+                onClick={() => void handleFinishSession()}
+                data-testid="lab-finish-btn"
+              >
                 <Check className="w-4 h-4" />
                 {settings.delayedFeedback ? bi('交卷并查看精析', 'Submit Exam') : bi('完成并结算', 'Finish Session')}
               </Button>
@@ -1392,9 +1419,11 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
           <Button
             variant="primary"
             size="sm"
+            loading={submittingDelayed}
+            disabled={submittingDelayed}
             onClick={() => {
               setSheetOpen(false);
-              finishSession();
+              void handleFinishSession();
             }}
           >
             {settings.delayedFeedback ? bi('交卷结算', 'Grade All') : bi('结束并结算', 'Finish')}
@@ -1431,6 +1460,55 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
               </button>
             );
           })}
+        </div>
+      </Modal>
+      {/* Delayed Exam Exit Confirmation Modal */}
+      <Modal
+        open={delayedExitOpen}
+        onClose={() => setDelayedExitOpen(false)}
+        title={bi('本场模拟考尚未交卷', 'Exam Not Submitted Yet')}
+        size="sm"
+      >
+        <div className="space-y-4 text-xs text-ink">
+          <p className="leading-relaxed text-ink-muted">
+            {bi(
+              `当前已作答 ${answeredCount} / ${queue.length} 题，模拟考模式下只有在点击交卷后才会写入学习记录。直接放弃将丢失本场全部作答。`,
+              `You have answered ${answeredCount} / ${queue.length} items. In delayed exam mode, answers are only recorded upon submission. Discarding will lose all answers in this session.`,
+            )}
+          </p>
+          <div className="flex flex-col sm:flex-row sm:justify-end gap-2 pt-1">
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-red-500 hover:bg-red-500/10"
+              disabled={submittingDelayed}
+              onClick={() => {
+                setDelayedExitOpen(false);
+                exitSession();
+              }}
+              data-testid="lab-delayed-discard-btn"
+            >
+              {bi('放弃本场', 'Discard Session')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={submittingDelayed}
+              onClick={() => setDelayedExitOpen(false)}
+            >
+              {bi('继续作答', 'Keep Answering')}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={submittingDelayed}
+              disabled={submittingDelayed}
+              onClick={() => void handleFinishSession()}
+              data-testid="lab-delayed-submit-exit-btn"
+            >
+              {bi('交卷并结算', 'Submit & Grade')}
+            </Button>
+          </div>
         </div>
       </Modal>
     </div>

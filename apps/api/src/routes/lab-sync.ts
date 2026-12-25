@@ -119,6 +119,34 @@ export function createLabSyncRouter(): Hono<AppEnv> {
                     }
                     if (maxEntryT > 0) lastPracticeTime = maxEntryT;
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
+                } else if (m.op === 'lab_update_history') {
+                    const existing = rawDb
+                        .prepare(
+                            'SELECT rid, is_correct, confidence, rating FROM lab_answer_history WHERE user_id = ? AND rid = ?'
+                        )
+                        .get(authUser.id, m.rid) as
+                        | {
+                              rid: string;
+                              is_correct: number;
+                              confidence: number | null;
+                              rating: number | null;
+                          }
+                        | undefined;
+                    if (!existing) {
+                        syncSeq -= 1;
+                        results.push({ opId: m.opId, op: m.op, status: 'not_found' });
+                        continue;
+                    }
+                    const nextCorrect =
+                        typeof m.r === 'boolean' ? (m.r ? 1 : 0) : existing.is_correct;
+                    const nextConf = m.conf !== undefined ? m.conf : existing.confidence;
+                    const nextRating = m.rating !== undefined ? m.rating : existing.rating;
+                    rawDb
+                        .prepare(
+                            'UPDATE lab_answer_history SET is_correct = ?, confidence = ?, rating = ?, sync_seq = ? WHERE user_id = ? AND rid = ?'
+                        )
+                        .run(nextCorrect, nextConf, nextRating, seq, authUser.id, m.rid);
+                    results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
                 } else if (m.op === 'lab_clear_history') {
                     rawDb
                         .prepare('DELETE FROM lab_answer_history WHERE user_id = ?')

@@ -436,10 +436,10 @@ export const syncApi = {
       type ? `/api/user-backups?type=${type}` : '/api/user-backups',
     ),
   getBackup: (id: number) => apiFetch<BackupDetail>(`/api/user-backups?id=${id}`),
-  createBackup: (type: 'bank' | 'history', payload: unknown) =>
-    apiFetch<{ ok: true }>('/api/user-backups', {
+  createBackup: (type: 'bank' | 'history', payload: unknown, protectId?: number) =>
+    apiFetch<{ ok: true; id?: number }>('/api/user-backups', {
       method: 'POST',
-      body: { type, payload },
+      body: { type, payload, ...(typeof protectId === 'number' ? { protectId } : {}) },
     }),
   reportClientError: (message: string, stack: string, page: string) =>
     apiFetch<{ ok: true }>('/api/client-errors', {
@@ -599,10 +599,24 @@ export const adminApi = {
       user_id: string;
       questions: Question[];
     }>(`/api/admin/set-details?setId=${setId}`),
-  updateUserBank: (userId: string, setId: number, name: string, questions: Question[]) =>
-    apiFetch<{ ok: true }>('/api/admin/users-update-bank', {
+  updateUserBank: (
+    userId: string,
+    setId: number,
+    name: string,
+    questions: Question[],
+    expectedVersion: number,
+    explicitDeleteIds?: string[],
+  ) =>
+    apiFetch<{ ok: true; version?: number; syncSeq?: number }>('/api/admin/users-update-bank', {
       method: 'POST',
-      body: { userId, setId, name, questions },
+      body: {
+        userId,
+        setId,
+        name,
+        questions,
+        expectedVersion,
+        ...(Array.isArray(explicitDeleteIds) ? { explicitDeleteIds } : {}),
+      },
     }),
   pushBroadcast: (payload: {
     target: 'all' | 'multi' | 'user';

@@ -13,6 +13,15 @@ import { useUiStore } from '@/store/useUiStore';
 
 const BROADCAST_CHANNEL = 'qs_v2_sync';
 const PUSH_BATCH_SIZE = 400;
+const HISTORY_CHUNK_SIZE = 1000;
+const MAX_PUSH_BATCH_BYTES = 4 * 1024 * 1024;
+
+function utf8ByteLength(str: string): number {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(str).byteLength;
+  }
+  return str.length * 2;
+}
 
 function makeOpId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -89,6 +98,15 @@ export class SyncEngine {
       this.channel?.postMessage({ userId: this.userId, ts: Date.now() });
     } catch {
       // ignore
+    }
+  }
+
+  async getPendingCount(): Promise<number> {
+    if (this.destroyed) return 0;
+    try {
+      return await this.db.outbox.count();
+    } catch {
+      return 0;
     }
   }
 
@@ -381,18 +399,47 @@ export class SyncEngine {
       const prevT = typeof prevMeta?.value === 'number' ? prevMeta.value : 0;
       const nextT = Math.max(prevT, maxT);
       await this.db.meta.put({ key: 'lastPracticeTime', value: nextT });
-      const m: SyncMutation = {
-        opId: makeOpId(),
-        op: 'append_history',
-        entries,
-        lastPracticeTime: nextT,
-      };
-      await this.db.outbox.add({ opId: m.opId, op: m.op, mutation: m, createdAt: now });
+      const rows: OutboxEntry[] = [];
+      for (let i = 0; i < entries.length; i += HISTORY_CHUNK_SIZE) {
+        const chunk = entries.slice(i, i + HISTORY_CHUNK_SIZE);
+        const m: SyncMutation = {
+          opId: makeOpId(),
+          op: 'append_history',
+          entries: chunk,
+          lastPracticeTime: nextT,
+        };
+        rows.push({ opId: m.opId, op: m.op, mutation: m, createdAt: now });
+      }
+      await this.db.outbox.bulkAdd(rows);
     });
 
     await this.refreshMetaAndNotify();
     this.broadcast();
     this.schedulePush();
+  }
+
+  async updateHistoryEntry(rid: string, patch: { r: boolean }): Promise<void> {
+    if (!rid) return;
+    const now = Date.now();
+    let updated = false;
+    await this.db.transaction('rw', this.db.history, this.db.outbox, async () => {
+      const existing = await this.db.history.get(rid);
+      if (!existing) return;
+      await this.db.history.put({ ...existing, r: patch.r });
+      const m: SyncMutation = {
+        opId: makeOpId(),
+        op: 'update_history',
+        rid,
+        r: patch.r,
+      };
+      await this.db.outbox.add({ opId: m.opId, op: m.op, mutation: m, createdAt: now });
+      updated = true;
+    });
+    if (updated) {
+      await this.refreshMetaAndNotify();
+      this.broadcast();
+      this.schedulePush();
+    }
   }
 
   async clearHistory(): Promise<void> {
@@ -572,17 +619,22 @@ export class SyncEngine {
     this.schedulePush();
   }
 
-  async restoreFromBackup(type: 'bank' | 'history', payload: unknown): Promise<void> {
-    if (type === 'bank' && payload && typeof payload === 'object') {
+  async restoreFromBackup(
+    type: 'bank' | 'history',
+    payload: unknown,
+  ): Promise<{ synced: boolean }> {
+    if (!payload || typeof payload !== 'object') {
+      throw new Error('备份内容无效或已损坏');
+    }
+    if (type === 'bank') {
       const { sanitizeImportedBank } = await import('@/lib/parsers');
       const { questions } = sanitizeImportedBank(payload);
       await this.clearBank();
       if (questions.length) {
         await this.upsertQuestions(questions, false);
       }
-    } else if (type === 'history' && payload && typeof payload === 'object') {
+    } else if (type === 'history') {
       const p = payload as Record<string, unknown>;
-      await this.clearHistory();
       const rawHist = Array.isArray(p.history) ? p.history : [];
       const validHist: HistoryEntry[] = [];
       for (const h of rawHist) {
@@ -598,25 +650,45 @@ export class SyncEngine {
           ...(r.capped ? { capped: true } : {}),
         });
       }
+
+      await this.clearHistory();
       if (validHist.length) {
         await this.appendHistory(validHist);
       }
+
+      // Replace semantics when `starred` array is explicitly present (including empty `[]`);
+      // preserve existing stars when omitted in legacy backups.
       if (Array.isArray(p.starred)) {
-        for (const qid of p.starred) {
-          if (typeof qid === 'string' && qid) {
-            await this.setFlag(qid, { starred: true });
-          }
+        const targetStarred = new Set(
+          p.starred.filter((x): x is string => typeof x === 'string' && x.length > 0),
+        );
+        const currentStarredRows = await this.db.flags.filter((f) => f.starred).toArray();
+        const currentStarredSet = new Set(currentStarredRows.map((f) => f.questionId));
+        const toUnstar = currentStarredRows
+          .map((f) => f.questionId)
+          .filter((qid) => !targetStarred.has(qid));
+        const toStar = Array.from(targetStarred).filter((qid) => !currentStarredSet.has(qid));
+        if (toUnstar.length) {
+          await this.setFlagsBatch(toUnstar, { starred: false });
+        }
+        if (toStar.length) {
+          await this.setFlagsBatch(toStar, { starred: true });
         }
       }
+
       if (Array.isArray(p.hiddenMistakeIds)) {
-        for (const qid of p.hiddenMistakeIds) {
-          if (typeof qid === 'string' && qid) {
-            await this.setFlag(qid, { mistakeHidden: true });
-          }
+        const hiddenIds = Array.from(
+          new Set(
+            p.hiddenMistakeIds.filter((x): x is string => typeof x === 'string' && x.length > 0),
+          ),
+        );
+        if (hiddenIds.length) {
+          await this.setFlagsBatch(hiddenIds, { mistakeHidden: true });
         }
       }
     }
-    await this.syncNow();
+    const synced = await this.syncNow();
+    return { synced };
   }
 
   /* ---------- Core Two-Phase Sync ---------- */
@@ -690,10 +762,53 @@ export class SyncEngine {
     syncStore.setStatus({ status: 'syncing', lastError: null });
 
     try {
-      // 1. Push Outbox in batches
+      // 0. Self-heal any legacy oversized append_history op (> 2000 entries) before pushing
+      const headOversized = await this.db.outbox
+        .filter((o) => o.mutation.op === 'append_history' && o.mutation.entries.length > 2000)
+        .toArray();
+      if (headOversized.length > 0) {
+        await this.db.transaction('rw', this.db.outbox, async () => {
+          const allOps = await this.db.outbox.orderBy('seq').toArray();
+          const rebuilt: OutboxEntry[] = [];
+          for (const item of allOps) {
+            if (item.mutation.op === 'append_history' && item.mutation.entries.length > 2000) {
+              const { entries, lastPracticeTime } = item.mutation;
+              for (let i = 0; i < entries.length; i += HISTORY_CHUNK_SIZE) {
+                const m: SyncMutation = {
+                  opId: makeOpId(),
+                  op: 'append_history',
+                  entries: entries.slice(i, i + HISTORY_CHUNK_SIZE),
+                  ...(lastPracticeTime !== undefined ? { lastPracticeTime } : {}),
+                };
+                rebuilt.push({ opId: m.opId, op: m.op, mutation: m, createdAt: item.createdAt });
+              }
+            } else {
+              rebuilt.push({
+                opId: item.opId,
+                op: item.op,
+                mutation: item.mutation,
+                createdAt: item.createdAt,
+              });
+            }
+          }
+          await this.db.outbox.clear();
+          if (rebuilt.length) await this.db.outbox.bulkAdd(rebuilt);
+        });
+      }
+
+      // 1. Push Outbox in count- and byte-bounded batches
       while (!this.destroyed) {
-        const batch = await this.db.outbox.orderBy('seq').limit(PUSH_BATCH_SIZE).toArray();
-        if (!batch.length) break;
+        const candidates = await this.db.outbox.orderBy('seq').limit(PUSH_BATCH_SIZE).toArray();
+        if (!candidates.length) break;
+
+        const batch: OutboxEntry[] = [];
+        let batchBytes = 64;
+        for (const item of candidates) {
+          const itemBytes = utf8ByteLength(JSON.stringify(item.mutation)) + 2;
+          if (batch.length > 0 && batchBytes + itemBytes > MAX_PUSH_BATCH_BYTES) break;
+          batch.push(item);
+          batchBytes += itemBytes;
+        }
 
         const res = await syncApi.push(
           batch.map((b) => b.mutation),
@@ -762,6 +877,7 @@ export class SyncEngine {
           let hasPendingClearHistory = false;
           let hasPendingRestoreHidden = false;
           let pendingHistoryEntries: HistoryEntry[] = [];
+          const pendingHistoryUpdates = new Map<string, boolean>();
 
           for (const p of stillPending) {
             if (p.mutation.op === 'upsert_question') pendingQuestionIds.add(p.mutation.question.id);
@@ -782,10 +898,13 @@ export class SyncEngine {
             } else if (p.mutation.op === 'clear_history') {
               hasPendingClearHistory = true;
               pendingHistoryEntries = [];
+              pendingHistoryUpdates.clear();
             } else if (p.mutation.op === 'restore_hidden_mistakes') {
               hasPendingRestoreHidden = true;
             } else if (p.mutation.op === 'append_history') {
               pendingHistoryEntries.push(...p.mutation.entries);
+            } else if (p.mutation.op === 'update_history') {
+              pendingHistoryUpdates.set(p.mutation.rid, p.mutation.r);
             }
           }
 
@@ -814,7 +933,7 @@ export class SyncEngine {
               pull.history.map((h) => ({
                 rid: h.rid,
                 id: h.id,
-                r: h.r,
+                r: pendingHistoryUpdates.has(h.rid) ? pendingHistoryUpdates.get(h.rid)! : h.r,
                 t: h.t,
                 ...(typeof h.d === 'number' ? { d: h.d } : {}),
                 ...(h.capped ? { capped: h.capped } : {}),
@@ -823,7 +942,11 @@ export class SyncEngine {
           }
 
           if (pull.historyResetRequired && pendingHistoryEntries.length > 0) {
-            await this.db.history.bulkPut(pendingHistoryEntries);
+            await this.db.history.bulkPut(
+              pendingHistoryEntries.map((h) =>
+                pendingHistoryUpdates.has(h.rid) ? { ...h, r: pendingHistoryUpdates.get(h.rid)! } : h,
+              ),
+            );
           }
 
           for (const f of pull.flags) {

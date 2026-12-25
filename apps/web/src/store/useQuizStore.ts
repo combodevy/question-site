@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { LocalQuestion } from '@/db';
+import { hasRecoverableQuizProgress } from '@/lib/keyboard';
 
 export type QuizMode = 'review' | 'random' | 'custom' | 'mistakes' | 'starred' | 'session_wrong' | 'filtered';
 
@@ -9,6 +10,7 @@ export interface QuizAnswerState {
   ok: boolean;
   selfCheck?: boolean;
   durationMs: number;
+  historyRid?: string;
 }
 
 export interface QuizSessionConfig {
@@ -48,8 +50,9 @@ export function readUnfinishedQuizSnapshot(userId?: string): UnfinishedQuizSnaps
     ) {
       return null;
     }
-    const answeredCount = Object.keys(parsed.answers || {}).length;
-    if (answeredCount === 0 && (parsed.idx || 0) === 0) return null;
+    if (!hasRecoverableQuizProgress(parsed.idx || 0, parsed.answers, parsed.drafts)) {
+      return null;
+    }
     return parsed;
   } catch {
     return null;
@@ -66,9 +69,10 @@ export function clearUnfinishedQuizSnapshot(userId?: string): void {
 
 function writeUnfinishedQuizSnapshot(userId: string, state: QuizStoreState): void {
   if (!state.active || state.finished || state.queue.length === 0) return;
-  const answeredCount = Object.keys(state.answers).length;
-  const hasDraft = Object.values(state.drafts).some((v) => Boolean(v));
-  if (answeredCount === 0 && state.idx === 0 && !hasDraft) return;
+  if (!hasRecoverableQuizProgress(state.idx, state.answers, state.drafts)) {
+    clearUnfinishedQuizSnapshot(userId);
+    return;
+  }
   try {
     const snap: UnfinishedQuizSnapshot = {
       version: 1,
@@ -161,7 +165,14 @@ export const useQuizStore = create<QuizStoreState>((set, get) => ({
       if (snap.drafts?.[q.id]) filteredDrafts[q.id] = snap.drafts[q.id];
     }
 
-    let nextIdx = Math.max(0, Math.min(snap.idx || 0, resolvedQueue.length - 1));
+    const targetIdAtIdx = snap.questionIds[snap.idx || 0];
+    const resolvedTargetIdx = targetIdAtIdx
+      ? resolvedQueue.findIndex((q) => q.id === targetIdAtIdx)
+      : -1;
+    let nextIdx =
+      resolvedTargetIdx !== -1
+        ? resolvedTargetIdx
+        : Math.max(0, Math.min(snap.idx || 0, resolvedQueue.length - 1));
     if (filteredAnswers[resolvedQueue[nextIdx]?.id]?.answered) {
       const firstUnanswered = resolvedQueue.findIndex((q) => !filteredAnswers[q.id]?.answered);
       if (firstUnanswered !== -1) nextIdx = firstUnanswered;

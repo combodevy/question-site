@@ -1,5 +1,7 @@
 import {
   parseLabSettings,
+  type FsrsRating,
+  type LabConfidence,
   type LabHistoryEntry,
   type LabSettings,
   type LabSyncMutation,
@@ -15,6 +17,15 @@ import { useLabSyncStore } from '@/lab/useLabSyncStore';
 
 const LAB_BROADCAST_CHANNEL = 'qs_lab_sync';
 const PUSH_BATCH_SIZE = 400;
+const HISTORY_CHUNK_SIZE = 1000;
+const MAX_PUSH_BATCH_BYTES = 4 * 1024 * 1024;
+
+function utf8ByteLength(str: string): number {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(str).byteLength;
+  }
+  return str.length * 2;
+}
 
 function makeOpId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -141,6 +152,15 @@ export class LabSyncEngine {
 
   /* ---------- Isolated Lab Mutations ---------- */
 
+  async getPendingCount(): Promise<number> {
+    if (this.destroyed) return 0;
+    try {
+      return await this.db.outbox.count();
+    } catch {
+      return 0;
+    }
+  }
+
   async appendHistory(entries: LabHistoryEntry[]): Promise<void> {
     if (!entries.length) return;
     const now = Date.now();
@@ -153,18 +173,57 @@ export class LabSyncEngine {
       const prevT = typeof prevMeta?.value === 'number' ? prevMeta.value : 0;
       const nextT = Math.max(prevT, maxT);
       await this.db.meta.put({ key: 'lastPracticeTime', value: nextT });
-      const m: LabSyncMutation = {
-        opId: makeOpId(),
-        op: 'lab_append_history',
-        entries,
-        lastPracticeTime: nextT,
-      };
-      await this.db.outbox.add({ opId: m.opId, op: m.op, mutation: m, createdAt: now });
+      const rows: LabOutboxEntry[] = [];
+      for (let i = 0; i < entries.length; i += HISTORY_CHUNK_SIZE) {
+        const m: LabSyncMutation = {
+          opId: makeOpId(),
+          op: 'lab_append_history',
+          entries: entries.slice(i, i + HISTORY_CHUNK_SIZE),
+          lastPracticeTime: nextT,
+        };
+        rows.push({ opId: m.opId, op: m.op, mutation: m, createdAt: now });
+      }
+      await this.db.outbox.bulkAdd(rows);
     });
 
     await this.refreshMetaAndNotify();
     this.broadcast();
     this.schedulePush();
+  }
+
+  async updateHistoryEntry(
+    rid: string,
+    patch: { r?: boolean; conf?: LabConfidence; rating?: FsrsRating },
+  ): Promise<void> {
+    if (!rid) return;
+    const now = Date.now();
+    let updated = false;
+    await this.db.transaction('rw', this.db.history, this.db.outbox, async () => {
+      const existing = await this.db.history.get(rid);
+      if (!existing) return;
+      const nextEntry: LabHistoryEntry = {
+        ...existing,
+        ...(patch.r !== undefined ? { r: patch.r } : {}),
+        ...(patch.conf !== undefined ? { conf: patch.conf } : {}),
+        ...(patch.rating !== undefined ? { rating: patch.rating } : {}),
+      };
+      await this.db.history.put(nextEntry);
+      const m: LabSyncMutation = {
+        opId: makeOpId(),
+        op: 'lab_update_history',
+        rid,
+        ...(patch.r !== undefined ? { r: patch.r } : {}),
+        ...(patch.conf !== undefined ? { conf: patch.conf } : {}),
+        ...(patch.rating !== undefined ? { rating: patch.rating } : {}),
+      };
+      await this.db.outbox.add({ opId: m.opId, op: m.op, mutation: m, createdAt: now });
+      updated = true;
+    });
+    if (updated) {
+      await this.refreshMetaAndNotify();
+      this.broadcast();
+      this.schedulePush();
+    }
   }
 
   async clearHistory(): Promise<void> {
@@ -274,9 +333,51 @@ export class LabSyncEngine {
     syncStore.setStatus({ status: 'syncing', lastError: null });
 
     try {
+      const headOversized = await this.db.outbox
+        .filter((o) => o.mutation.op === 'lab_append_history' && o.mutation.entries.length > 2000)
+        .toArray();
+      if (headOversized.length > 0) {
+        await this.db.transaction('rw', this.db.outbox, async () => {
+          const allOps = await this.db.outbox.orderBy('seq').toArray();
+          const rebuilt: LabOutboxEntry[] = [];
+          for (const item of allOps) {
+            if (item.mutation.op === 'lab_append_history' && item.mutation.entries.length > 2000) {
+              const { entries, lastPracticeTime } = item.mutation;
+              for (let i = 0; i < entries.length; i += HISTORY_CHUNK_SIZE) {
+                const m: LabSyncMutation = {
+                  opId: makeOpId(),
+                  op: 'lab_append_history',
+                  entries: entries.slice(i, i + HISTORY_CHUNK_SIZE),
+                  ...(lastPracticeTime !== undefined ? { lastPracticeTime } : {}),
+                };
+                rebuilt.push({ opId: m.opId, op: m.op, mutation: m, createdAt: item.createdAt });
+              }
+            } else {
+              rebuilt.push({
+                opId: item.opId,
+                op: item.op,
+                mutation: item.mutation,
+                createdAt: item.createdAt,
+              });
+            }
+          }
+          await this.db.outbox.clear();
+          if (rebuilt.length) await this.db.outbox.bulkAdd(rebuilt);
+        });
+      }
+
       while (!this.destroyed) {
-        const batch = await this.db.outbox.orderBy('seq').limit(PUSH_BATCH_SIZE).toArray();
-        if (!batch.length) break;
+        const candidates = await this.db.outbox.orderBy('seq').limit(PUSH_BATCH_SIZE).toArray();
+        if (!candidates.length) break;
+
+        const batch: LabOutboxEntry[] = [];
+        let batchBytes = 64;
+        for (const item of candidates) {
+          const itemBytes = utf8ByteLength(JSON.stringify(item.mutation)) + 2;
+          if (batch.length > 0 && batchBytes + itemBytes > MAX_PUSH_BATCH_BYTES) break;
+          batch.push(item);
+          batchBytes += itemBytes;
+        }
 
         const res = await labSyncApi.push(
           batch.map((b) => b.mutation),
@@ -316,6 +417,10 @@ export class LabSyncEngine {
           let hasPendingClearHistory = false;
           let hasPendingRestoreHidden = false;
           let pendingHistoryEntries: LabHistoryEntry[] = [];
+          const pendingHistoryPatches = new Map<
+            string,
+            { r?: boolean; conf?: LabConfidence; rating?: FsrsRating }
+          >();
           for (const p of stillPending) {
             if (p.mutation.op === 'lab_set_flag') {
               pendingFlagIds.add(p.mutation.questionId);
@@ -324,10 +429,19 @@ export class LabSyncEngine {
             } else if (p.mutation.op === 'lab_clear_history') {
               hasPendingClearHistory = true;
               pendingHistoryEntries = [];
+              pendingHistoryPatches.clear();
             } else if (p.mutation.op === 'lab_restore_hidden_mistakes') {
               hasPendingRestoreHidden = true;
             } else if (p.mutation.op === 'lab_append_history') {
               pendingHistoryEntries.push(...p.mutation.entries);
+            } else if (p.mutation.op === 'lab_update_history') {
+              const prev = pendingHistoryPatches.get(p.mutation.rid) || {};
+              pendingHistoryPatches.set(p.mutation.rid, {
+                ...prev,
+                ...(p.mutation.r !== undefined ? { r: p.mutation.r } : {}),
+                ...(p.mutation.conf !== undefined ? { conf: p.mutation.conf } : {}),
+                ...(p.mutation.rating !== undefined ? { rating: p.mutation.rating } : {}),
+              });
             }
           }
 
@@ -350,24 +464,35 @@ export class LabSyncEngine {
 
           if (!hasPendingClearHistory && pull.history.length > 0) {
             await this.db.history.bulkPut(
-              pull.history.map((h) => ({
-                rid: h.rid,
-                id: h.id,
-                r: h.r,
-                t: h.t,
-                ...(typeof h.d === 'number' ? { d: h.d } : {}),
-                ...(h.capped ? { capped: h.capped } : {}),
-                ...(h.conf ? { conf: h.conf } : {}),
-                ...(h.rating ? { rating: h.rating } : {}),
-                ...(h.mode ? { mode: h.mode } : {}),
-                ...(h.blind ? { blind: h.blind } : {}),
-                ...(h.requeued ? { requeued: h.requeued } : {}),
-              })),
+              pull.history.map((h) => {
+                const patch = pendingHistoryPatches.get(h.rid);
+                const mergedR = patch?.r !== undefined ? patch.r : h.r;
+                const mergedConf = patch?.conf !== undefined ? patch.conf : h.conf;
+                const mergedRating = patch?.rating !== undefined ? patch.rating : h.rating;
+                return {
+                  rid: h.rid,
+                  id: h.id,
+                  r: mergedR,
+                  t: h.t,
+                  ...(typeof h.d === 'number' ? { d: h.d } : {}),
+                  ...(h.capped ? { capped: h.capped } : {}),
+                  ...(mergedConf ? { conf: mergedConf } : {}),
+                  ...(mergedRating ? { rating: mergedRating } : {}),
+                  ...(h.mode ? { mode: h.mode } : {}),
+                  ...(h.blind ? { blind: h.blind } : {}),
+                  ...(h.requeued ? { requeued: h.requeued } : {}),
+                };
+              }),
             );
           }
 
           if (pull.historyResetRequired && pendingHistoryEntries.length > 0) {
-            await this.db.history.bulkPut(pendingHistoryEntries);
+            await this.db.history.bulkPut(
+              pendingHistoryEntries.map((h) => {
+                const patch = pendingHistoryPatches.get(h.rid);
+                return patch ? { ...h, ...patch } : h;
+              }),
+            );
           }
 
           for (const f of pull.flags) {

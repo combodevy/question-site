@@ -65,6 +65,12 @@ export const SyncMutationSchema = z.discriminatedUnion('op', [
     }),
     z.object({
         opId: z.string().min(1),
+        op: z.literal('update_history'),
+        rid: z.string().min(1),
+        r: z.boolean(),
+    }),
+    z.object({
+        opId: z.string().min(1),
         op: z.literal('clear_history'),
     }),
     z.object({

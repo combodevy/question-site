@@ -383,7 +383,7 @@ export function createAdminRouter(): Hono<AppEnv> {
         );
     });
 
-    // 1.2 EXPORT FULL USER DATA
+    // 1.2 EXPORT FULL USER DATA (Classic + English + Science Lab)
     router.get('/user-export', (c) => {
         const rawDb = c.get('rawDb');
         const targetUid = c.req.query('userId');
@@ -401,10 +401,22 @@ export function createAdminRouter(): Hono<AppEnv> {
             .prepare('SELECT * FROM v2_questions WHERE user_id = ? AND purged = 0')
             .all(targetUid);
         const history = rawDb
-            .prepare('SELECT * FROM v2_answer_history WHERE user_id = ?')
+            .prepare('SELECT * FROM v2_answer_history WHERE user_id = ? ORDER BY answered_at ASC')
             .all(targetUid);
         const flags = rawDb
             .prepare('SELECT * FROM v2_question_flags WHERE user_id = ?')
+            .all(targetUid);
+        const englishProgress = rawDb
+            .prepare('SELECT * FROM v2_english_progress WHERE user_id = ? ORDER BY updated_at DESC')
+            .all(targetUid);
+        const labMeta = rawDb
+            .prepare('SELECT * FROM lab_user_sync_meta WHERE user_id = ?')
+            .get(targetUid) ?? null;
+        const labHistory = rawDb
+            .prepare('SELECT * FROM lab_answer_history WHERE user_id = ? ORDER BY answered_at ASC')
+            .all(targetUid);
+        const labFlags = rawDb
+            .prepare('SELECT * FROM lab_question_flags WHERE user_id = ?')
             .all(targetUid);
         const backups = rawDb
             .prepare('SELECT id, type, payload, created_at FROM user_backups WHERE user_id = ?')
@@ -419,12 +431,33 @@ export function createAdminRouter(): Hono<AppEnv> {
             {
                 ok: true,
                 bundle: {
+                    schemaVersion: 2,
                     exportDate: new Date().toISOString(),
+                    scope: {
+                        includesClassic: true,
+                        includesEnglish: true,
+                        includesLab: true,
+                        syncLogsLimit: 100,
+                    },
+                    counts: {
+                        questions: questions.length,
+                        history: history.length,
+                        flags: flags.length,
+                        englishProgress: englishProgress.length,
+                        labHistory: labHistory.length,
+                        labFlags: labFlags.length,
+                        backups: backups.length,
+                        syncLogs: logs.length,
+                    },
                     user,
                     question_sets: meta,
                     questions,
                     history,
                     flags,
+                    english_progress: englishProgress,
+                    lab_meta: labMeta,
+                    lab_history: labHistory,
+                    lab_flags: labFlags,
                     user_backups: backups,
                     sync_logs: logs,
                 },
@@ -865,7 +898,7 @@ export function createAdminRouter(): Hono<AppEnv> {
         );
     });
 
-    // 8. UPDATE USER BANK
+    // 8. UPDATE USER BANK (with optimistic concurrency guard)
     router.post('/users-update-bank', async (c) => {
         const rawDb = c.get('rawDb');
         const body = await readJsonBody<{
@@ -873,29 +906,58 @@ export function createAdminRouter(): Hono<AppEnv> {
             setId?: number;
             name?: string;
             questions?: unknown[];
+            expectedVersion?: number;
+            explicitDeleteIds?: unknown[];
         }>(c.req.raw, MAX_JSON_BYTES);
         if (!body) return c.json({ error: '无效的 JSON 请求体' }, 400);
 
-        const { userId: targetUid, setId, name, questions } = body;
+        const { userId: targetUid, setId, name, questions, expectedVersion, explicitDeleteIds } =
+            body;
         if (!targetUid || !setId || !name || !Array.isArray(questions)) {
             return c.json({ error: 'Missing required parameters' }, 400);
         }
 
-        const meta = rawDb
-            .prepare('SELECT * FROM v2_user_sync_meta WHERE user_id = ? AND legacy_set_id = ?')
-            .get(targetUid, Number(setId)) as
-            | {
-                  user_id: string;
-                  version: number;
-                  sync_seq: number;
-              }
-            | undefined;
-        if (!meta) {
-            return c.json({ error: 'setId 不属于该用户' }, 400);
-        }
+        const hasExplicitDeletes = Array.isArray(explicitDeleteIds);
+        const deleteIdSet = new Set(
+            hasExplicitDeletes
+                ? explicitDeleteIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
+                : []
+        );
 
         const now = Date.now();
-        rawDb.transaction(() => {
+        const txOutcome = rawDb.transaction(() => {
+            const meta = rawDb
+                .prepare('SELECT * FROM v2_user_sync_meta WHERE user_id = ? AND legacy_set_id = ?')
+                .get(targetUid, Number(setId)) as
+                | {
+                      user_id: string;
+                      version: number;
+                      sync_seq: number;
+                  }
+                | undefined;
+            if (!meta) {
+                return { status: 400 as const, error: 'setId 不属于该用户' };
+            }
+
+            if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion)) {
+                return {
+                    status: 409 as const,
+                    error: '缺少题库基线版本号，请刷新最新题库后再保存',
+                    code: 'VERSION_REQUIRED',
+                    serverVersion: meta.version,
+                };
+            }
+
+            if (meta.version !== expectedVersion) {
+                return {
+                    status: 409 as const,
+                    error: `题库版本已变更（当前云端 v${meta.version}，编辑器基线 v${expectedVersion}），用户可能已同步新题，请先刷新后再保存`,
+                    code: 'VERSION_CONFLICT',
+                    serverVersion: meta.version,
+                    expectedVersion,
+                };
+            }
+
             const nextSeq = meta.sync_seq + 1;
             const nextVersion = meta.version + 1;
 
@@ -950,7 +1012,7 @@ export function createAdminRouter(): Hono<AppEnv> {
                 );
             }
 
-            // 将被管理员移除的题目标记 purged = 1（不影响回收站中 deleted_at IS NOT NULL 的题）
+            // 仅在版本校验通过后，将管理员明确删除（或全量列表中移除）的题目标记 purged = 1
             const existingActive = rawDb
                 .prepare(
                     'SELECT id FROM v2_questions WHERE user_id = ? AND deleted_at IS NULL AND purged = 0'
@@ -967,10 +1029,10 @@ export function createAdminRouter(): Hono<AppEnv> {
                  WHERE user_id = ? AND question_id = ? AND starred = 1`
             );
             for (const row of existingActive) {
-                if (!keptIds.has(row.id)) {
-                    markPurged.run(now, now, nextSeq, targetUid, row.id);
-                    clearStarFlag.run(now, nextSeq, targetUid, row.id);
-                }
+                if (keptIds.has(row.id)) continue;
+                if (hasExplicitDeletes && !deleteIdSet.has(row.id)) continue;
+                markPurged.run(now, now, nextSeq, targetUid, row.id);
+                clearStarFlag.run(now, nextSeq, targetUid, row.id);
             }
 
             rawDb
@@ -978,9 +1040,27 @@ export function createAdminRouter(): Hono<AppEnv> {
                     'UPDATE v2_user_sync_meta SET bank_name = ?, version = ?, sync_seq = ?, updated_at = ? WHERE user_id = ?'
                 )
                 .run(name, nextVersion, nextSeq, now, targetUid);
+
+            return { status: 200 as const, version: nextVersion, syncSeq: nextSeq };
         })();
 
-        return c.json({ ok: true }, 200);
+        if (txOutcome.status !== 200) {
+            return c.json(
+                {
+                    error: txOutcome.error,
+                    ...(txOutcome.code ? { code: txOutcome.code } : {}),
+                    ...(txOutcome.serverVersion !== undefined
+                        ? { serverVersion: txOutcome.serverVersion }
+                        : {}),
+                    ...(txOutcome.expectedVersion !== undefined
+                        ? { expectedVersion: txOutcome.expectedVersion }
+                        : {}),
+                },
+                txOutcome.status
+            );
+        }
+
+        return c.json({ ok: true, version: txOutcome.version, syncSeq: txOutcome.syncSeq }, 200);
     });
 
     return router;

@@ -56,6 +56,9 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
 
   const [pwOpen, setPwOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [restoringBackupId, setRestoringBackupId] = useState<number | null>(null);
+  const [logoutPendingModal, setLogoutPendingModal] = useState<{ count: number } | null>(null);
+  const [logoutSyncBusy, setLogoutSyncBusy] = useState(false);
   const [oldPw, setOldPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [newPw2, setNewPw2] = useState('');
@@ -115,22 +118,82 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
   };
 
   const handleRestoreBackup = async (b: BackupSummary) => {
+    if (restoringBackupId !== null) return;
     const ok = await confirm({
       title: bi('从云端备份恢复', 'Restore Snapshot'),
       message: bi(
-        `恢复 ${b.type === 'bank' ? '题库' : '刷题记录'} 备份（#${b.id}）。系统会先为当前数据自动存一份云端备份，再执行覆盖。确定继续吗？`,
-        `Restore ${b.type} snapshot #${b.id}? Current state will be backed up first.`,
+        `恢复 ${b.type === 'bank' ? '题库' : '刷题记录'} 备份（#${b.id}）。系统会先核验目标快照，再为当前数据存一份保护备份后执行覆盖。确定继续吗？`,
+        `Restore ${b.type} snapshot #${b.id}? The target snapshot will be verified before backing up your current state and restoring.`,
       ),
     });
     if (!ok) return;
+    setRestoringBackupId(b.id);
     try {
-      await syncApi.createBackup(b.type, buildBackupPayload(b.type));
+      // 1. Read and validate target snapshot BEFORE creating safety backup so retention never evicts it
       const detail = await syncApi.getBackup(b.id);
-      await getSyncEngine()?.restoreFromBackup(b.type, detail.payload);
-      pushToast(bi('云端快照已恢复并同步', 'Snapshot restored'), 'success');
+      if (!detail || typeof detail.payload !== 'object' || detail.payload === null) {
+        throw new Error(bi('目标快照内容损坏或为空，已中止恢复', 'Target snapshot is invalid or empty'));
+      }
+      // 2. Create safety backup while explicitly protecting target backup id
+      await syncApi.createBackup(b.type, buildBackupPayload(b.type), b.id);
+      // 3. Apply restore locally and verify cloud sync outcome
+      const engine = getSyncEngine();
+      if (!engine) {
+        throw new Error(bi('同步引擎未就绪，请刷新后重试', 'Sync engine unavailable'));
+      }
+      const res = await engine.restoreFromBackup(b.type, detail.payload);
+      if (res.synced) {
+        pushToast(bi('云端快照已恢复并完成同步', 'Snapshot restored and synced'), 'success');
+      } else {
+        pushToast(
+          bi(
+            '快照已恢复到本地，但云端同步暂未完成，将在网络恢复后自动上传',
+            'Snapshot restored locally, but cloud sync did not finish yet and will retry automatically',
+          ),
+          'warning',
+        );
+      }
       await loadCloudData();
     } catch (e) {
       pushToast(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setRestoringBackupId(null);
+    }
+  };
+
+  const handleRequestSignOut = async () => {
+    const livePending = (await getSyncEngine()?.getPendingCount()) ?? sync.pendingCount;
+    if (livePending > 0) {
+      setLogoutPendingModal({ count: livePending });
+      return;
+    }
+    const ok = await confirm({
+      title: bi('退出登录', 'Sign Out'),
+      message: bi('退出后会清空本机缓存，云端数据保留。', 'Clears local cache; cloud data stays intact.'),
+    });
+    if (ok) void logout(true);
+  };
+
+  const handleSyncThenSignOut = async () => {
+    setLogoutSyncBusy(true);
+    try {
+      const synced = await getSyncEngine()?.syncNow();
+      const remaining = (await getSyncEngine()?.getPendingCount()) ?? 0;
+      if (synced && remaining === 0) {
+        setLogoutPendingModal(null);
+        await logout(true);
+      } else {
+        setLogoutPendingModal({ count: Math.max(remaining, 1) });
+        pushToast(
+          bi(
+            '同步未完成（当前可能处于离线状态），你可以选择保留本机数据退出或稍后重试。',
+            'Sync could not complete (you may be offline). You can sign out while keeping local data.',
+          ),
+          'warning',
+        );
+      }
+    } finally {
+      setLogoutSyncBusy(false);
     }
   };
 
@@ -313,13 +376,7 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
               size="sm"
               variant="ghost"
               className="text-red-500 hover:bg-red-500/10"
-              onClick={async () => {
-                const ok = await confirm({
-                  title: bi('退出登录', 'Sign Out'),
-                  message: bi('退出后会清空本机缓存，云端数据保留。', 'Clears local cache; cloud data stays intact.'),
-                });
-                if (ok) void logout(true);
-              }}
+              onClick={() => void handleRequestSignOut()}
             >
               <LogOut className="w-3.5 h-3.5" />
               {bi('退出登录', 'Sign Out')}
@@ -541,7 +598,13 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
                   <Button size="sm" variant="ghost" onClick={() => void handleDownloadBackup(b)}>
                     <Download className="w-3.5 h-3.5" />
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => void handleRestoreBackup(b)}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={restoringBackupId === b.id}
+                    disabled={restoringBackupId !== null}
+                    onClick={() => void handleRestoreBackup(b)}
+                  >
                     <RotateCcw className="w-3.5 h-3.5" />
                     {bi('恢复', 'Restore')}
                   </Button>
@@ -641,6 +704,68 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
       </Modal>
 
       <AccountSwitcherModal open={switcherOpen} onClose={() => setSwitcherOpen(false)} />
+
+      {/* Unsynced Changes Sign-out Guard Modal */}
+      <Modal
+        open={Boolean(logoutPendingModal)}
+        onClose={() => {
+          if (!logoutSyncBusy) setLogoutPendingModal(null);
+        }}
+        title={bi('存在未上传的本地改动', 'Unsynced Local Changes')}
+        size="sm"
+      >
+        <div className="space-y-4 text-xs text-ink">
+          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 leading-relaxed">
+            {bi(
+              `当前账号还有 ${logoutPendingModal?.count ?? 0} 项本地改动尚未上传到云端。若直接清空本地缓存，这些改动将永久丢失。`,
+              `You have ${logoutPendingModal?.count ?? 0} local change(s) not yet uploaded to the cloud. Clearing local data will permanently lose them.`,
+            )}
+          </div>
+          <div className="flex flex-col gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              loading={logoutSyncBusy}
+              disabled={logoutSyncBusy}
+              onClick={() => void handleSyncThenSignOut()}
+            >
+              {bi('先同步再退出', 'Sync & Sign Out')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={logoutSyncBusy}
+              onClick={() => {
+                setLogoutPendingModal(null);
+                void logout(false);
+              }}
+            >
+              {bi('保留本机数据并退出（下次登录继续上传）', 'Keep Local Data & Sign Out')}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-red-500 hover:bg-red-500/10"
+              disabled={logoutSyncBusy}
+              onClick={async () => {
+                const reallyDrop = await confirm({
+                  title: bi('确认永久丢弃未同步改动', 'Discard Unsynced Changes'),
+                  message: bi(
+                    `确定放弃这 ${logoutPendingModal?.count ?? 0} 项未上传的本地改动并清空本机数据吗？此操作不可恢复。`,
+                    `Permanently discard ${logoutPendingModal?.count ?? 0} unsynced local change(s) and clear local data?`,
+                  ),
+                  danger: true,
+                });
+                if (!reallyDrop) return;
+                setLogoutPendingModal(null);
+                void logout(true);
+              }}
+            >
+              {bi('放弃未同步数据并清空退出', 'Discard Changes & Sign Out')}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

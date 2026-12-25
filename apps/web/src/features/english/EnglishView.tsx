@@ -36,20 +36,26 @@ import { isEditableEventTarget } from '@/lib/sidebar';
 import {
   appendPaperAttemptHistory,
   buildWordUsageMap,
+  createEnglishClock,
   extractWordAtClientPoint,
   findNextTargetQuestion,
   formatTimerSeconds,
+  getEnglishClockElapsedSec,
   lookupEnglishWord,
   parseParagraphMarker,
+  pauseEnglishClock,
   readEnglishFontSize,
   readPaperAttemptHistory,
   readPaperFlags,
   readPaperHighlights,
+  resetEnglishClock,
   saveEnglishFontSize,
   savePaperFlags,
   savePaperHighlights,
   speakEnglishWord,
+  startEnglishClock,
   type EnglishAttemptRecord,
+  type EnglishClockState,
   type EnglishSectionScore,
   type PassageHighlight,
   type WordLookupResult,
@@ -208,7 +214,8 @@ export const EnglishView: React.FC<{
   const [cat, setCat] = useState<EngCat>('cet4');
   const [builtinKeys, setBuiltinKeys] = useState<Record<string, Record<string, string>> | null>(null);
   const [indexCache, setIndexCache] = useState<Partial<Record<EngCat, PaperMeta[]>>>({});
-  const [loadingList, setLoadingList] = useState(false);
+  const [indexStatus, setIndexStatus] = useState<Partial<Record<EngCat, 'loading' | 'loaded' | 'error'>>>({});
+  const [indexRetryTick, setIndexRetryTick] = useState(0);
 
   const [sess, setSess] = useState<ActiveSession | null>(null);
   const [activeQNo, setActiveQNo] = useState<number | null>(null);
@@ -274,15 +281,43 @@ export const EnglishView: React.FC<{
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // Timer state
+  // Timer state (monotonic clock independent of sess object identity)
   const [timerMode, setTimerMode] = useState<TimerMode>('off');
   const [timerRunning, setTimerRunning] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const clockRef = useRef<EnglishClockState>(createEnglishClock(0, null));
   const [countdownLimitSec, setCountdownLimitSec] = useState(
     () => readNumericSelectMemory('english_countdown_min', 40, [30, 40, 60, 120]) * 60,
   );
   const [countdownAlerted, setCountdownAlerted] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
+
+  const syncElapsedFromClock = useCallback(() => {
+    const sec = getEnglishClockElapsedSec(clockRef.current, Date.now());
+    setElapsedSec((prev) => (prev === sec ? prev : sec));
+    return sec;
+  }, []);
+
+  const resetTimerClock = useCallback((nextMode: TimerMode, running: boolean) => {
+    clockRef.current = resetEnglishClock(running, Date.now());
+    setTimerMode(nextMode);
+    setTimerRunning(running);
+    setElapsedSec(0);
+    setCountdownAlerted(false);
+  }, []);
+
+  const toggleTimerRunning = useCallback(() => {
+    setTimerRunning((prev) => {
+      const now = Date.now();
+      if (prev) {
+        clockRef.current = pauseEnglishClock(clockRef.current, now);
+        setElapsedSec(getEnglishClockElapsedSec(clockRef.current, now));
+        return false;
+      }
+      clockRef.current = startEnglishClock(clockRef.current, now);
+      return true;
+    });
+  }, []);
 
   // Auto-collapse sidebar while taking an exam, restore on exit
   const prevSidebarCollapsedRef = useRef<boolean | null>(null);
@@ -328,19 +363,24 @@ export const EnglishView: React.FC<{
     });
   };
 
-  // Timer tick
+  const hasOpenUngradedSess = Boolean(sess && !sess.graded);
+
+  // Monotonic timer tick — NEVER depends on `sess` object reference so answering never resets the interval
   useEffect(() => {
-    if (!sess || sess.graded || timerMode === 'off' || !timerRunning) return;
-    const id = window.setInterval(() => {
-      setElapsedSec((prev) => prev + 1);
-    }, 1000);
+    if (!hasOpenUngradedSess || timerMode === 'off' || !timerRunning) return;
+    if (clockRef.current.runningSince === null) {
+      clockRef.current = startEnglishClock(clockRef.current, Date.now());
+    }
+    syncElapsedFromClock();
+    const id = window.setInterval(syncElapsedFromClock, 250);
     return () => window.clearInterval(id);
-  }, [sess, timerMode, timerRunning]);
+  }, [hasOpenUngradedSess, timerMode, timerRunning, syncElapsedFromClock]);
 
   // Countdown reached 0 gentle notice
   useEffect(() => {
     if (timerMode !== 'down' || !timerRunning || countdownAlerted) return;
     if (elapsedSec >= countdownLimitSec) {
+      clockRef.current = pauseEnglishClock(clockRef.current, Date.now());
       setCountdownAlerted(true);
       setTimerRunning(false);
       pushToast(bi('倒计时已结束，可以检查并交卷。', 'Countdown finished. Ready to submit.'), 'warning');
@@ -368,28 +408,38 @@ export const EnglishView: React.FC<{
     };
   }, [builtinKeys, bi, pushToast]);
 
-  // Load index for selected category
+  // Load index for selected category (per-category status prevents stuck spinner on fast switch)
+  const indexCatCached = Boolean(indexCache[cat]);
   useEffect(() => {
-    if (indexCache[cat]) return;
+    if (indexCatCached) {
+      setIndexStatus((prev) => (prev[cat] === 'loaded' ? prev : { ...prev, [cat]: 'loaded' }));
+      return;
+    }
     let cancelled = false;
-    setLoadingList(true);
-    void fetch(`/english/index-${cat}.json`)
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    setIndexStatus((prev) => ({ ...prev, [cat]: 'loading' }));
+    void fetch(`/english/index-${cat}.json`, controller ? { signal: controller.signal } : undefined)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((list: PaperMeta[]) => {
         if (!cancelled) {
           setIndexCache((prev) => ({ ...prev, [cat]: Array.isArray(list) ? list : [] }));
+          setIndexStatus((prev) => ({ ...prev, [cat]: 'loaded' }));
         }
       })
-      .catch(() => {
-        if (!cancelled) pushToast(bi('试卷目录加载失败', 'Failed to load paper index'), 'error');
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingList(false);
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err && typeof err === 'object' && 'name' in err && (err as { name: string }).name === 'AbortError') {
+          return;
+        }
+        setIndexStatus((prev) => ({ ...prev, [cat]: 'error' }));
+        pushToast(bi('试卷目录加载失败', 'Failed to load paper index'), 'error');
       });
     return () => {
       cancelled = true;
+      controller?.abort();
     };
-  }, [cat, indexCache, bi, pushToast]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cat, indexCatCached, indexRetryTick]);
 
   const effectiveKey = useCallback(
     (paperId: string): Record<string, string> => builtinKeys?.[paperId] || {},
@@ -536,10 +586,7 @@ export const EnglishView: React.FC<{
       setMobileSplitPct(clozeSecs.includes(firstSec) ? 55 : 50);
       setMobileQuestionView('single');
       setMobileTimerPopover(false);
-      setTimerMode('off');
-      setTimerRunning(false);
-      setElapsedSec(0);
-      setCountdownAlerted(false);
+      resetTimerClock('off', false);
       setLastSavedAt(saved?.updatedAt ?? null);
     } catch {
       pushToast(bi('试卷加载失败，请重试', 'Failed to open paper'), 'error');
@@ -735,6 +782,9 @@ export const EnglishView: React.FC<{
       if (!ok) return;
     }
 
+    clockRef.current = pauseEnglishClock(clockRef.current, Date.now());
+    const finalElapsedSec = getEnglishClockElapsedSec(clockRef.current, Date.now());
+    setElapsedSec(finalElapsedSec);
     setTimerRunning(false);
     const paperKey = effectiveKey(sess.id);
     const keyed = sess.questions.filter((q) => paperKey[String(q.no)]);
@@ -746,7 +796,7 @@ export const EnglishView: React.FC<{
         correct: 0,
         total: sess.questions.length,
         answeredCount: answeredNos.size,
-        elapsedSec: timerMode !== 'off' ? elapsedSec : undefined,
+        elapsedSec: timerMode !== 'off' ? finalElapsedSec : undefined,
         selfCheck: true,
       };
       const attempts = appendPaperAttemptHistory(sess.id, attemptRec, sess.result as Record<string, unknown> | null, userId);
@@ -790,7 +840,7 @@ export const EnglishView: React.FC<{
       correct,
       total: keyed.length,
       answeredCount: answeredNos.size,
-      elapsedSec: timerMode !== 'off' ? elapsedSec : undefined,
+      elapsedSec: timerMode !== 'off' ? finalElapsedSec : undefined,
       partial: keyed.length < sess.questions.length,
       sectionScores,
     };
@@ -845,8 +895,7 @@ export const EnglishView: React.FC<{
     });
     setActiveQNo(firstQ);
     setShowResultReport(false);
-    setElapsedSec(0);
-    setCountdownAlerted(false);
+    resetTimerClock(timerMode, timerMode !== 'off' && timerRunning);
   };
 
   const startRedoWrongOnly = () => {
@@ -875,8 +924,7 @@ export const EnglishView: React.FC<{
     });
     setActiveQNo(wrongQs[0].no);
     setShowResultReport(false);
-    setElapsedSec(0);
-    setCountdownAlerted(false);
+    resetTimerClock(timerMode, timerMode !== 'off' && timerRunning);
     pushToast(bi(`已进入错题重做模式（共 ${wrongQs.length} 题）`, `Retrying ${wrongQs.length} missed items`), 'info');
   };
 
@@ -1535,11 +1583,7 @@ export const EnglishView: React.FC<{
                   <>
                     <button
                       type="button"
-                      onClick={() => {
-                        setTimerMode('up');
-                        setElapsedSec(0);
-                        setTimerRunning(true);
-                      }}
+                      onClick={() => resetTimerClock('up', true)}
                       className="px-1.5 py-0.5 rounded-md hover:bg-surface-muted text-ink-muted hover:text-ink transition-colors cursor-pointer"
                     >
                       {bi('正计时', 'Stopwatch')}
@@ -1547,12 +1591,7 @@ export const EnglishView: React.FC<{
                     <span className="text-line">|</span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setTimerMode('down');
-                        setElapsedSec(0);
-                        setCountdownAlerted(false);
-                        setTimerRunning(true);
-                      }}
+                      onClick={() => resetTimerClock('down', true)}
                       className="px-1.5 py-0.5 rounded-md hover:bg-surface-muted text-ink-muted hover:text-ink transition-colors cursor-pointer"
                     >
                       {bi(`倒计时 ${Math.round(countdownLimitSec / 60)}分`, `${Math.round(countdownLimitSec / 60)}m Timer`)}
@@ -1570,8 +1609,7 @@ export const EnglishView: React.FC<{
                         onChange={(v) => {
                           writeSelectMemory('english_countdown_min', v);
                           setCountdownLimitSec(Number(v) * 60);
-                          setElapsedSec(0);
-                          setCountdownAlerted(false);
+                          resetTimerClock('down', timerRunning);
                         }}
                         triggerClassName="border-none bg-transparent hover:bg-surface-muted px-1.5"
                         options={[
@@ -1584,7 +1622,7 @@ export const EnglishView: React.FC<{
                     )}
                     <button
                       type="button"
-                      onClick={() => setTimerRunning((r) => !r)}
+                      onClick={toggleTimerRunning}
                       title={timerRunning ? bi('暂停', 'Pause') : bi('继续', 'Resume')}
                       className="p-1 rounded hover:bg-surface-muted text-ink-muted hover:text-ink cursor-pointer"
                     >
@@ -1592,11 +1630,7 @@ export const EnglishView: React.FC<{
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setTimerMode('off');
-                        setTimerRunning(false);
-                        setElapsedSec(0);
-                      }}
+                      onClick={() => resetTimerClock('off', false)}
                       title={bi('关闭计时', 'Disable timer')}
                       className="p-1 rounded hover:bg-surface-muted text-ink-muted hover:text-ink cursor-pointer"
                     >
@@ -1669,9 +1703,7 @@ export const EnglishView: React.FC<{
               <button
                 type="button"
                 onClick={() => {
-                  setTimerMode('up');
-                  setElapsedSec(0);
-                  setTimerRunning(true);
+                  resetTimerClock('up', true);
                   setMobileTimerPopover(false);
                 }}
                 className={`px-2 py-1 rounded-lg border text-xs ${
@@ -1683,10 +1715,7 @@ export const EnglishView: React.FC<{
               <button
                 type="button"
                 onClick={() => {
-                  setTimerMode('down');
-                  setElapsedSec(0);
-                  setCountdownAlerted(false);
-                  setTimerRunning(true);
+                  resetTimerClock('down', true);
                   setMobileTimerPopover(false);
                 }}
                 className={`px-2 py-1 rounded-lg border text-xs ${
@@ -1703,8 +1732,7 @@ export const EnglishView: React.FC<{
                   onChange={(v) => {
                     writeSelectMemory('english_countdown_min', v);
                     setCountdownLimitSec(Number(v) * 60);
-                    setElapsedSec(0);
-                    setCountdownAlerted(false);
+                    resetTimerClock('down', timerRunning);
                   }}
                   options={[
                     { value: '30', label: '30m' },
@@ -1719,7 +1747,7 @@ export const EnglishView: React.FC<{
               <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => setTimerRunning((r) => !r)}
+                  onClick={toggleTimerRunning}
                   className="px-2 py-1 rounded-lg border border-line bg-canvas text-ink inline-flex items-center gap-1"
                 >
                   {timerRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
@@ -1728,9 +1756,7 @@ export const EnglishView: React.FC<{
                 <button
                   type="button"
                   onClick={() => {
-                    setTimerMode('off');
-                    setTimerRunning(false);
-                    setElapsedSec(0);
+                    resetTimerClock('off', false);
                     setMobileTimerPopover(false);
                   }}
                   className="px-2 py-1 rounded-lg border border-line bg-canvas text-ink-muted"
@@ -2984,7 +3010,17 @@ export const EnglishView: React.FC<{
         ))}
       </div>
 
-      {loadingList ? (
+      {!indexCache[cat] && indexStatus[cat] === 'error' ? (
+        <div className="py-12 text-center space-y-3">
+          <div className="text-xs text-red-600 dark:text-red-400">
+            {bi('试卷目录加载失败，请检查网络后重试。', 'Failed to load paper index.')}
+          </div>
+          <Button size="sm" variant="outline" onClick={() => setIndexRetryTick((v) => v + 1)}>
+            <RotateCcw className="w-3.5 h-3.5" />
+            {bi('重新加载', 'Retry')}
+          </Button>
+        </div>
+      ) : !indexCache[cat] && indexStatus[cat] === 'loading' ? (
         <div className="text-xs text-ink-muted py-12 text-center">{bi('正在加载试卷目录…', 'Loading index…')}</div>
       ) : (
         <div className="space-y-5">

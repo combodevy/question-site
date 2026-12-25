@@ -153,6 +153,18 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       setErr(bi('科目、章节与题干不能为空。', 'Subject, chapter, and stem are required.'));
       return;
     }
+    if (cleanSub.length > 200) {
+      setErr(bi('科目名称不能超过 200 个字符。', 'Subject name cannot exceed 200 characters.'));
+      return;
+    }
+    if (cleanChap.length > 200) {
+      setErr(bi('章节名称不能超过 200 个字符。', 'Chapter name cannot exceed 200 characters.'));
+      return;
+    }
+    if (cleanStem.length > 20000) {
+      setErr(bi('题干长度不能超过 20000 个字符。', 'Question stem cannot exceed 20000 characters.'));
+      return;
+    }
 
     let finalOpts: string[] = [];
     let finalAns = '';

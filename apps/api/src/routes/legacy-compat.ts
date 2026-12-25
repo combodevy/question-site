@@ -627,21 +627,39 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
             return c.json({ error: 'payload too large' }, 413);
         }
 
-        rawDb.transaction(() => {
-            rawDb
+        const protectIdRaw = body.protectId;
+        const protectId =
+            typeof protectIdRaw === 'number' && Number.isInteger(protectIdRaw) && protectIdRaw > 0
+                ? protectIdRaw
+                : null;
+
+        const insertedId = rawDb.transaction(() => {
+            const info = rawDb
                 .prepare('INSERT INTO user_backups (user_id, type, payload) VALUES (?, ?, ?)')
                 .run(authUser.id, type, payload);
-            rawDb
-                .prepare(
-                    `DELETE FROM user_backups
-                     WHERE user_id = ? AND type = ? AND id NOT IN (
-                         SELECT id FROM user_backups WHERE user_id = ? AND type = ? ORDER BY id DESC LIMIT 5
-                     )`
-                )
-                .run(authUser.id, type, authUser.id, type);
+            if (protectId !== null) {
+                rawDb
+                    .prepare(
+                        `DELETE FROM user_backups
+                         WHERE user_id = ? AND type = ? AND id != ? AND id NOT IN (
+                             SELECT id FROM user_backups WHERE user_id = ? AND type = ? ORDER BY id DESC LIMIT 5
+                         )`
+                    )
+                    .run(authUser.id, type, protectId, authUser.id, type);
+            } else {
+                rawDb
+                    .prepare(
+                        `DELETE FROM user_backups
+                         WHERE user_id = ? AND type = ? AND id NOT IN (
+                             SELECT id FROM user_backups WHERE user_id = ? AND type = ? ORDER BY id DESC LIMIT 5
+                         )`
+                    )
+                    .run(authUser.id, type, authUser.id, type);
+            }
+            return Number(info.lastInsertRowid);
         })();
 
-        return c.json({ ok: true }, 200);
+        return c.json({ ok: true, id: insertedId }, 200);
     });
 
     router.get('/user-backups', async (c) => {

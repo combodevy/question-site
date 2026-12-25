@@ -196,6 +196,52 @@ describe('Normalized v2 incremental sync protocol (/api/sync/push & /api/sync/pu
         );
     });
 
+    it('F10: update_history modifies existing attempt in-place without inflating attempt count or altering duration', async () => {
+        const { db, app } = createTestContext();
+        cleanups.push(() => db.close());
+
+        const su = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'updater', password: 'Password123' },
+        });
+        const token = su.json?.token as string;
+
+        const push1 = await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'uh-add',
+                        op: 'append_history',
+                        entries: [{ rid: 'rid-1', id: 'q1', r: false, t: 1700000010000, d: 4500 }],
+                    },
+                ],
+            },
+        });
+        expect(push1.status).toBe(200);
+        const c1 = push1.json?.cursor as number;
+
+        const push2 = await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [{ opId: 'uh-fix', op: 'update_history', rid: 'rid-1', r: true }],
+            },
+        });
+        expect(push2.status).toBe(200);
+        expect((push2.json?.results as Array<{ status: string }>)[0].status).toBe('applied');
+
+        const pullDelta = await reqJson(app, `/api/sync/pull?cursor=${c1}`, { token });
+        expect(pullDelta.status).toBe(200);
+        expect(pullDelta.json?.history).toEqual([
+            expect.objectContaining({ rid: 'rid-1', id: 'q1', r: true, t: 1700000010000, d: 4500 }),
+        ]);
+
+        const pullAll = await reqJson(app, '/api/sync/pull?cursor=0', { token });
+        expect((pullAll.json?.history as unknown[]).length).toBe(1);
+    });
+
     it('roundtrips Q&A questions with long multiline answers (>500 chars) and multi-blank fill questions', async () => {
         const { db, app } = createTestContext();
         cleanups.push(() => db.close());

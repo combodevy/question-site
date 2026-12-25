@@ -55,6 +55,35 @@ export function formatTimerSeconds(totalSeconds: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
+export interface EnglishClockState {
+  accumMs: number;
+  runningSince: number | null;
+}
+
+export function createEnglishClock(initialAccumMs = 0, runningSince: number | null = null): EnglishClockState {
+  return { accumMs: Math.max(0, initialAccumMs), runningSince };
+}
+
+export function startEnglishClock(clock: EnglishClockState, nowMs: number): EnglishClockState {
+  if (clock.runningSince !== null) return clock;
+  return { accumMs: clock.accumMs, runningSince: nowMs };
+}
+
+export function pauseEnglishClock(clock: EnglishClockState, nowMs: number): EnglishClockState {
+  if (clock.runningSince === null) return clock;
+  const delta = Math.max(0, nowMs - clock.runningSince);
+  return { accumMs: clock.accumMs + delta, runningSince: null };
+}
+
+export function resetEnglishClock(running: boolean, nowMs: number): EnglishClockState {
+  return { accumMs: 0, runningSince: running ? nowMs : null };
+}
+
+export function getEnglishClockElapsedSec(clock: EnglishClockState, nowMs: number): number {
+  const runningDelta = clock.runningSince !== null ? Math.max(0, nowMs - clock.runningSince) : 0;
+  return Math.max(0, Math.floor((clock.accumMs + runningDelta) / 1000));
+}
+
 function scopedPaperKey(prefix: string, paperId: string, userId?: string): string {
   return userId ? `${prefix}${userId}::${paperId}` : `${prefix}${paperId}`;
 }

@@ -166,8 +166,11 @@ describe('Legacy API compatibility, admin console & merged server-ops', () => {
             sm2DueCount: 2,
         });
 
-        // 管理员编辑保留 media 与 fill 大小写
-        const admUpd = await reqJson(app, '/api/admin/users-update-bank', {
+        const beforeAdmLoad = await reqJson(app, '/api/load-question-set', { token: userToken });
+        const versionBeforeAdm = beforeAdmLoad.json?.version as number;
+
+        // F01: 缺少 expectedVersion 或版本过期时必须返回 409 且不清除用户新题
+        const admMissingVer = await reqJson(app, '/api/admin/users-update-bank', {
             method: 'POST',
             token: adminToken,
             body: {
@@ -177,7 +180,36 @@ describe('Legacy API compatibility, admin console & merged server-ops', () => {
                 questions: [q1, q2, qFill],
             },
         });
+        expect(admMissingVer.status).toBe(409);
+
+        const admStaleVer = await reqJson(app, '/api/admin/users-update-bank', {
+            method: 'POST',
+            token: adminToken,
+            body: {
+                userId,
+                setId: saveJson.setId,
+                name: '主库',
+                expectedVersion: versionBeforeAdm - 1,
+                questions: [q1],
+            },
+        });
+        expect(admStaleVer.status).toBe(409);
+        expect(admStaleVer.json?.code).toBe('VERSION_CONFLICT');
+
+        // 管理员携带正确 expectedVersion 编辑保留 media 与 fill 大小写
+        const admUpd = await reqJson(app, '/api/admin/users-update-bank', {
+            method: 'POST',
+            token: adminToken,
+            body: {
+                userId,
+                setId: saveJson.setId,
+                name: '主库',
+                expectedVersion: versionBeforeAdm,
+                questions: [q1, q2, qFill],
+            },
+        });
         expect(admUpd.status).toBe(200);
+        expect(admUpd.json?.version).toBe(versionBeforeAdm + 1);
 
         const afterAdm = await reqJson(app, '/api/load-question-set', { token: userToken });
         const bank = (afterAdm.json?.state as Record<string, unknown>).bank as Record<
@@ -238,5 +270,134 @@ describe('Legacy API compatibility, admin console & merged server-ops', () => {
         expect(
             (await reqJson(app, '/api/admin/server-ops/metrics', { token: userToken })).status
         ).toBe(403);
+    });
+
+    it('F02: protects oldest backup target from retention pruning during safety backup', async () => {
+        const { db, app } = createTestContext();
+        cleanups.push(() => db.close());
+
+        const su = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'bktester', password: 'Password123' },
+        });
+        const token = su.json?.token as string;
+
+        const createdIds: number[] = [];
+        for (let i = 1; i <= 5; i += 1) {
+            const res = await reqJson(app, '/api/user-backups', {
+                method: 'POST',
+                token,
+                body: { type: 'bank', payload: { S1: { C1: [{ id: `q-${i}`, q: `Q${i}`, o: [], a: 'T' }] } } },
+            });
+            expect(res.status).toBe(200);
+            createdIds.push(res.json?.id as number);
+        }
+
+        const oldestId = createdIds[0];
+        // Creating a 6th safety backup while protecting oldestId must NOT evict oldestId
+        const safetyRes = await reqJson(app, '/api/user-backups', {
+            method: 'POST',
+            token,
+            body: {
+                type: 'bank',
+                protectId: oldestId,
+                payload: { S1: { C1: [{ id: 'q-cur', q: 'Current', o: [], a: 'T' }] } },
+            },
+        });
+        expect(safetyRes.status).toBe(200);
+
+        const fetchOldest = await reqJson(app, `/api/user-backups?id=${oldestId}`, { token });
+        expect(fetchOldest.status).toBe(200);
+        expect(fetchOldest.json?.id).toBe(oldestId);
+        expect(JSON.stringify(fetchOldest.json?.payload)).toContain('q-1');
+    });
+
+    it('F17: admin user-export includes Classic, English progress, and Science Lab learning data', async () => {
+        const { db, app } = createTestContext();
+        cleanups.push(() => db.close());
+
+        const adminId = crypto.randomUUID();
+        const salt = generateSalt();
+        const hash = await hashPassword('AdminPass123!', salt);
+        db.prepare(
+            'INSERT INTO users (id, username, password_hash, salt, token_version) VALUES (?, ?, ?, ?, 1)'
+        ).run(adminId, 'admin', hash, salt);
+
+        const admLogin = await reqJson(app, '/api/auth/login', {
+            method: 'POST',
+            body: { username: 'admin', password: 'AdminPass123!' },
+        });
+        const adminToken = admLogin.json?.token as string;
+
+        const su = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'fullstudent', password: 'Password123' },
+        });
+        const userToken = su.json?.token as string;
+        const userId = (su.json?.user as { id: string }).id;
+
+        await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token: userToken,
+            body: {
+                mutations: [
+                    {
+                        opId: 'exp-q1',
+                        op: 'upsert_question',
+                        question: { id: 'q1', type: 'tf', q: 'Sky is blue', o: [], a: 'T', sub: 'Sci', chap: 'C1', d: '' },
+                    },
+                    {
+                        opId: 'exp-eng1',
+                        op: 'upsert_english_progress',
+                        paperId: 'cet4-2026-06-03',
+                        answers: { '26': 'A' },
+                        graded: true,
+                        result: { correct: 1, total: 1 },
+                    },
+                ],
+            },
+        });
+
+        await reqJson(app, '/api/lab/sync/push', {
+            method: 'POST',
+            token: userToken,
+            body: {
+                mutations: [
+                    {
+                        opId: 'exp-lab-h1',
+                        op: 'lab_append_history',
+                        entries: [{ rid: 'lh-1', id: 'q1', r: true, t: 1700000100000, conf: 3 }],
+                    },
+                    {
+                        opId: 'exp-lab-f1',
+                        op: 'lab_set_flag',
+                        questionId: 'q1',
+                        starred: true,
+                    },
+                ],
+            },
+        });
+
+        const exp = await reqJson(app, `/api/admin/user-export?userId=${encodeURIComponent(userId)}`, {
+            token: adminToken,
+        });
+        expect(exp.status).toBe(200);
+        const bundle = exp.json?.bundle as Record<string, unknown>;
+        expect(bundle.schemaVersion).toBe(2);
+        expect(bundle.scope).toMatchObject({
+            includesClassic: true,
+            includesEnglish: true,
+            includesLab: true,
+        });
+        expect((bundle.english_progress as unknown[]).length).toBe(1);
+        expect((bundle.lab_history as unknown[]).length).toBe(1);
+        expect((bundle.lab_flags as unknown[]).length).toBe(1);
+        expect(bundle.lab_meta).toBeTruthy();
+        expect(bundle.counts).toMatchObject({
+            questions: 1,
+            englishProgress: 1,
+            labHistory: 1,
+            labFlags: 1,
+        });
     });
 });

@@ -59,6 +59,14 @@ export const LabSyncMutationSchema = z.discriminatedUnion('op', [
   }),
   z.object({
     opId: z.string().min(1),
+    op: z.literal('lab_update_history'),
+    rid: z.string().min(1),
+    r: z.boolean().optional(),
+    conf: LabConfidenceSchema.optional(),
+    rating: FsrsRatingSchema.optional(),
+  }),
+  z.object({
+    opId: z.string().min(1),
     op: z.literal('lab_clear_history'),
   }),
   z.object({

@@ -2,7 +2,9 @@ import {
   countStemBlanks,
   formatFillAnswerDisplay,
   parseFillBlanks,
+  remapChoiceOptionsAndAnswer,
   serializeFillBlanks,
+  type MediaItem,
   type Question,
   type QuestionType,
 } from '@qs/shared';
@@ -533,71 +535,14 @@ export function sanitizeImportedBank(
             recordInvalid(sub, chap, idx, copy, '选择题缺少选项列表 (o)');
             return;
           }
-          opts = copy.o
-            .map((opt) =>
-              opt == null
-                ? ''
-                : String(opt)
-                    .replace(/^\s*[A-ZＡ-Ｚ][.．、，)\）]\s*/, '')
-                    .trim(),
-            )
-            .filter((s) => s.length > 0);
-          if (opts.length < 2) {
-            recordInvalid(sub, chap, idx, copy, `有效选项不足 2 个（当前 ${opts.length} 个）`);
+          const remapped = remapChoiceOptionsAndAnswer(copy.o, aText, qType, true);
+          if (!remapped.ok) {
+            recordInvalid(sub, chap, idx, copy, remapped.error);
             return;
           }
-          if (opts.length > 16) {
-            recordInvalid(sub, chap, idx, copy, `选项过多（${opts.length} 个，上限 16 个）`);
-            return;
-          }
-          const maxLetter = String.fromCharCode(64 + opts.length);
-          if (qType === 'mcq') {
-            let aUp = aText.toUpperCase();
-            const leadMatch = aUp.match(
-              /^(?:选项|ANSWER\s*[:：]?\s*)?([A-Z])(?:[.．、，)\）\s].*)?$/i,
-            );
-            if (leadMatch && leadMatch[1].toUpperCase() <= maxLetter && aUp.length > 1) {
-              aUp = leadMatch[1].toUpperCase();
-              autoFixed++;
-            } else if (!/^[A-Z]$/.test(aUp)) {
-              const matchIdx = opts.findIndex((o) => o.toLowerCase() === aText.toLowerCase());
-              if (matchIdx >= 0) {
-                aUp = String.fromCharCode(65 + matchIdx);
-                autoFixed++;
-              }
-            }
-            if (!/^[A-Z]$/.test(aUp) || aUp > maxLetter) {
-              recordInvalid(
-                sub,
-                chap,
-                idx,
-                copy,
-                `单选题答案 "${aText}" 不在有效选项范围 A–${maxLetter} 内`,
-              );
-              return;
-            }
-            aText = aUp;
-          } else {
-            const cleanedLetters = aText.toUpperCase().replace(/[,，、\s;/|]+/g, '');
-            if (!/^[A-Z]+$/.test(cleanedLetters)) {
-              recordInvalid(sub, chap, idx, copy, `多选题答案 "${aText}" 必须是字母组合（如 AB）`);
-              return;
-            }
-            const uniqSorted = Array.from(new Set(cleanedLetters.split(''))).sort();
-            if (uniqSorted.some((ch) => ch > maxLetter)) {
-              recordInvalid(
-                sub,
-                chap,
-                idx,
-                copy,
-                `多选题答案 "${aText}" 含有超出范围 A–${maxLetter} 的字母`,
-              );
-              return;
-            }
-            const joined = uniqSorted.join('');
-            if (joined !== aText) autoFixed++;
-            aText = joined;
-          }
+          opts = remapped.options;
+          aText = remapped.answer;
+          if (remapped.autoFixed) autoFixed++;
         } else if (qType === 'tf') {
           const low = aText.toLowerCase();
           const okInputs = ['t', 'true', 'y', 'yes', '对', '正确', '是', '1', '√', '✓', '✔'];
@@ -694,6 +639,76 @@ export function sanitizeImportedBank(
     grouped,
     stats: { fixedIds, ignored, autoFixed, invalidItems },
   };
+}
+
+function normalizeMediaForCompare(media: MediaItem[] | undefined): Array<{
+  type: string;
+  key: string;
+  src: string;
+  alt: string;
+  html: string;
+  caption: string;
+}> {
+  if (!Array.isArray(media) || media.length === 0) return [];
+  return media.map((m) => {
+    if (m.type === 'table') {
+      return {
+        type: 'table',
+        key: m.key || '',
+        src: '',
+        alt: '',
+        html: m.html || '',
+        caption: m.caption || '',
+      };
+    }
+    return {
+      type: 'img',
+      key: m.key || '',
+      src: m.src || '',
+      alt: m.alt || '',
+      html: '',
+      caption: '',
+    };
+  });
+}
+
+export function areQuestionsContentEqual(a: Question, b: Question): boolean {
+  if (
+    a.type !== b.type ||
+    a.q !== b.q ||
+    a.a !== b.a ||
+    a.sub !== b.sub ||
+    a.chap !== b.chap ||
+    (a.d || '') !== (b.d || '') ||
+    (a.psg || '') !== (b.psg || '') ||
+    Boolean(a.selfCheck) !== Boolean(b.selfCheck)
+  ) {
+    return false;
+  }
+  const ao = Array.isArray(a.o) ? a.o : [];
+  const bo = Array.isArray(b.o) ? b.o : [];
+  if (ao.length !== bo.length) return false;
+  for (let i = 0; i < ao.length; i += 1) {
+    if (ao[i] !== bo[i]) return false;
+  }
+  const am = normalizeMediaForCompare(a.media);
+  const bm = normalizeMediaForCompare(b.media);
+  if (am.length !== bm.length) return false;
+  for (let i = 0; i < am.length; i += 1) {
+    const x = am[i];
+    const y = bm[i];
+    if (
+      x.type !== y.type ||
+      x.key !== y.key ||
+      x.src !== y.src ||
+      x.alt !== y.alt ||
+      x.html !== y.html ||
+      x.caption !== y.caption
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
