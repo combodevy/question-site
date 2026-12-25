@@ -1754,4 +1754,273 @@ describe('Audit regressions (F03–F18 & R1–R8)', () => {
     expect(serverHistory.get('r-single')?.conf).toBe(1);
     expect(await labEngine.getQuarantinedOps()).toHaveLength(0);
   });
+
+  it('Round-9 P2: retrying dependent update offline then parent online sends append before update without disturbing other ops, preserves conflict safety, and serializes with in-flight push', async () => {
+    const parentOpId = 'r9-parent-op';
+    const depUpdOpId = 'r9-dep-upd';
+    const appliedOpIds = new Set<string>();
+    const serverHistory = new Map<string, LabHistoryEntry>();
+    const receivedOps: string[] = [];
+
+    // Seed an unrelated pending op in outbox first to verify its position is untouched
+    await labEngine.db.outbox.add({
+      opId: 'r9-unrelated-flag',
+      op: 'lab_set_flag',
+      mutation: {
+        opId: 'r9-unrelated-flag',
+        op: 'lab_set_flag',
+        questionId: 'q-other',
+        starred: true,
+        updatedAt: 50,
+      },
+      createdAt: 50,
+    });
+
+    await labEngine.db.meta.put({
+      key: 'labQuarantinedOps',
+      value: [
+        {
+          opId: parentOpId,
+          op: 'lab_append_history',
+          reason: '此前因旧历史占用 rid 被拒绝',
+          mutation: {
+            opId: parentOpId,
+            op: 'lab_append_history',
+            entries: [{ rid: 'r-r9', id: 'q3', r: true, t: 300, d: 1000, conf: 3 }],
+          },
+          quarantinedAt: 1000,
+        },
+        {
+          opId: depUpdOpId,
+          op: 'lab_update_history',
+          reason: '前置精练新增记录未成功入库',
+          mutation: {
+            opId: depUpdOpId,
+            op: 'lab_update_history',
+            rid: 'r-r9',
+            questionId: 'q3',
+            answeredAt: 300,
+            dependsOnOpId: parentOpId,
+            conf: 1,
+            rating: 2,
+          },
+          quarantinedAt: 1001,
+        },
+      ],
+    });
+
+    // Step 1: Offline -> retry dependent update first (enters outbox ahead of parent)
+    const pushSpy = vi.spyOn(labSyncApi, 'push').mockRejectedValue(new Error('offline'));
+    vi.spyOn(labSyncApi, 'pull').mockResolvedValue({
+      mode: 'delta',
+      cursor: 2,
+      version: 2,
+      questions: [],
+      history: [],
+      flags: [],
+      meta: {},
+      historyResetRequired: false,
+    } as never);
+
+    const offlineUpdRes = await labEngine.splitAndRetryQuarantinedOp(depUpdOpId);
+    expect(offlineUpdRes.status).toBe('pending');
+    expect(await labEngine.db.outbox.count()).toBe(2);
+
+    // Step 2: Back online -> retry parent op; server strictly checks order & dependsOnOpId
+    pushSpy.mockImplementation(async (mutations) => {
+      const failedInBatch = new Set<string>();
+      const results = mutations.map((m) => {
+        receivedOps.push(m.op);
+        if (m.op === 'lab_append_history') {
+          for (const e of m.entries) {
+            const existing = serverHistory.get(e.rid);
+            if (existing && (existing.id !== e.id || existing.t !== e.t)) {
+              failedInBatch.add(m.opId);
+              return { opId: m.opId, op: m.op, status: 'conflict' as const, error: 'rid conflict' };
+            }
+          }
+          for (const e of m.entries) serverHistory.set(e.rid, { ...e });
+          appliedOpIds.add(m.opId);
+          return { opId: m.opId, op: m.op, status: 'applied' as const, syncSeq: 1 };
+        }
+        if (m.op === 'lab_update_history') {
+          if (
+            m.dependsOnOpId &&
+            (failedInBatch.has(m.dependsOnOpId) || !appliedOpIds.has(m.dependsOnOpId))
+          ) {
+            return {
+              opId: m.opId,
+              op: m.op,
+              status: 'conflict' as const,
+              error: '前置精练新增记录未成功入库',
+            };
+          }
+          const existing = serverHistory.get(m.rid);
+          if (!existing || existing.id !== m.questionId || existing.t !== m.answeredAt) {
+            return { opId: m.opId, op: m.op, status: 'conflict' as const, error: 'target mismatch' };
+          }
+          serverHistory.set(m.rid, {
+            ...existing,
+            ...(m.conf !== undefined ? { conf: m.conf } : {}),
+            ...(m.rating !== undefined ? { rating: m.rating } : {}),
+          });
+          appliedOpIds.add(m.opId);
+          return { opId: m.opId, op: m.op, status: 'applied' as const, syncSeq: 2 };
+        }
+        appliedOpIds.add(m.opId);
+        return { opId: m.opId, op: m.op, status: 'applied' as const, syncSeq: 3 };
+      });
+      return { ok: true as const, results, cursor: 2, version: 2 };
+    });
+
+    const parentOnlineRes = await labEngine.splitAndRetryQuarantinedOp(parentOpId);
+    // Exact send order: unrelated op untouched first, then append strictly before update!
+    expect(receivedOps).toEqual(['lab_set_flag', 'lab_append_history', 'lab_update_history']);
+    expect(parentOnlineRes).toEqual({
+      status: 'synced',
+      confirmedCount: 1,
+      pendingCount: 0,
+      quarantinedCount: 0,
+      dependentConfirmedCount: 1,
+      dependentPendingCount: 0,
+      dependentQuarantinedCount: 0,
+    });
+    expect(serverHistory.get('r-r9')?.conf).toBe(1);
+    expect(await labEngine.getQuarantinedOps()).toHaveLength(0);
+    expect(await labEngine.db.outbox.count()).toBe(0);
+
+    // Step 3: Conflict case — if parent STILL conflicts on server, old record MUST NOT be mutated
+    // and both items remain quarantined & retryable once conflict is cleared
+    serverHistory.set('r-conflict', { rid: 'r-conflict', id: 'q-old', r: true, t: 100, conf: 3 });
+    const cParent = 'r9-conflict-parent';
+    const cUpd = 'r9-conflict-upd';
+    await labEngine.db.meta.put({
+      key: 'labQuarantinedOps',
+      value: [
+        {
+          opId: cParent,
+          op: 'lab_append_history',
+          reason: 'rid conflict',
+          mutation: {
+            opId: cParent,
+            op: 'lab_append_history',
+            entries: [{ rid: 'r-conflict', id: 'q-new', r: true, t: 500, d: 900, conf: 3 }],
+          },
+          quarantinedAt: 2000,
+        },
+        {
+          opId: cUpd,
+          op: 'lab_update_history',
+          reason: 'parent rejected',
+          mutation: {
+            opId: cUpd,
+            op: 'lab_update_history',
+            rid: 'r-conflict',
+            questionId: 'q-new',
+            answeredAt: 500,
+            dependsOnOpId: cParent,
+            conf: 1,
+            rating: 2,
+          },
+          quarantinedAt: 2001,
+        },
+      ],
+    });
+    // Retry update offline, then retry parent while server still holds q-old
+    const savedOnlinePush = pushSpy.getMockImplementation()!;
+    pushSpy.mockRejectedValue(new Error('offline'));
+    expect((await labEngine.splitAndRetryQuarantinedOp(cUpd)).status).toBe('pending');
+    pushSpy.mockImplementation(savedOnlinePush);
+    receivedOps.length = 0;
+
+    const stillConflictRes = await labEngine.splitAndRetryQuarantinedOp(cParent);
+    expect(receivedOps).toEqual(['lab_append_history', 'lab_update_history']);
+    expect(stillConflictRes.status).toBe('failed');
+    expect(stillConflictRes.quarantinedCount).toBe(2);
+    expect(serverHistory.get('r-conflict')).toEqual({
+      rid: 'r-conflict',
+      id: 'q-old',
+      r: true,
+      t: 100,
+      conf: 3,
+    });
+    const qAfterConflict = await labEngine.getQuarantinedOps();
+    expect(qAfterConflict).toHaveLength(2);
+
+    // Clear old record on server -> retry both failed items from quarantine cleanly
+    serverHistory.delete('r-conflict');
+    const qParentAfter = qAfterConflict.find((q) => q.op === 'lab_append_history')!;
+    const qUpdAfter = qAfterConflict.find((q) => q.op === 'lab_update_history')!;
+    expect((await labEngine.splitAndRetryQuarantinedOp(qParentAfter.opId)).status).toBe('synced');
+    expect((await labEngine.splitAndRetryQuarantinedOp(qUpdAfter.opId)).status).toBe('synced');
+    expect(serverHistory.get('r-conflict')?.id).toBe('q-new');
+    expect(serverHistory.get('r-conflict')?.conf).toBe(1);
+    expect(await labEngine.getQuarantinedOps()).toHaveLength(0);
+
+    // Step 4: In-flight push already running when parent retry is clicked -> waits for settlement
+    const fParent = 'r9-inflight-parent';
+    const fUpd = 'r9-inflight-upd';
+    await labEngine.db.meta.put({
+      key: 'labQuarantinedOps',
+      value: [
+        {
+          opId: fParent,
+          op: 'lab_append_history',
+          reason: 'rid conflict',
+          mutation: {
+            opId: fParent,
+            op: 'lab_append_history',
+            entries: [{ rid: 'r-inflight', id: 'q9', r: true, t: 900, d: 900, conf: 3 }],
+          },
+          quarantinedAt: 3000,
+        },
+      ],
+    });
+    await labEngine.db.outbox.add({
+      opId: fUpd,
+      op: 'lab_update_history',
+      mutation: {
+        opId: fUpd,
+        op: 'lab_update_history',
+        rid: 'r-inflight',
+        questionId: 'q9',
+        answeredAt: 900,
+        dependsOnOpId: fParent,
+        conf: 1,
+        rating: 2,
+      },
+      createdAt: 3001,
+    });
+
+    let releaseInFlightPush!: () => void;
+    let firstPushCalled = false;
+    pushSpy.mockImplementation(async (mutations) => {
+      if (!firstPushCalled) {
+        firstPushCalled = true;
+        await new Promise<void>((resolve) => {
+          releaseInFlightPush = resolve;
+        });
+      }
+      return savedOnlinePush(mutations, uid);
+    });
+
+    const inFlight = labEngine.syncNow({ quiet: true });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(firstPushCalled).toBe(true);
+
+    // Trigger parent retry while fUpd push is still in flight
+    const retryParentWhileBusy = labEngine.splitAndRetryQuarantinedOp(fParent);
+    releaseInFlightPush();
+    const [, busyParentRes] = await Promise.all([inFlight, retryParentWhileBusy]);
+    expect(busyParentRes.status).toBe('synced');
+    expect(serverHistory.get('r-inflight')?.conf).toBe(3);
+
+    // fUpd was cleanly settled into quarantine AND rebound to the new applied parent opId
+    const qAfterBusy = await labEngine.getQuarantinedOps();
+    expect(qAfterBusy).toHaveLength(1);
+    expect(qAfterBusy[0].opId).toBe(fUpd);
+    expect((await labEngine.splitAndRetryQuarantinedOp(fUpd)).status).toBe('synced');
+    expect(serverHistory.get('r-inflight')?.conf).toBe(1);
+    expect(await labEngine.getQuarantinedOps()).toHaveLength(0);
+  });
 });

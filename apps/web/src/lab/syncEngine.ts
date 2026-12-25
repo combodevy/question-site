@@ -40,6 +40,9 @@ export interface LabSplitRetryResult {
   confirmedCount: number;
   pendingCount: number;
   quarantinedCount: number;
+  dependentConfirmedCount?: number;
+  dependentPendingCount?: number;
+  dependentQuarantinedCount?: number;
   error?: string;
 }
 
@@ -261,70 +264,104 @@ export class LabSyncEngine {
   }
 
   /**
-   * Ensures every mutation in `opIds` has been processed by a push round, even if an earlier
-   * `syncNow()` was paused on `pull` when `opIds` were enqueued (Round-7 P2).
-   * Distinguishes IndexedDB read errors (`confirmed: false`) from empty quarantine (Round-8 P2-01).
+   * Ensures every mutation in `opIds` (and any co-scheduled `dependentOpIds`) has been processed
+   * by a push round, even if an earlier `syncNow()` was paused on `pull` when `opIds` were enqueued
+   * (Round-7 P2). Distinguishes IndexedDB read errors (`confirmed: false`) from empty quarantine
+   * (Round-8 P2-01).
    */
   async syncAndConfirmOps(
     opIds: string[],
+    opts?: { quiet?: boolean; dependentOpIds?: string[] },
   ): Promise<{
     confirmed: boolean;
     confirmedCount: number;
     pendingCount: number;
     quarantinedCount: number;
+    dependentConfirmedCount: number;
+    dependentPendingCount: number;
+    dependentQuarantinedCount: number;
     error?: string;
   }> {
+    const depIds = opts?.dependentOpIds ?? [];
+    const allIds = depIds.length ? [...opIds, ...depIds] : opIds;
     if (this.destroyed) {
       return {
         confirmed: false,
         confirmedCount: 0,
         pendingCount: opIds.length,
         quarantinedCount: 0,
+        dependentConfirmedCount: 0,
+        dependentPendingCount: depIds.length,
+        dependentQuarantinedCount: 0,
         error: '精练同步引擎已停止',
       };
     }
-    if (!opIds.length) {
-      return { confirmed: true, confirmedCount: 0, pendingCount: 0, quarantinedCount: 0 };
+    if (!allIds.length) {
+      return {
+        confirmed: true,
+        confirmedCount: 0,
+        pendingCount: 0,
+        quarantinedCount: 0,
+        dependentConfirmedCount: 0,
+        dependentPendingCount: 0,
+        dependentQuarantinedCount: 0,
+      };
     }
     const targetSet = new Set(opIds);
+    const depSet = new Set(depIds);
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const ok = await this.syncNow();
+      const ok = await this.syncNow(opts?.quiet ? { quiet: true } : undefined);
       if (this.destroyed) {
         return {
           confirmed: false,
           confirmedCount: 0,
           pendingCount: opIds.length,
           quarantinedCount: 0,
+          dependentConfirmedCount: 0,
+          dependentPendingCount: depIds.length,
+          dependentQuarantinedCount: 0,
           error: '精练同步引擎已停止',
         };
       }
-      let stillInOutbox: number;
+      let stillInOutboxAll: number;
       try {
-        stillInOutbox = await this.db.outbox.where('opId').anyOf(opIds).count();
+        stillInOutboxAll = await this.db.outbox.where('opId').anyOf(allIds).count();
       } catch (e) {
         return {
           confirmed: false,
           confirmedCount: 0,
           pendingCount: opIds.length,
           quarantinedCount: 0,
+          dependentConfirmedCount: 0,
+          dependentPendingCount: depIds.length,
+          dependentQuarantinedCount: 0,
           error: e instanceof Error ? e.message : String(e),
         };
       }
-      if (stillInOutbox === 0) break;
+      if (stillInOutboxAll === 0) break;
       if (!ok) break;
       // Earlier in-flight sync completed its pull without pushing these new opIds -> run one fresh round
     }
 
-    let stillInOutbox: number;
+    let stillPrimaryPending: number;
+    let stillDepPending: number;
     try {
-      stillInOutbox = await this.db.outbox.where('opId').anyOf(opIds).count();
+      stillPrimaryPending = opIds.length
+        ? await this.db.outbox.where('opId').anyOf(opIds).count()
+        : 0;
+      stillDepPending = depIds.length
+        ? await this.db.outbox.where('opId').anyOf(depIds).count()
+        : 0;
     } catch (e) {
       return {
         confirmed: false,
         confirmedCount: 0,
         pendingCount: opIds.length,
         quarantinedCount: 0,
+        dependentConfirmedCount: 0,
+        dependentPendingCount: depIds.length,
+        dependentQuarantinedCount: 0,
         error: e instanceof Error ? e.message : String(e),
       };
     }
@@ -333,18 +370,28 @@ export class LabSyncEngine {
       return {
         confirmed: false,
         confirmedCount: 0,
-        pendingCount: stillInOutbox,
+        pendingCount: stillPrimaryPending,
         quarantinedCount: 0,
+        dependentConfirmedCount: 0,
+        dependentPendingCount: stillDepPending,
+        dependentQuarantinedCount: 0,
         error: qRes.error,
       };
     }
     const quarantinedTargetCount = qRes.ops.filter((q) => targetSet.has(q.opId)).length;
-    const confirmedCount = Math.max(0, opIds.length - stillInOutbox - quarantinedTargetCount);
+    const confirmedCount = Math.max(0, opIds.length - stillPrimaryPending - quarantinedTargetCount);
+    const depQuarantinedCount = depSet.size
+      ? qRes.ops.filter((q) => depSet.has(q.opId)).length
+      : 0;
+    const depConfirmedCount = Math.max(0, depIds.length - stillDepPending - depQuarantinedCount);
     return {
       confirmed: true,
       confirmedCount,
-      pendingCount: stillInOutbox,
+      pendingCount: stillPrimaryPending,
       quarantinedCount: quarantinedTargetCount,
+      dependentConfirmedCount: depConfirmedCount,
+      dependentPendingCount: stillDepPending,
+      dependentQuarantinedCount: depQuarantinedCount,
     };
   }
 
@@ -362,8 +409,26 @@ export class LabSyncEngine {
     if (this.destroyed) {
       return { status: 'failed', confirmedCount: 0, pendingCount: 0, quarantinedCount: 0 };
     }
+    // Round-9 P2: Wait for any in-flight sync round to settle before reordering/rebinding
+    // outbox and quarantine records so an active push never races with our transaction.
+    if (this.syncTimer) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+    while (this.inFlightSync && !this.destroyed) {
+      try {
+        await this.inFlightSync;
+      } catch {
+        // ignore prior sync failure; we only need the round settled
+      }
+    }
+    if (this.destroyed) {
+      return { status: 'failed', confirmedCount: 0, pendingCount: 0, quarantinedCount: 0 };
+    }
+
     const now = Date.now();
     const newOpIds: string[] = [];
+    const reboundPendingOpIds: string[] = [];
     let invalidChildrenCount = 0;
     let found = false;
 
@@ -448,12 +513,15 @@ export class LabSyncEngine {
           await this.db.outbox.bulkAdd(outboxRows);
         }
 
-        // Rebind any pending outbox lab_update_history ops that depended on this parent opId
+        // Round-9 P2: Rebind any pending outbox lab_update_history ops that depended on this
+        // parent opId AND re-append them strictly AFTER `outboxRows` (delete old seq + add new seq),
+        // preserving their relative order while leaving all unrelated outbox ops untouched.
         if (childOpIdByAttempt.size > 0) {
           const pendingUpdates = await this.db.outbox
             .where('op')
             .equals('lab_update_history')
             .toArray();
+          pendingUpdates.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
           for (const row of pendingUpdates) {
             if (row.mutation.op !== 'lab_update_history') continue;
             const m = row.mutation;
@@ -464,10 +532,14 @@ export class LabSyncEngine {
             ) {
               const rebound = childOpIdByAttempt.get(`${m.rid}::${m.questionId}::${m.answeredAt}`);
               if (rebound && row.seq !== undefined) {
-                await this.db.outbox.put({
-                  ...row,
+                await this.db.outbox.delete(row.seq);
+                await this.db.outbox.add({
+                  opId: row.opId,
+                  op: row.op,
                   mutation: { ...m, dependsOnOpId: rebound },
+                  createdAt: row.createdAt,
                 });
+                reboundPendingOpIds.push(row.opId);
               }
             }
           }
@@ -527,25 +599,47 @@ export class LabSyncEngine {
       };
     }
 
-    const syncRes = await this.syncAndConfirmOps(newOpIds);
+    const syncRes = await this.syncAndConfirmOps(newOpIds, {
+      quiet: true,
+      dependentOpIds: reboundPendingOpIds,
+    });
+    const hasDependents = reboundPendingOpIds.length > 0;
+    const depExtra = hasDependents
+      ? {
+          dependentConfirmedCount: syncRes.dependentConfirmedCount,
+          dependentPendingCount: syncRes.dependentPendingCount,
+          dependentQuarantinedCount: syncRes.dependentQuarantinedCount,
+        }
+      : {};
+
     if (!syncRes.confirmed) {
       return {
         status: 'unconfirmed',
         confirmedCount: 0,
-        pendingCount: syncRes.pendingCount,
+        pendingCount: syncRes.pendingCount + syncRes.dependentPendingCount,
         quarantinedCount: invalidChildrenCount,
+        ...depExtra,
         error: syncRes.error,
       };
     }
 
-    const totalQuarantined = invalidChildrenCount + syncRes.quarantinedCount;
+    const totalQuarantined =
+      invalidChildrenCount + syncRes.quarantinedCount + syncRes.dependentQuarantinedCount;
+    const totalPending = syncRes.pendingCount + syncRes.dependentPendingCount;
     let status: LabSplitRetryResult['status'];
-    if (syncRes.pendingCount > 0) {
+    if (syncRes.pendingCount > 0 && syncRes.confirmedCount === 0 && totalQuarantined === 0) {
       status = 'pending';
-    } else if (totalQuarantined === 0 && syncRes.confirmedCount === newOpIds.length) {
+    } else if (
+      totalPending === 0 &&
+      totalQuarantined === 0 &&
+      syncRes.confirmedCount === newOpIds.length &&
+      syncRes.dependentConfirmedCount === reboundPendingOpIds.length
+    ) {
       status = 'synced';
-    } else if (syncRes.confirmedCount > 0) {
+    } else if (syncRes.confirmedCount > 0 || syncRes.dependentConfirmedCount > 0) {
       status = 'partial';
+    } else if (totalPending > 0) {
+      status = 'pending';
     } else {
       status = 'failed';
     }
@@ -553,8 +647,9 @@ export class LabSyncEngine {
     return {
       status,
       confirmedCount: syncRes.confirmedCount,
-      pendingCount: syncRes.pendingCount,
+      pendingCount: totalPending,
       quarantinedCount: totalQuarantined,
+      ...depExtra,
     };
   }
 

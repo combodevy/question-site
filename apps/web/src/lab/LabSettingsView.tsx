@@ -252,22 +252,56 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
                             if (nextOpsRes?.ok) {
                               setQuarantinedOps(nextOpsRes.ops);
                             }
+                            const remainingUpdateCount = nextOpsRes?.ok
+                              ? nextOpsRes.ops.filter((op) => op.op === 'lab_update_history').length
+                              : 0;
                             if (res?.status === 'synced') {
-                              pushToast(
-                                bi(
-                                  `已拆分重传并全部同步成功（${res.confirmedCount} 项）`,
-                                  `Retried and synced (${res.confirmedCount})`,
-                                ),
-                                'success',
-                              );
+                              if (item.op === 'lab_append_history' && remainingUpdateCount > 0) {
+                                pushToast(
+                                  bi(
+                                    `作答已上传（${res.confirmedCount} 项），另有 ${remainingUpdateCount} 项改判待处理`,
+                                    `Answers uploaded (${res.confirmedCount}); ${remainingUpdateCount} update(s) remain in quarantine`,
+                                  ),
+                                  'info',
+                                );
+                              } else if ((res.dependentConfirmedCount ?? 0) > 0) {
+                                pushToast(
+                                  bi(
+                                    `作答已上传（${res.confirmedCount} 项），关联改判已同步（${res.dependentConfirmedCount} 项）`,
+                                    `Answers (${res.confirmedCount}) and dependent updates (${res.dependentConfirmedCount}) synced`,
+                                  ),
+                                  'success',
+                                );
+                              } else {
+                                pushToast(
+                                  bi(
+                                    `已拆分重传并全部同步成功（${res.confirmedCount} 项）`,
+                                    `Retried and synced (${res.confirmedCount})`,
+                                  ),
+                                  'success',
+                                );
+                              }
                             } else if (res?.status === 'partial') {
-                              pushToast(
-                                bi(
-                                  `已成功入库 ${res.confirmedCount} 项，仍有 ${res.quarantinedCount} 项异常留在隔离区`,
-                                  `${res.confirmedCount} synced; ${res.quarantinedCount} remain quarantined`,
-                                ),
-                                'warning',
-                              );
+                              const depPendingOrQuarantined =
+                                (res.dependentQuarantinedCount ?? 0) +
+                                (res.dependentPendingCount ?? 0);
+                              if (depPendingOrQuarantined > 0) {
+                                pushToast(
+                                  bi(
+                                    `作答已上传（${res.confirmedCount} 项），另有 ${depPendingOrQuarantined} 项改判待处理`,
+                                    `Answers uploaded (${res.confirmedCount}); ${depPendingOrQuarantined} update(s) still need attention`,
+                                  ),
+                                  'warning',
+                                );
+                              } else {
+                                pushToast(
+                                  bi(
+                                    `已成功入库 ${res.confirmedCount} 项，仍有 ${res.quarantinedCount} 项异常留在隔离区`,
+                                    `${res.confirmedCount} synced; ${res.quarantinedCount} remain quarantined`,
+                                  ),
+                                  'warning',
+                                );
+                              }
                             } else if (res?.status === 'pending') {
                               pushToast(
                                 bi(
