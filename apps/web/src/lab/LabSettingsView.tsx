@@ -246,15 +246,42 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
                         onClick={async () => {
                           setQuarantineBusyId(item.opId);
                           try {
-                            const ok = await getLabSyncEngine()?.splitAndRetryQuarantinedOp(item.opId);
+                            const res = await getLabSyncEngine()?.splitAndRetryQuarantinedOp(item.opId);
                             const nextOps = (await getLabSyncEngine()?.getQuarantinedOps()) ?? [];
                             setQuarantinedOps(nextOps);
-                            pushToast(
-                              ok
-                                ? bi('已拆分重传并全部同步成功', 'Retried and synced')
-                                : bi('健康记录已尝试重传，仍有冲突项保留在隔离区', 'Healthy items retried; conflicting items remain quarantined'),
-                              ok ? 'success' : 'warning',
-                            );
+                            if (res?.status === 'synced') {
+                              pushToast(
+                                bi(
+                                  `已拆分重传并全部同步成功（${res.confirmedCount} 项）`,
+                                  `Retried and synced (${res.confirmedCount})`,
+                                ),
+                                'success',
+                              );
+                            } else if (res?.status === 'partial') {
+                              pushToast(
+                                bi(
+                                  `已成功入库 ${res.confirmedCount} 项，仍有 ${res.quarantinedCount} 项异常留在隔离区`,
+                                  `${res.confirmedCount} synced; ${res.quarantinedCount} remain quarantined`,
+                                ),
+                                'warning',
+                              );
+                            } else if (res?.status === 'pending') {
+                              pushToast(
+                                bi(
+                                  `已加入待同步队列（${res.pendingCount} 项等待上传）`,
+                                  `Queued for upload (${res.pendingCount} pending)`,
+                                ),
+                                'info',
+                              );
+                            } else {
+                              pushToast(
+                                bi(
+                                  `重传未成功（${res?.quarantinedCount ?? 0} 项留在隔离区），请导出或检查冲突`,
+                                  'Retry failed; items remain quarantined',
+                                ),
+                                'warning',
+                              );
+                            }
                           } finally {
                             setQuarantineBusyId(null);
                           }

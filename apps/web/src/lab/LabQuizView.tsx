@@ -396,12 +396,24 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
 
   const handleMarkAsLuckyGuess = () => {
     if (!item || !saved || !saved.answered || !saved.ok) return;
-    patchAnswerConfidence(item.instanceId, 1);
-    setConfidence(1);
-    pushToast(
-      bi('已标记为低自信蒙对，FSRS 将在 1-2 天内安排确认复测', 'Marked lucky guess; review scheduled in 1-2 days'),
-      'info',
-    );
+    void (async () => {
+      const ok = await patchAnswerConfidence(item.instanceId, 1);
+      if (!ok) {
+        pushToast(
+          bi(
+            '本次把握度标记未生效（目标作答记录已被冲突或远端同步替换），原记录已保留',
+            'Confidence update rejected: target attempt no longer matches local history; original record preserved',
+          ),
+          'warning',
+        );
+        return;
+      }
+      setConfidence(1);
+      pushToast(
+        bi('已标记为低自信蒙对，FSRS 将在 1-2 天内安排确认复测', 'Marked lucky guess; review scheduled in 1-2 days'),
+        'info',
+      );
+    })();
   };
 
   const toggleStar = () => {

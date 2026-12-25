@@ -159,7 +159,7 @@ interface LabQuizState {
   setIndex: (idx: number) => void;
   setDraft: (instanceId: string, val: string) => void;
   recordAnswer: (instanceId: string, state: LabAnswerState) => void;
-  patchAnswerConfidence: (instanceId: string, conf: LabConfidence) => void;
+  patchAnswerConfidence: (instanceId: string, conf: LabConfidence) => Promise<boolean>;
   requeueQuestionLater: (instanceId: string, offset?: number) => boolean;
   submitDelayedExam: () => Promise<boolean>;
   retryCurrentItem: () => void;
@@ -305,23 +305,33 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
     writeUnfinishedLabSnapshot(get().userId, get());
   },
 
-  patchAnswerConfidence: (instanceId, conf) => {
+  patchAnswerConfidence: async (instanceId, conf) => {
     const st = get();
     const cur = st.answers[instanceId];
     const item = st.queue.find((it) => it.instanceId === instanceId);
-    if (!cur || !item) return;
+    if (!cur || !item) return false;
+
+    if (!st.settings.delayedFeedback && cur.historyRid) {
+      const engine = getLabSyncEngine();
+      if (engine) {
+        const res = await engine.updateHistoryEntry(cur.historyRid, {
+          conf,
+          ...(cur.ok && conf === 1 ? { rating: 2 } : {}),
+          expectedQuestionId: item.questionId,
+          expectedAnsweredAt: cur.recordedAt,
+        });
+        if (!res.ok) {
+          return false;
+        }
+      }
+    }
+
     const nextState: LabAnswerState = { ...cur, conf };
     set((s) => ({
       answers: { ...s.answers, [instanceId]: nextState },
     }));
     writeUnfinishedLabSnapshot(st.userId, get());
-
-    if (!st.settings.delayedFeedback && cur.historyRid) {
-      void getLabSyncEngine()?.updateHistoryEntry(cur.historyRid, {
-        conf,
-        ...(cur.ok && conf === 1 ? { rating: 2 } : {}),
-      });
-    }
+    return true;
   },
 
   requeueQuestionLater: (instanceId, offset = 4) => {

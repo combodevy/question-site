@@ -790,22 +790,48 @@ export class SyncEngine {
     this.schedulePush();
   }
 
-  async updateHistoryEntry(rid: string, patch: { r: boolean }): Promise<void> {
-    if (!rid) return;
+  async updateHistoryEntry(
+    rid: string,
+    patch: { r: boolean; expectedQuestionId?: string; expectedAnsweredAt?: number },
+  ): Promise<{ ok: boolean; reason?: 'not_found' | 'target_mismatch' }> {
+    if (!rid) return { ok: false, reason: 'not_found' };
     this.assertWritable();
     const now = Date.now();
-    let updated = false;
+    let outcome: { ok: boolean; reason?: 'not_found' | 'target_mismatch' } = {
+      ok: false,
+      reason: 'not_found',
+    };
     await this.db.transaction('rw', this.db.history, this.db.outbox, async () => {
       const existing = await this.db.history.get(rid);
-      if (!existing) return;
+      if (!existing) {
+        outcome = { ok: false, reason: 'not_found' };
+        return;
+      }
+      // Round-7 P1: Verify local history row still represents the caller's exact question & timestamp
+      // before mutating or constructing update_history (never infer target from a pulled replacement row!)
+      if (
+        (patch.expectedQuestionId !== undefined && existing.id !== patch.expectedQuestionId) ||
+        (patch.expectedAnsweredAt !== undefined && existing.t !== patch.expectedAnsweredAt)
+      ) {
+        outcome = { ok: false, reason: 'target_mismatch' };
+        return;
+      }
+
+      const verifiedQuestionId = patch.expectedQuestionId ?? existing.id;
+      const verifiedAnsweredAt = patch.expectedAnsweredAt ?? existing.t;
       await this.db.history.put({ ...existing, r: patch.r });
 
-      // P1: Bind update_history to the exact attempt (questionId + answeredAt) and any pending append opId
+      // Bind update_history to the exact attempt (questionId + answeredAt) and any pending append opId
       const pendingOps = await this.db.outbox.orderBy('seq').toArray();
       let dependsOnOpId: string | undefined;
       for (let i = pendingOps.length - 1; i >= 0; i -= 1) {
         const pm = pendingOps[i].mutation;
-        if (pm.op === 'append_history' && pm.entries.some((e) => e.rid === rid)) {
+        if (
+          pm.op === 'append_history' &&
+          pm.entries.some(
+            (e) => e.rid === rid && e.id === verifiedQuestionId && e.t === verifiedAnsweredAt,
+          )
+        ) {
           dependsOnOpId = pm.opId;
           break;
         }
@@ -816,18 +842,19 @@ export class SyncEngine {
         op: 'update_history',
         rid,
         r: patch.r,
-        questionId: existing.id,
-        answeredAt: existing.t,
+        questionId: verifiedQuestionId,
+        answeredAt: verifiedAnsweredAt,
         ...(dependsOnOpId ? { dependsOnOpId } : {}),
       };
       await this.db.outbox.add({ opId: m.opId, op: m.op, mutation: m, createdAt: now });
-      updated = true;
+      outcome = { ok: true };
     });
-    if (updated) {
+    if (outcome.ok) {
       await this.refreshMetaAndNotify();
       this.broadcast();
       this.schedulePush();
     }
+    return outcome;
   }
 
   /**

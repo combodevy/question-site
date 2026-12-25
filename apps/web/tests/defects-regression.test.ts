@@ -1069,7 +1069,12 @@ describe('Audit regressions (F03–F18 & R1–R8)', () => {
 
     // Split & retry quarantined batch -> healthy Q3 uploads ONCE while conflicting Q2 stays quarantined alone
     const splitRes = await reloadedLab.splitAndRetryQuarantinedOp(quarantinedAfterReload[0].opId);
-    expect(splitRes).toBe(false); // Q2 still conflicts
+    expect(splitRes).toEqual({
+      status: 'partial',
+      confirmedCount: 1,
+      pendingCount: 0,
+      quarantinedCount: 1,
+    });
     expect(serverAppliedHistory.filter((h) => h.id === 'q3')).toHaveLength(1);
     const remainingQuarantined = await reloadedLab.getQuarantinedOps();
     expect(remainingQuarantined).toHaveLength(1);
@@ -1191,5 +1196,219 @@ describe('Audit regressions (F03–F18 & R1–R8)', () => {
     expect(labQ).toHaveLength(1);
     expect(labQ[0].op).toBe('lab_update_history');
     expect(labQ[0].reason).toContain('不存在');
+  });
+
+  it('Round-7 P1: Classic & Lab updateHistoryEntry reject overrides when local history row was replaced by pulled Q1, while legitimate Q1 overrides succeed', async () => {
+    // 1. Classic: cloud pull placed Q1 at rid='r' (t=100, r=false)
+    await engine.db.history.put({ rid: 'r', id: 'q1', r: false, t: 100 });
+
+    // Quiz view still holding Q2 (t=200) tries to override rid='r' -> MUST be rejected without mutating Q1!
+    const badClassic = await engine.updateHistoryEntry('r', {
+      r: true,
+      expectedQuestionId: 'q2',
+      expectedAnsweredAt: 200,
+    });
+    expect(badClassic).toEqual({ ok: false, reason: 'target_mismatch' });
+    expect((await engine.db.history.get('r'))?.r).toBe(false);
+    expect(await engine.db.outbox.count()).toBe(0);
+
+    // Legitimate override from Q1 session (id='q1', t=100) -> succeeds!
+    const okClassic = await engine.updateHistoryEntry('r', {
+      r: true,
+      expectedQuestionId: 'q1',
+      expectedAnsweredAt: 100,
+    });
+    expect(okClassic).toEqual({ ok: true });
+    expect((await engine.db.history.get('r'))?.r).toBe(true);
+    expect(await engine.db.outbox.count()).toBe(1);
+
+    // 2. Lab: pulled Q1 at rid='r' (t=100, conf=3), while active Lab session holds Q2 (recordedAt=200)
+    vi.spyOn(labSyncApi, 'pull').mockResolvedValue({
+      ok: true,
+      cursor: 1,
+      bankCursor: 1,
+      version: 1,
+      historyResetRequired: false,
+      meta: { bankName: null, lastPracticeTime: null },
+      settings: useLabQuizStore.getState().settings,
+      questions: [],
+      history: [],
+      flags: [],
+    });
+    const activeLab = startLabSyncEngine(uid);
+    await activeLab.syncNow({ quiet: true });
+    await activeLab.db.history.put({ rid: 'r', id: 'q1', r: true, t: 100, conf: 3 });
+
+    const q2Item = {
+      id: 'q2',
+      type: 'tf' as const,
+      q: 'Q2',
+      o: [],
+      a: 'T',
+      sub: 'S',
+      chap: 'C',
+      d: '',
+      version: 1,
+      deletedAt: null,
+      updatedAt: 1,
+    };
+    useLabQuizStore.getState().setUserId(uid);
+    useLabQuizStore.getState().startSession({
+      mode: 'smart_interleave',
+      questions: [q2Item],
+      title: 'Lab',
+      settings: { ...useLabQuizStore.getState().settings, delayedFeedback: false },
+    });
+    const q2InstId = useLabQuizStore.getState().queue[0].instanceId;
+    useLabQuizStore.getState().recordAnswer(q2InstId, {
+      answered: true,
+      userAns: 'T',
+      ok: true,
+      durationMs: 1000,
+      blindUsed: false,
+      hintsUsed: 0,
+      recordedAt: 200,
+      historyRid: 'r',
+      conf: 3,
+    });
+
+    const labMismatch = await useLabQuizStore.getState().patchAnswerConfidence(q2InstId, 1);
+    expect(labMismatch).toBe(false);
+    expect((await activeLab.db.history.get('r'))?.conf).toBe(3); // Q1 untouched!
+    expect(await activeLab.db.outbox.count()).toBe(0);
+
+    // Legitimate Lab update for Q1 (id='q1', t=100) -> succeeds!
+    const labOk = await activeLab.updateHistoryEntry('r', {
+      conf: 1,
+      expectedQuestionId: 'q1',
+      expectedAnsweredAt: 100,
+    });
+    expect(labOk).toEqual({ ok: true });
+    expect((await activeLab.db.history.get('r'))?.conf).toBe(1);
+  });
+
+  it('Round-7 P1, P2 & Rebind: Lab split-retry preserves schema-invalid child (conf=4), waits past delayed pull via syncAndConfirmOps, and rebinds dependent update opId', async () => {
+    const pushedEntries: LabHistoryEntry[] = [];
+    const appliedOpIds = new Set<string>();
+    let pullCalls = 0;
+    let resolveDelayedPull!: () => void;
+
+    vi.spyOn(labSyncApi, 'push').mockImplementation(async (mutations) => ({
+      ok: true,
+      cursor: 40,
+      version: 2,
+      results: mutations.map((m) => {
+        if (m.op === 'lab_append_history') {
+          for (const e of m.entries) pushedEntries.push(e);
+          appliedOpIds.add(m.opId);
+          return { opId: m.opId, op: m.op, status: 'applied' as const };
+        }
+        if (m.op === 'lab_update_history') {
+          if (m.dependsOnOpId && !appliedOpIds.has(m.dependsOnOpId)) {
+            return { opId: m.opId, op: m.op, status: 'conflict' as const, error: 'parent not applied' };
+          }
+          appliedOpIds.add(m.opId);
+          return { opId: m.opId, op: m.op, status: 'applied' as const };
+        }
+        appliedOpIds.add(m.opId);
+        return { opId: m.opId, op: m.op, status: 'applied' as const };
+      }),
+    }));
+    vi.spyOn(labSyncApi, 'pull').mockImplementation(async () => {
+      pullCalls += 1;
+      if (pullCalls === 1) {
+        await new Promise<void>((r) => {
+          resolveDelayedPull = r;
+        });
+      }
+      return {
+        ok: true,
+        cursor: 40 + pullCalls,
+        bankCursor: 1,
+        version: 2,
+        historyResetRequired: false,
+        meta: { bankName: null, lastPracticeTime: null },
+        settings: useLabQuizStore.getState().settings,
+        questions: [],
+        history: [],
+        flags: [],
+      };
+    });
+
+    // Seed quarantined parent batch: 1 valid entry (conf=3) + 1 invalid entry (conf=4),
+    // plus a dependent quarantined lab_update_history pointing at parentOpId!
+    const parentOpId = 'parent-mixed-batch';
+    const depUpdOpId = 'dep-update-q3';
+    await labEngine.db.meta.put({
+      key: 'labQuarantinedOps',
+      value: [
+        {
+          opId: parentOpId,
+          op: 'lab_append_history',
+          reason: 'Invalid conf=4',
+          mutation: {
+            opId: parentOpId,
+            op: 'lab_append_history',
+            entries: [
+              { rid: 'r-valid-q3', id: 'q3', r: true, t: 300, conf: 3 },
+              { rid: 'r-invalid-conf', id: 'q4', r: true, t: 400, conf: 4 },
+            ],
+          },
+          quarantinedAt: 1,
+        },
+        {
+          opId: depUpdOpId,
+          op: 'lab_update_history',
+          reason: 'parent rejected',
+          mutation: {
+            opId: depUpdOpId,
+            op: 'lab_update_history',
+            rid: 'r-valid-q3',
+            conf: 1,
+            questionId: 'q3',
+            answeredAt: 300,
+            dependsOnOpId: parentOpId,
+          },
+          quarantinedAt: 2,
+        },
+      ],
+    });
+
+    // Start background sync #1 and pause it in pull #1 (Round-7 P2)
+    const firstSync = labEngine.syncNow({ quiet: true });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(pullCalls).toBe(1);
+
+    // Trigger split-retry while pull #1 is still in flight
+    const splitPromise = labEngine.splitAndRetryQuarantinedOp(parentOpId);
+    resolveDelayedPull();
+    const [, splitRes] = await Promise.all([firstSync, splitPromise]);
+
+    // 1 valid entry confirmed AFTER follow-up push, 0 pending, 1 invalid child (conf=4) preserved!
+    expect(splitRes).toEqual({
+      status: 'partial',
+      confirmedCount: 1,
+      pendingCount: 0,
+      quarantinedCount: 1,
+    });
+    expect(pushedEntries.map((e) => e.id)).toEqual(['q3']);
+    expect(await labEngine.db.outbox.count()).toBe(0);
+
+    // Invalid child (conf=4) MUST still be in quarantine with its raw conf=4 value!
+    const qAfterSplit = await labEngine.getQuarantinedOps();
+    const invalidChild = qAfterSplit.find((q) => q.op === 'lab_append_history');
+    expect(invalidChild).toBeDefined();
+    expect((invalidChild?.mutation as { entries: Array<{ conf: number }> }).entries[0].conf).toBe(4);
+
+    // Dependent update for Q3 was automatically rebound to Q3's new applied child opId -> retrying it succeeds!
+    const reboundDep = qAfterSplit.find((q) => q.opId === depUpdOpId)!;
+    expect((reboundDep.mutation as { dependsOnOpId: string }).dependsOnOpId).not.toBe(parentOpId);
+    const depRetryRes = await labEngine.splitAndRetryQuarantinedOp(depUpdOpId);
+    expect(depRetryRes).toEqual({
+      status: 'synced',
+      confirmedCount: 1,
+      pendingCount: 0,
+      quarantinedCount: 0,
+    });
   });
 });

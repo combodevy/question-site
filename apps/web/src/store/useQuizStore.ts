@@ -11,6 +11,7 @@ export interface QuizAnswerState {
   selfCheck?: boolean;
   durationMs: number;
   historyRid?: string;
+  recordedAt?: number;
 }
 
 export interface QuizSessionConfig {

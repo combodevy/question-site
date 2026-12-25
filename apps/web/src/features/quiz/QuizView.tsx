@@ -258,6 +258,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
       selfCheck,
       durationMs,
       historyRid: rid,
+      recordedAt: now,
     });
 
     const entry: HistoryEntry = {
@@ -320,39 +321,91 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
   const handleSelfOverride = (markCorrect: boolean) => {
     if (!q || !saved) return;
-    recordAnswer(q.id, { ...saved, ok: markCorrect, selfCheck: true });
+    const targetQ = q;
+    const targetIdx = idx;
+    const targetSaved = saved;
     const engine = getSyncEngine();
-    if (saved.historyRid) {
-      void engine?.updateHistoryEntry(saved.historyRid, { r: markCorrect });
-    } else if (engine) {
-      void (async () => {
-        const legacyRid = await engine.findLatestHistoryRidForQuestion(q.id);
+
+    void (async () => {
+      if (targetSaved.historyRid && engine) {
+        const res = await engine.updateHistoryEntry(targetSaved.historyRid, {
+          r: markCorrect,
+          expectedQuestionId: targetQ.id,
+          ...(typeof targetSaved.recordedAt === 'number'
+            ? { expectedAnsweredAt: targetSaved.recordedAt }
+            : {}),
+        });
+        if (!res.ok) {
+          pushToast(
+            bi(
+              '本次改判未生效（目标作答记录已被冲突或远端同步替换），原记录已保留',
+              'Override rejected: target attempt no longer matches local history; original record preserved',
+            ),
+            'warning',
+          );
+          return;
+        }
+        recordAnswer(targetQ.id, { ...targetSaved, ok: markCorrect, selfCheck: true });
+      } else if (engine) {
+        const legacyRid = await engine.findLatestHistoryRidForQuestion(
+          targetQ.id,
+          targetSaved.recordedAt,
+        );
         if (legacyRid) {
-          recordAnswer(q.id, { ...saved, ok: markCorrect, selfCheck: true, historyRid: legacyRid });
-          await engine.updateHistoryEntry(legacyRid, { r: markCorrect });
+          const res = await engine.updateHistoryEntry(legacyRid, {
+            r: markCorrect,
+            expectedQuestionId: targetQ.id,
+          });
+          if (!res.ok) {
+            pushToast(
+              bi(
+                '本次改判未生效（目标作答记录不匹配或已移除），原记录已保留',
+                'Override rejected: target attempt mismatch; original record preserved',
+              ),
+              'warning',
+            );
+            return;
+          }
+          recordAnswer(targetQ.id, {
+            ...targetSaved,
+            ok: markCorrect,
+            selfCheck: true,
+            historyRid: legacyRid,
+          });
         } else {
           const now = Date.now();
-          const rid = `${q.id}::self::${now}`;
-          recordAnswer(q.id, { ...saved, ok: markCorrect, selfCheck: true, historyRid: rid });
+          const rid = `${targetQ.id}::self::${now}`;
           await engine.appendHistory([
             {
               rid,
-              id: q.id,
+              id: targetQ.id,
               r: markCorrect,
               t: now,
-              d: saved.durationMs || 1000,
+              d: targetSaved.durationMs || 1000,
             },
           ]);
+          recordAnswer(targetQ.id, {
+            ...targetSaved,
+            ok: markCorrect,
+            selfCheck: true,
+            historyRid: rid,
+            recordedAt: now,
+          });
         }
-      })();
-    }
-    pushToast(
-      markCorrect ? bi('已按自测标记为答对', 'Marked correct via self-check') : bi('已标记为答错', 'Marked wrong'),
-      markCorrect ? 'success' : 'info',
-    );
-    if (markCorrect) {
-      scheduleAutoNext(q, idx);
-    }
+      } else {
+        recordAnswer(targetQ.id, { ...targetSaved, ok: markCorrect, selfCheck: true });
+      }
+
+      pushToast(
+        markCorrect
+          ? bi('已按自测标记为答对', 'Marked correct via self-check')
+          : bi('已标记为答错', 'Marked wrong'),
+        markCorrect ? 'success' : 'info',
+      );
+      if (markCorrect) {
+        scheduleAutoNext(targetQ, targetIdx);
+      }
+    })();
   };
 
   const handleRetryCurrent = () => {

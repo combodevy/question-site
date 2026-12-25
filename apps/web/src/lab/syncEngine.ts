@@ -35,6 +35,13 @@ export type LabUnsyncedStatus =
   | { ok: true; pendingCount: number; quarantinedCount: number }
   | { ok: false; error: string };
 
+export interface LabSplitRetryResult {
+  status: 'synced' | 'partial' | 'pending' | 'failed';
+  confirmedCount: number;
+  pendingCount: number;
+  quarantinedCount: number;
+}
+
 function utf8ByteLength(str: string): number {
   if (typeof TextEncoder !== 'undefined') {
     return new TextEncoder().encode(str).byteLength;
@@ -238,14 +245,57 @@ export class LabSyncEngine {
   }
 
   /**
-   * Splits a rejected multi-entry `lab_append_history` batch into individual single-entry ops
-   * (or re-enqueues a single op with a fresh opId) so healthy records upload cleanly while
-   * any conflicting record stays isolated on its own (Round-6 P1).
+   * Ensures every mutation in `opIds` has been processed by a push round, even if an earlier
+   * `syncNow()` was paused on `pull` when `opIds` were enqueued (Round-7 P2).
    */
-  async splitAndRetryQuarantinedOp(opId: string): Promise<boolean> {
-    if (this.destroyed) return false;
+  async syncAndConfirmOps(
+    opIds: string[],
+  ): Promise<{ confirmedCount: number; pendingCount: number; quarantinedCount: number }> {
+    if (this.destroyed || !opIds.length) {
+      return { confirmedCount: 0, pendingCount: opIds.length, quarantinedCount: 0 };
+    }
+    const targetSet = new Set(opIds);
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const ok = await this.syncNow();
+      if (this.destroyed) break;
+      const stillInOutbox = await this.db.outbox.where('opId').anyOf(opIds).count();
+      if (stillInOutbox === 0) break;
+      if (!ok) break;
+      // Earlier in-flight sync completed its pull without pushing these new opIds -> run one fresh round
+    }
+
+    const [stillInOutbox, qOps] = await Promise.all([
+      this.db.outbox.where('opId').anyOf(opIds).count(),
+      this.getQuarantinedOps(),
+    ]);
+    const quarantinedTargetCount = qOps.filter((q) => targetSet.has(q.opId)).length;
+    const confirmedCount = Math.max(0, opIds.length - stillInOutbox - quarantinedTargetCount);
+    return {
+      confirmedCount,
+      pendingCount: stillInOutbox,
+      quarantinedCount: quarantinedTargetCount,
+    };
+  }
+
+  /**
+   * Splits a rejected multi-entry `lab_append_history` batch into individual single-entry ops
+   * (or re-enqueues a single op with a fresh opId):
+   * - Valid sub-items are enqueued into outbox.
+   * - Schema-invalid sub-items (e.g. conf=4) are atomically retained as child quarantined entries
+   *   with their raw values and validation errors (Round-7 P1: NEVER dropped!).
+   * - Any dependent quarantined `lab_update_history` pointing at this parent `opId` is rebound
+   *   to its matching split child `opId` by `(rid, questionId, answeredAt)` (Round-7 conditional fix).
+   * - Waits via `syncAndConfirmOps(newOpIds)` so an in-flight pull never causes premature success (Round-7 P2).
+   */
+  async splitAndRetryQuarantinedOp(opId: string): Promise<LabSplitRetryResult> {
+    if (this.destroyed) {
+      return { status: 'failed', confirmedCount: 0, pendingCount: 0, quarantinedCount: 0 };
+    }
     const now = Date.now();
     const newOpIds: string[] = [];
+    let invalidChildrenCount = 0;
+    let found = false;
 
     try {
       await this.db.transaction('rw', this.db.outbox, this.db.meta, async () => {
@@ -253,18 +303,22 @@ export class LabSyncEngine {
         const list = Array.isArray(row?.value) ? (row.value as LabQuarantinedOutboxOp[]) : [];
         const target = list.find((item) => item.opId === opId);
         if (!target || !target.mutation || typeof target.mutation !== 'object') return;
+        found = true;
 
         const raw = structuredClone(target.mutation) as Record<string, unknown>;
         const outboxRows: LabOutboxEntry[] = [];
+        const invalidChildren: LabQuarantinedOutboxOp[] = [];
+        const childOpIdByAttempt = new Map<string, string>();
 
         if (raw.op === 'lab_append_history' && Array.isArray(raw.entries) && raw.entries.length > 1) {
           for (const entry of raw.entries) {
-            const candidate: LabSyncMutation = {
-              opId: makeOpId(),
-              op: 'lab_append_history',
-              entries: [entry as LabHistoryEntry],
+            const childOpId = makeOpId();
+            const candidate = {
+              opId: childOpId,
+              op: 'lab_append_history' as const,
+              entries: [entry],
               ...(raw.lastPracticeTime !== undefined
-                ? { lastPracticeTime: raw.lastPracticeTime as number | null }
+                ? { lastPracticeTime: raw.lastPracticeTime }
                 : {}),
             };
             const parsed = LabSyncMutationSchema.safeParse(candidate);
@@ -276,10 +330,23 @@ export class LabSyncEngine {
                 mutation: parsed.data,
                 createdAt: now,
               });
+              if (parsed.data.op === 'lab_append_history' && parsed.data.entries[0]) {
+                const e0 = parsed.data.entries[0];
+                childOpIdByAttempt.set(`${e0.rid}::${e0.id}::${e0.t}`, parsed.data.opId);
+              }
+            } else {
+              invalidChildren.push({
+                opId: childOpId,
+                op: 'lab_append_history',
+                reason: parsed.error.issues[0]?.message || '拆分后子项不符合精练同步契约',
+                mutation: candidate,
+                quarantinedAt: now,
+              });
             }
           }
         } else {
-          raw.opId = makeOpId();
+          const nextOpId = makeOpId();
+          raw.opId = nextOpId;
           const parsed = LabSyncMutationSchema.safeParse(raw);
           if (parsed.success) {
             newOpIds.push(parsed.data.opId);
@@ -289,24 +356,95 @@ export class LabSyncEngine {
               mutation: parsed.data,
               createdAt: now,
             });
+          } else {
+            invalidChildren.push({
+              opId: target.opId,
+              op: target.op,
+              reason: parsed.error.issues[0]?.message || target.reason,
+              mutation: target.mutation,
+              quarantinedAt: target.quarantinedAt,
+            });
           }
         }
 
-        if (!outboxRows.length) return;
-        await this.db.outbox.bulkAdd(outboxRows);
+        invalidChildrenCount = invalidChildren.length;
+        if (outboxRows.length > 0) {
+          await this.db.outbox.bulkAdd(outboxRows);
+        }
+
+        // Rebind any other quarantined lab_update_history ops that depended on this parent opId
+        const remainingList = list
+          .filter((item) => item.opId !== opId)
+          .map((item) => {
+            if (
+              childOpIdByAttempt.size > 0 &&
+              item.op === 'lab_update_history' &&
+              item.mutation &&
+              typeof item.mutation === 'object'
+            ) {
+              const m = item.mutation as Record<string, unknown>;
+              if (
+                m.dependsOnOpId === opId &&
+                typeof m.rid === 'string' &&
+                typeof m.questionId === 'string' &&
+                typeof m.answeredAt === 'number'
+              ) {
+                const rebound = childOpIdByAttempt.get(`${m.rid}::${m.questionId}::${m.answeredAt}`);
+                if (rebound) {
+                  return {
+                    ...item,
+                    mutation: { ...m, dependsOnOpId: rebound },
+                  };
+                }
+              }
+            }
+            return item;
+          });
+
         await this.db.meta.put({
           key: LAB_QUARANTINED_OPS_META_KEY,
-          value: list.filter((item) => item.opId !== opId),
+          value: [...remainingList, ...invalidChildren],
         });
       });
     } catch {
-      return false;
+      return { status: 'failed', confirmedCount: 0, pendingCount: 0, quarantinedCount: 0 };
     }
 
-    if (!newOpIds.length) return false;
+    if (!found) {
+      return { status: 'failed', confirmedCount: 0, pendingCount: 0, quarantinedCount: 0 };
+    }
+
     await this.refreshMetaAndNotify();
     this.broadcast();
-    return this.syncNow();
+
+    if (!newOpIds.length) {
+      return {
+        status: 'failed',
+        confirmedCount: 0,
+        pendingCount: 0,
+        quarantinedCount: invalidChildrenCount,
+      };
+    }
+
+    const syncRes = await this.syncAndConfirmOps(newOpIds);
+    const totalQuarantined = invalidChildrenCount + syncRes.quarantinedCount;
+    let status: LabSplitRetryResult['status'];
+    if (syncRes.pendingCount > 0) {
+      status = 'pending';
+    } else if (totalQuarantined === 0 && syncRes.confirmedCount === newOpIds.length) {
+      status = 'synced';
+    } else if (syncRes.confirmedCount > 0) {
+      status = 'partial';
+    } else {
+      status = 'failed';
+    }
+
+    return {
+      status,
+      confirmedCount: syncRes.confirmedCount,
+      pendingCount: syncRes.pendingCount,
+      quarantinedCount: totalQuarantined,
+    };
   }
 
   async appendHistory(entries: LabHistoryEntry[]): Promise<void> {
@@ -341,14 +479,37 @@ export class LabSyncEngine {
 
   async updateHistoryEntry(
     rid: string,
-    patch: { r?: boolean; conf?: LabConfidence; rating?: FsrsRating },
-  ): Promise<void> {
-    if (!rid) return;
+    patch: {
+      r?: boolean;
+      conf?: LabConfidence;
+      rating?: FsrsRating;
+      expectedQuestionId?: string;
+      expectedAnsweredAt?: number;
+    },
+  ): Promise<{ ok: boolean; reason?: 'not_found' | 'target_mismatch' }> {
+    if (!rid) return { ok: false, reason: 'not_found' };
     const now = Date.now();
-    let updated = false;
+    let outcome: { ok: boolean; reason?: 'not_found' | 'target_mismatch' } = {
+      ok: false,
+      reason: 'not_found',
+    };
     await this.db.transaction('rw', this.db.history, this.db.outbox, async () => {
       const existing = await this.db.history.get(rid);
-      if (!existing) return;
+      if (!existing) {
+        outcome = { ok: false, reason: 'not_found' };
+        return;
+      }
+      // Round-7 P1: Verify local history row still matches caller's exact question & timestamp
+      if (
+        (patch.expectedQuestionId !== undefined && existing.id !== patch.expectedQuestionId) ||
+        (patch.expectedAnsweredAt !== undefined && existing.t !== patch.expectedAnsweredAt)
+      ) {
+        outcome = { ok: false, reason: 'target_mismatch' };
+        return;
+      }
+
+      const verifiedQuestionId = patch.expectedQuestionId ?? existing.id;
+      const verifiedAnsweredAt = patch.expectedAnsweredAt ?? existing.t;
       const nextEntry: LabHistoryEntry = {
         ...existing,
         ...(patch.r !== undefined ? { r: patch.r } : {}),
@@ -357,12 +518,17 @@ export class LabSyncEngine {
       };
       await this.db.history.put(nextEntry);
 
-      // P1: Bind lab_update_history to the exact attempt (questionId + answeredAt) and any pending append opId
+      // Bind lab_update_history to the exact attempt (questionId + answeredAt) and any pending append opId
       const pendingOps = await this.db.outbox.orderBy('seq').toArray();
       let dependsOnOpId: string | undefined;
       for (let i = pendingOps.length - 1; i >= 0; i -= 1) {
         const pm = pendingOps[i].mutation;
-        if (pm.op === 'lab_append_history' && pm.entries.some((e) => e.rid === rid)) {
+        if (
+          pm.op === 'lab_append_history' &&
+          pm.entries.some(
+            (e) => e.rid === rid && e.id === verifiedQuestionId && e.t === verifiedAnsweredAt,
+          )
+        ) {
           dependsOnOpId = pm.opId;
           break;
         }
@@ -375,18 +541,19 @@ export class LabSyncEngine {
         ...(patch.r !== undefined ? { r: patch.r } : {}),
         ...(patch.conf !== undefined ? { conf: patch.conf } : {}),
         ...(patch.rating !== undefined ? { rating: patch.rating } : {}),
-        questionId: existing.id,
-        answeredAt: existing.t,
+        questionId: verifiedQuestionId,
+        answeredAt: verifiedAnsweredAt,
         ...(dependsOnOpId ? { dependsOnOpId } : {}),
       };
       await this.db.outbox.add({ opId: m.opId, op: m.op, mutation: m, createdAt: now });
-      updated = true;
+      outcome = { ok: true };
     });
-    if (updated) {
+    if (outcome.ok) {
       await this.refreshMetaAndNotify();
       this.broadcast();
       this.schedulePush();
     }
+    return outcome;
   }
 
   async clearHistory(): Promise<void> {
