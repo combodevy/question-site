@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { LocalQuestion } from '@/db';
+import { getSyncEngine } from '@/sync/engine';
 import { hasRecoverableQuizProgress } from '@/lib/keyboard';
 
 export type QuizMode = 'review' | 'random' | 'custom' | 'mistakes' | 'starred' | 'session_wrong' | 'filtered';
@@ -92,14 +93,18 @@ function writeUnfinishedQuizSnapshot(userId: string, state: QuizStoreState): voi
   }
 }
 
+export type SelfOverrideOutcome = 'applied' | 'rejected' | 'stale';
+
 interface QuizStoreState {
   userId: string;
+  sessionId: number;
   active: boolean;
   mode: QuizMode;
   title: string;
   queue: LocalQuestion[];
   idx: number;
   answers: Record<string, QuizAnswerState>;
+  attemptSeq: Record<string, number>;
   drafts: Record<string, string>;
   finished: boolean;
   startedAt: number;
@@ -110,6 +115,7 @@ interface QuizStoreState {
   setIndex: (idx: number) => void;
   setDraft: (qid: string, val: string) => void;
   recordAnswer: (qid: string, state: QuizAnswerState) => void;
+  applySelfOverride: (qid: string, markCorrect: boolean) => Promise<SelfOverrideOutcome>;
   retryCurrentQuestion: () => void;
   finishSession: () => void;
   exitSession: () => void;
@@ -119,34 +125,39 @@ interface QuizStoreState {
 
 export const useQuizStore = create<QuizStoreState>((set, get) => ({
   userId: '',
+  sessionId: 0,
   active: false,
   mode: 'random',
   title: '',
   queue: [],
   idx: 0,
   answers: {},
+  attemptSeq: {},
   drafts: {},
   finished: false,
   startedAt: 0,
   qStartedAt: 0,
 
-  setUserId: (uid) => set({ userId: uid }),
+  setUserId: (uid) =>
+    set((s) => (s.userId === uid ? {} : { userId: uid, sessionId: s.sessionId + 1 })),
 
   startSession: ({ mode, questions, title }) => {
     const now = Date.now();
     clearUnfinishedQuizSnapshot(get().userId);
-    set({
+    set((s) => ({
+      sessionId: s.sessionId + 1,
       active: true,
       mode,
       title: title || '',
       queue: questions,
       idx: 0,
       answers: {},
+      attemptSeq: {},
       drafts: {},
       finished: false,
       startedAt: now,
       qStartedAt: now,
-    });
+    }));
   },
 
   resumeFromSnapshot: (snap, availableQuestions) => {
@@ -179,19 +190,20 @@ export const useQuizStore = create<QuizStoreState>((set, get) => ({
       if (firstUnanswered !== -1) nextIdx = firstUnanswered;
     }
 
-    const nextState: Partial<QuizStoreState> = {
+    set((s) => ({
+      sessionId: s.sessionId + 1,
       active: true,
       mode: snap.mode,
       title: snap.title || '',
       queue: resolvedQueue,
       idx: nextIdx,
       answers: filteredAnswers,
+      attemptSeq: {},
       drafts: filteredDrafts,
       finished: false,
       startedAt: snap.startedAt || Date.now(),
       qStartedAt: Date.now(),
-    };
-    set(nextState);
+    }));
     writeUnfinishedQuizSnapshot(get().userId, get());
     return true;
   },
@@ -211,12 +223,108 @@ export const useQuizStore = create<QuizStoreState>((set, get) => ({
   recordAnswer: (qid, state) => {
     set((s) => ({
       answers: { ...s.answers, [qid]: state },
+      attemptSeq: { ...s.attemptSeq, [qid]: (s.attemptSeq[qid] || 0) + 1 },
     }));
     writeUnfinishedQuizSnapshot(get().userId, get());
   },
 
+  applySelfOverride: async (qid, markCorrect) => {
+    const st = get();
+    const targetSaved = st.answers[qid];
+    if (
+      !st.active ||
+      st.finished ||
+      !targetSaved ||
+      !targetSaved.answered ||
+      !st.queue.some((item) => item.id === qid)
+    ) {
+      return 'stale';
+    }
+
+    const capturedUserId = st.userId;
+    const capturedSessionId = st.sessionId;
+    const capturedAttemptSeq = st.attemptSeq[qid] || 0;
+    const capturedRid = targetSaved.historyRid;
+    const capturedRecordedAt = targetSaved.recordedAt;
+
+    const isStillSameAttempt = (): boolean => {
+      const cur = get();
+      if (!cur.active || cur.finished) return false;
+      if (cur.userId !== capturedUserId) return false;
+      if (cur.sessionId !== capturedSessionId) return false;
+      if (!cur.queue.some((item) => item.id === qid)) return false;
+      if ((cur.attemptSeq[qid] || 0) !== capturedAttemptSeq) return false;
+      const curAns = cur.answers[qid];
+      if (!curAns || !curAns.answered) return false;
+      if (curAns.historyRid !== capturedRid) return false;
+      if (curAns.recordedAt !== capturedRecordedAt) return false;
+      if (capturedRid === undefined && capturedRecordedAt === undefined && curAns !== targetSaved) {
+        return false;
+      }
+      return true;
+    };
+
+    const commitGuarded = (patch: Partial<QuizAnswerState>): SelfOverrideOutcome => {
+      if (!isStillSameAttempt()) return 'stale';
+      const cur = get();
+      const latestSaved = cur.answers[qid];
+      if (!latestSaved) return 'stale';
+      set((s) => ({
+        answers: {
+          ...s.answers,
+          [qid]: { ...latestSaved, ok: markCorrect, selfCheck: true, ...patch },
+        },
+      }));
+      writeUnfinishedQuizSnapshot(get().userId, get());
+      return 'applied';
+    };
+
+    const engine = getSyncEngine();
+    if (capturedRid && engine) {
+      const res = await engine.updateHistoryEntry(capturedRid, {
+        r: markCorrect,
+        expectedQuestionId: qid,
+        ...(typeof capturedRecordedAt === 'number'
+          ? { expectedAnsweredAt: capturedRecordedAt }
+          : {}),
+      });
+      if (!isStillSameAttempt()) return 'stale';
+      if (!res.ok) return 'rejected';
+      return commitGuarded({});
+    }
+
+    if (engine) {
+      const legacyRid = await engine.findLatestHistoryRidForQuestion(qid, capturedRecordedAt);
+      if (!isStillSameAttempt()) return 'stale';
+      if (legacyRid) {
+        const res = await engine.updateHistoryEntry(legacyRid, {
+          r: markCorrect,
+          expectedQuestionId: qid,
+        });
+        if (!isStillSameAttempt()) return 'stale';
+        if (!res.ok) return 'rejected';
+        return commitGuarded({ historyRid: legacyRid });
+      }
+      const now = Date.now();
+      const rid = `${qid}::self::${now}`;
+      await engine.appendHistory([
+        {
+          rid,
+          id: qid,
+          r: markCorrect,
+          t: now,
+          d: targetSaved.durationMs || 1000,
+        },
+      ]);
+      if (!isStillSameAttempt()) return 'stale';
+      return commitGuarded({ historyRid: rid, recordedAt: now });
+    }
+
+    return commitGuarded({});
+  },
+
   retryCurrentQuestion: () => {
-    const { queue, idx, answers, drafts, userId } = get();
+    const { queue, idx, answers, attemptSeq, drafts, userId } = get();
     const q = queue[idx];
     if (!q) return;
     const nextAnswers = { ...answers };
@@ -225,6 +333,7 @@ export const useQuizStore = create<QuizStoreState>((set, get) => ({
     delete nextDrafts[q.id];
     set({
       answers: nextAnswers,
+      attemptSeq: { ...attemptSeq, [q.id]: (attemptSeq[q.id] || 0) + 1 },
       drafts: nextDrafts,
       qStartedAt: Date.now(),
     });
@@ -238,25 +347,29 @@ export const useQuizStore = create<QuizStoreState>((set, get) => ({
 
   exitSession: () => {
     clearUnfinishedQuizSnapshot(get().userId);
-    set({
+    set((s) => ({
+      sessionId: s.sessionId + 1,
       active: false,
       queue: [],
       idx: 0,
       answers: {},
+      attemptSeq: {},
       drafts: {},
       finished: false,
-    });
+    }));
   },
 
   detachSession: () => {
-    set({
+    set((s) => ({
+      sessionId: s.sessionId + 1,
       active: false,
       queue: [],
       idx: 0,
       answers: {},
+      attemptSeq: {},
       drafts: {},
       finished: false,
-    });
+    }));
   },
 
   retryWrong: () => {

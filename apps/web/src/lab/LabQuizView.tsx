@@ -396,8 +396,34 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
 
   const handleMarkAsLuckyGuess = () => {
     if (!item || !saved || !saved.answered || !saved.ok) return;
+    const targetInstanceId = item.instanceId;
+    const targetQuestionId = item.questionId;
+    const snap = useLabQuizStore.getState();
+    const capturedUserId = snap.userId;
+    const capturedSessionId = snap.sessionId;
+    const capturedAttemptSeq = snap.attemptSeq[targetInstanceId] || 0;
+    const capturedRid = saved.historyRid;
+    const capturedRecordedAt = saved.recordedAt;
+
     void (async () => {
-      const ok = await patchAnswerConfidence(item.instanceId, 1);
+      const ok = await patchAnswerConfidence(targetInstanceId, 1);
+      const nowSt = useLabQuizStore.getState();
+      const nowItem = nowSt.queue.find((it) => it.instanceId === targetInstanceId);
+      const nowAns = nowSt.answers[targetInstanceId];
+      const stillSameAttempt =
+        nowSt.active &&
+        !nowSt.finished &&
+        nowSt.userId === capturedUserId &&
+        nowSt.sessionId === capturedSessionId &&
+        Boolean(nowItem && nowItem.questionId === targetQuestionId) &&
+        (nowSt.attemptSeq[targetInstanceId] || 0) === capturedAttemptSeq &&
+        Boolean(nowAns?.answered) &&
+        nowAns?.historyRid === capturedRid &&
+        nowAns?.recordedAt === capturedRecordedAt;
+
+      if (!stillSameAttempt) {
+        return;
+      }
       if (!ok) {
         pushToast(
           bi(
@@ -408,7 +434,9 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
         );
         return;
       }
-      setConfidence(1);
+      if (nowSt.queue[nowSt.idx]?.instanceId === targetInstanceId) {
+        setConfidence(1);
+      }
       pushToast(
         bi('已标记为低自信蒙对，FSRS 将在 1-2 天内安排确认复测', 'Marked lucky guess; review scheduled in 1-2 days'),
         'info',

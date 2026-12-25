@@ -93,6 +93,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
     setIndex,
     setDraft,
     recordAnswer,
+    applySelfOverride,
     retryCurrentQuestion,
     finishSession,
     exitSession,
@@ -189,7 +190,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const scheduleAutoNext = useCallback(
     (targetQ: LocalQuestion, expectedIdx: number) => {
       if (!useUiStore.getState().autoNextOnCorrect) return;
-      const expectedStartedAt = useQuizStore.getState().startedAt;
+      const snap = useQuizStore.getState();
+      const expectedStartedAt = snap.startedAt;
+      const expectedSessionId = snap.sessionId;
+      const expectedUserId = snap.userId;
+      const expectedAttemptSeq = snap.attemptSeq[targetQ.id] || 0;
       clearAutoNext();
       setAutoAdvancing(true);
       const hasRichContext = Boolean((targetQ.media && targetQ.media.length > 0) || targetQ.psg);
@@ -201,9 +206,13 @@ export const QuizView: React.FC<QuizViewProps> = ({
         if (
           !st.active ||
           st.finished ||
+          st.userId !== expectedUserId ||
+          st.sessionId !== expectedSessionId ||
           st.startedAt !== expectedStartedAt ||
           st.idx !== expectedIdx ||
           st.queue[st.idx]?.id !== targetQ.id ||
+          (st.attemptSeq[targetQ.id] || 0) !== expectedAttemptSeq ||
+          !st.answers[targetQ.id]?.answered ||
           !useUiStore.getState().autoNextOnCorrect
         ) {
           return;
@@ -323,77 +332,25 @@ export const QuizView: React.FC<QuizViewProps> = ({
     if (!q || !saved) return;
     const targetQ = q;
     const targetIdx = idx;
-    const targetSaved = saved;
-    const engine = getSyncEngine();
+    const snap = useQuizStore.getState();
+    const capturedUserId = snap.userId;
+    const capturedSessionId = snap.sessionId;
+    const capturedAttemptSeq = snap.attemptSeq[targetQ.id] || 0;
 
     void (async () => {
-      if (targetSaved.historyRid && engine) {
-        const res = await engine.updateHistoryEntry(targetSaved.historyRid, {
-          r: markCorrect,
-          expectedQuestionId: targetQ.id,
-          ...(typeof targetSaved.recordedAt === 'number'
-            ? { expectedAnsweredAt: targetSaved.recordedAt }
-            : {}),
-        });
-        if (!res.ok) {
-          pushToast(
-            bi(
-              '本次改判未生效（目标作答记录已被冲突或远端同步替换），原记录已保留',
-              'Override rejected: target attempt no longer matches local history; original record preserved',
-            ),
-            'warning',
-          );
-          return;
-        }
-        recordAnswer(targetQ.id, { ...targetSaved, ok: markCorrect, selfCheck: true });
-      } else if (engine) {
-        const legacyRid = await engine.findLatestHistoryRidForQuestion(
-          targetQ.id,
-          targetSaved.recordedAt,
+      const outcome = await applySelfOverride(targetQ.id, markCorrect);
+      if (outcome === 'stale') {
+        return;
+      }
+      if (outcome === 'rejected') {
+        pushToast(
+          bi(
+            '本次改判未生效（目标作答记录已被冲突或远端同步替换），原记录已保留',
+            'Override rejected: target attempt no longer matches local history; original record preserved',
+          ),
+          'warning',
         );
-        if (legacyRid) {
-          const res = await engine.updateHistoryEntry(legacyRid, {
-            r: markCorrect,
-            expectedQuestionId: targetQ.id,
-          });
-          if (!res.ok) {
-            pushToast(
-              bi(
-                '本次改判未生效（目标作答记录不匹配或已移除），原记录已保留',
-                'Override rejected: target attempt mismatch; original record preserved',
-              ),
-              'warning',
-            );
-            return;
-          }
-          recordAnswer(targetQ.id, {
-            ...targetSaved,
-            ok: markCorrect,
-            selfCheck: true,
-            historyRid: legacyRid,
-          });
-        } else {
-          const now = Date.now();
-          const rid = `${targetQ.id}::self::${now}`;
-          await engine.appendHistory([
-            {
-              rid,
-              id: targetQ.id,
-              r: markCorrect,
-              t: now,
-              d: targetSaved.durationMs || 1000,
-            },
-          ]);
-          recordAnswer(targetQ.id, {
-            ...targetSaved,
-            ok: markCorrect,
-            selfCheck: true,
-            historyRid: rid,
-            recordedAt: now,
-          });
-        }
-      } else {
-        recordAnswer(targetQ.id, { ...targetSaved, ok: markCorrect, selfCheck: true });
+        return;
       }
 
       pushToast(
@@ -403,7 +360,18 @@ export const QuizView: React.FC<QuizViewProps> = ({
         markCorrect ? 'success' : 'info',
       );
       if (markCorrect) {
-        scheduleAutoNext(targetQ, targetIdx);
+        const nowSt = useQuizStore.getState();
+        if (
+          nowSt.active &&
+          !nowSt.finished &&
+          nowSt.userId === capturedUserId &&
+          nowSt.sessionId === capturedSessionId &&
+          nowSt.idx === targetIdx &&
+          nowSt.queue[targetIdx]?.id === targetQ.id &&
+          (nowSt.attemptSeq[targetQ.id] || 0) === capturedAttemptSeq
+        ) {
+          scheduleAutoNext(targetQ, targetIdx);
+        }
       }
     })();
   };

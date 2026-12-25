@@ -359,14 +359,29 @@ export class SyncEngine {
     }
   }
 
-  async getQuarantinedOps(): Promise<QuarantinedOutboxOp[]> {
-    if (this.destroyed) return [];
+  async readQuarantinedOpsStrict(): Promise<
+    { ok: true; ops: QuarantinedOutboxOp[] } | { ok: false; error: string }
+  > {
+    if (this.destroyed) {
+      return { ok: false, error: '同步引擎已停止' };
+    }
     try {
       const row = await this.db.meta.get(QUARANTINED_OPS_META_KEY);
-      return Array.isArray(row?.value) ? (row.value as QuarantinedOutboxOp[]) : [];
-    } catch {
-      return [];
+      return {
+        ok: true,
+        ops: Array.isArray(row?.value) ? (row.value as QuarantinedOutboxOp[]) : [],
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        error: e instanceof Error ? e.message : String(e),
+      };
     }
+  }
+
+  async getQuarantinedOps(): Promise<QuarantinedOutboxOp[]> {
+    const res = await this.readQuarantinedOpsStrict();
+    return res.ok ? res.ops : [];
   }
 
   async discardQuarantinedOp(
@@ -1080,22 +1095,30 @@ export class SyncEngine {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const ok = await this.syncNow();
       if (this.destroyed) return false;
-      const [remaining, qOps] = await Promise.all([
-        this.db.outbox.where('opId').anyOf(opIds).count(),
-        this.getQuarantinedOps(),
-      ]);
+      let remaining: number;
+      try {
+        remaining = await this.db.outbox.where('opId').anyOf(opIds).count();
+      } catch {
+        return false;
+      }
+      const qRes = await this.readQuarantinedOpsStrict();
+      if (!qRes.ok) return false;
       // Any target op moved to quarantine was rejected and NEVER counts as synced (P1)
-      if (qOps.some((q) => targetSet.has(q.opId))) return false;
+      if (qRes.ops.some((q) => targetSet.has(q.opId))) return false;
       if (remaining === 0) return ok;
       if (!ok) return false;
       // Earlier in-flight sync completed without pushing these newly enqueued ops -> loop once more
     }
 
-    const [stillRemaining, qOps] = await Promise.all([
-      this.db.outbox.where('opId').anyOf(opIds).count(),
-      this.getQuarantinedOps(),
-    ]);
-    return stillRemaining === 0 && !qOps.some((q) => targetSet.has(q.opId));
+    let stillRemaining: number;
+    try {
+      stillRemaining = await this.db.outbox.where('opId').anyOf(opIds).count();
+    } catch {
+      return false;
+    }
+    const qRes = await this.readQuarantinedOpsStrict();
+    if (!qRes.ok) return false;
+    return stillRemaining === 0 && !qRes.ops.some((q) => targetSet.has(q.opId));
   }
 
   async restoreFromBackup(

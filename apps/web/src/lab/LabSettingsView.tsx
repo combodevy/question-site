@@ -246,9 +246,12 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
                         onClick={async () => {
                           setQuarantineBusyId(item.opId);
                           try {
-                            const res = await getLabSyncEngine()?.splitAndRetryQuarantinedOp(item.opId);
-                            const nextOps = (await getLabSyncEngine()?.getQuarantinedOps()) ?? [];
-                            setQuarantinedOps(nextOps);
+                            const engine = getLabSyncEngine();
+                            const res = await engine?.splitAndRetryQuarantinedOp(item.opId);
+                            const nextOpsRes = await engine?.readQuarantinedOpsStrict();
+                            if (nextOpsRes?.ok) {
+                              setQuarantinedOps(nextOpsRes.ops);
+                            }
                             if (res?.status === 'synced') {
                               pushToast(
                                 bi(
@@ -272,6 +275,14 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
                                   `Queued for upload (${res.pendingCount} pending)`,
                                 ),
                                 'info',
+                              );
+                            } else if (res?.status === 'unconfirmed') {
+                              pushToast(
+                                bi(
+                                  '同步状态未确认（读取本地隔离区异常），请刷新后核对隔离区记录',
+                                  'Sync status unconfirmed (failed to read local quarantine); refresh to verify',
+                                ),
+                                'warning',
                               );
                             } else {
                               pushToast(

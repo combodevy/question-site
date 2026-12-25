@@ -36,10 +36,11 @@ export type LabUnsyncedStatus =
   | { ok: false; error: string };
 
 export interface LabSplitRetryResult {
-  status: 'synced' | 'partial' | 'pending' | 'failed';
+  status: 'synced' | 'partial' | 'pending' | 'unconfirmed' | 'failed';
   confirmedCount: number;
   pendingCount: number;
   quarantinedCount: number;
+  error?: string;
 }
 
 function utf8ByteLength(str: string): number {
@@ -203,14 +204,29 @@ export class LabSyncEngine {
     }
   }
 
-  async getQuarantinedOps(): Promise<LabQuarantinedOutboxOp[]> {
-    if (this.destroyed) return [];
+  async readQuarantinedOpsStrict(): Promise<
+    { ok: true; ops: LabQuarantinedOutboxOp[] } | { ok: false; error: string }
+  > {
+    if (this.destroyed) {
+      return { ok: false, error: '精练同步引擎已停止' };
+    }
     try {
       const row = await this.db.meta.get(LAB_QUARANTINED_OPS_META_KEY);
-      return Array.isArray(row?.value) ? (row.value as LabQuarantinedOutboxOp[]) : [];
-    } catch {
-      return [];
+      return {
+        ok: true,
+        ops: Array.isArray(row?.value) ? (row.value as LabQuarantinedOutboxOp[]) : [],
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        error: e instanceof Error ? e.message : String(e),
+      };
     }
+  }
+
+  async getQuarantinedOps(): Promise<LabQuarantinedOutboxOp[]> {
+    const res = await this.readQuarantinedOpsStrict();
+    return res.ok ? res.ops : [];
   }
 
   async discardQuarantinedOp(
@@ -247,31 +263,85 @@ export class LabSyncEngine {
   /**
    * Ensures every mutation in `opIds` has been processed by a push round, even if an earlier
    * `syncNow()` was paused on `pull` when `opIds` were enqueued (Round-7 P2).
+   * Distinguishes IndexedDB read errors (`confirmed: false`) from empty quarantine (Round-8 P2-01).
    */
   async syncAndConfirmOps(
     opIds: string[],
-  ): Promise<{ confirmedCount: number; pendingCount: number; quarantinedCount: number }> {
-    if (this.destroyed || !opIds.length) {
-      return { confirmedCount: 0, pendingCount: opIds.length, quarantinedCount: 0 };
+  ): Promise<{
+    confirmed: boolean;
+    confirmedCount: number;
+    pendingCount: number;
+    quarantinedCount: number;
+    error?: string;
+  }> {
+    if (this.destroyed) {
+      return {
+        confirmed: false,
+        confirmedCount: 0,
+        pendingCount: opIds.length,
+        quarantinedCount: 0,
+        error: '精练同步引擎已停止',
+      };
+    }
+    if (!opIds.length) {
+      return { confirmed: true, confirmedCount: 0, pendingCount: 0, quarantinedCount: 0 };
     }
     const targetSet = new Set(opIds);
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const ok = await this.syncNow();
-      if (this.destroyed) break;
-      const stillInOutbox = await this.db.outbox.where('opId').anyOf(opIds).count();
+      if (this.destroyed) {
+        return {
+          confirmed: false,
+          confirmedCount: 0,
+          pendingCount: opIds.length,
+          quarantinedCount: 0,
+          error: '精练同步引擎已停止',
+        };
+      }
+      let stillInOutbox: number;
+      try {
+        stillInOutbox = await this.db.outbox.where('opId').anyOf(opIds).count();
+      } catch (e) {
+        return {
+          confirmed: false,
+          confirmedCount: 0,
+          pendingCount: opIds.length,
+          quarantinedCount: 0,
+          error: e instanceof Error ? e.message : String(e),
+        };
+      }
       if (stillInOutbox === 0) break;
       if (!ok) break;
       // Earlier in-flight sync completed its pull without pushing these new opIds -> run one fresh round
     }
 
-    const [stillInOutbox, qOps] = await Promise.all([
-      this.db.outbox.where('opId').anyOf(opIds).count(),
-      this.getQuarantinedOps(),
-    ]);
-    const quarantinedTargetCount = qOps.filter((q) => targetSet.has(q.opId)).length;
+    let stillInOutbox: number;
+    try {
+      stillInOutbox = await this.db.outbox.where('opId').anyOf(opIds).count();
+    } catch (e) {
+      return {
+        confirmed: false,
+        confirmedCount: 0,
+        pendingCount: opIds.length,
+        quarantinedCount: 0,
+        error: e instanceof Error ? e.message : String(e),
+      };
+    }
+    const qRes = await this.readQuarantinedOpsStrict();
+    if (!qRes.ok) {
+      return {
+        confirmed: false,
+        confirmedCount: 0,
+        pendingCount: stillInOutbox,
+        quarantinedCount: 0,
+        error: qRes.error,
+      };
+    }
+    const quarantinedTargetCount = qRes.ops.filter((q) => targetSet.has(q.opId)).length;
     const confirmedCount = Math.max(0, opIds.length - stillInOutbox - quarantinedTargetCount);
     return {
+      confirmed: true,
       confirmedCount,
       pendingCount: stillInOutbox,
       quarantinedCount: quarantinedTargetCount,
@@ -356,6 +426,12 @@ export class LabSyncEngine {
               mutation: parsed.data,
               createdAt: now,
             });
+            // Round-8 P2-02: single-entry lab_append_history retry must also rebind dependent updates
+            if (parsed.data.op === 'lab_append_history') {
+              for (const entry of parsed.data.entries) {
+                childOpIdByAttempt.set(`${entry.rid}::${entry.id}::${entry.t}`, parsed.data.opId);
+              }
+            }
           } else {
             invalidChildren.push({
               opId: target.opId,
@@ -370,6 +446,31 @@ export class LabSyncEngine {
         invalidChildrenCount = invalidChildren.length;
         if (outboxRows.length > 0) {
           await this.db.outbox.bulkAdd(outboxRows);
+        }
+
+        // Rebind any pending outbox lab_update_history ops that depended on this parent opId
+        if (childOpIdByAttempt.size > 0) {
+          const pendingUpdates = await this.db.outbox
+            .where('op')
+            .equals('lab_update_history')
+            .toArray();
+          for (const row of pendingUpdates) {
+            if (row.mutation.op !== 'lab_update_history') continue;
+            const m = row.mutation;
+            if (
+              m.dependsOnOpId === opId &&
+              typeof m.questionId === 'string' &&
+              typeof m.answeredAt === 'number'
+            ) {
+              const rebound = childOpIdByAttempt.get(`${m.rid}::${m.questionId}::${m.answeredAt}`);
+              if (rebound && row.seq !== undefined) {
+                await this.db.outbox.put({
+                  ...row,
+                  mutation: { ...m, dependsOnOpId: rebound },
+                });
+              }
+            }
+          }
         }
 
         // Rebind any other quarantined lab_update_history ops that depended on this parent opId
@@ -427,6 +528,16 @@ export class LabSyncEngine {
     }
 
     const syncRes = await this.syncAndConfirmOps(newOpIds);
+    if (!syncRes.confirmed) {
+      return {
+        status: 'unconfirmed',
+        confirmedCount: 0,
+        pendingCount: syncRes.pendingCount,
+        quarantinedCount: invalidChildrenCount,
+        error: syncRes.error,
+      };
+    }
+
     const totalQuarantined = invalidChildrenCount + syncRes.quarantinedCount;
     let status: LabSplitRetryResult['status'];
     if (syncRes.pendingCount > 0) {

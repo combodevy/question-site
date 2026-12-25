@@ -1411,4 +1411,347 @@ describe('Audit regressions (F03–F18 & R1–R8)', () => {
       quarantinedCount: 0,
     });
   });
+
+  it('Round-8 P1-01: fast override + immediate retry/re-answer in Classic and Lab never lets stale async callback overwrite new attempt or snapshot', async () => {
+    vi.spyOn(syncApi, 'push').mockResolvedValue({ results: [], cursor: 1, version: 1 } as never);
+    vi.spyOn(syncApi, 'pull').mockResolvedValue({
+      mode: 'delta',
+      cursor: 1,
+      version: 1,
+      questions: [],
+      history: [],
+      flags: [],
+      englishProgress: [],
+      meta: {},
+      historyResetRequired: false,
+    } as never);
+    vi.spyOn(labSyncApi, 'push').mockResolvedValue({ results: [], cursor: 1, version: 1 } as never);
+    vi.spyOn(labSyncApi, 'pull').mockResolvedValue({
+      mode: 'delta',
+      cursor: 1,
+      version: 1,
+      questions: [],
+      history: [],
+      flags: [],
+      meta: {},
+      historyResetRequired: false,
+    } as never);
+
+    // --- 1. Classic: immediate consecutive calls (no artificial delay) + deferred DB update ---
+    const activeClassic = startSyncEngine(uid);
+    await activeClassic.db.history.put({ rid: 'r', id: 'q1', r: false, t: 100, d: 1000 });
+    const q1Classic = {
+      id: 'q1',
+      type: 'fill' as const,
+      q: 'Fill Q1',
+      o: [],
+      a: 'ans',
+      sub: 'S',
+      chap: 'C',
+      d: '',
+      version: 1,
+      deletedAt: null,
+      updatedAt: 1,
+    };
+
+    useQuizStore.getState().setUserId(uid);
+    useQuizStore.getState().startSession({ mode: 'random', questions: [q1Classic], title: 'Classic' });
+    useQuizStore.getState().recordAnswer('q1', {
+      answered: true,
+      userAns: 'old-wrong',
+      ok: false,
+      durationMs: 1000,
+      historyRid: 'r',
+      recordedAt: 100,
+    });
+
+    // Fire override WITHOUT waiting, immediately click retry, then submit new attempt
+    const staleClassicPromise = useQuizStore.getState().applySelfOverride('q1', true);
+    useQuizStore.getState().retryCurrentQuestion();
+    expect(useQuizStore.getState().answers['q1']).toBeUndefined();
+    useQuizStore.getState().recordAnswer('q1', {
+      answered: true,
+      userAns: 'new-wrong',
+      ok: false,
+      durationMs: 800,
+      historyRid: 'new-attempt',
+      recordedAt: 200,
+    });
+
+    const classicOutcome = await staleClassicPromise;
+    expect(classicOutcome).toBe('stale');
+    expect(useQuizStore.getState().answers['q1']?.historyRid).toBe('new-attempt');
+    expect(useQuizStore.getState().answers['q1']?.userAns).toBe('new-wrong');
+    expect(useQuizStore.getState().answers['q1']?.ok).toBe(false);
+    expect(readUnfinishedQuizSnapshot(uid)?.answers['q1']?.historyRid).toBe('new-attempt');
+
+    // Also verify retry WITHOUT re-answer keeps answer cleared (not resurrected)
+    await activeClassic.db.history.put({ rid: 'new-attempt', id: 'q1', r: false, t: 200, d: 800 });
+    const staleClassicClearPromise = useQuizStore.getState().applySelfOverride('q1', true);
+    useQuizStore.getState().retryCurrentQuestion();
+    expect(await staleClassicClearPromise).toBe('stale');
+    expect(useQuizStore.getState().answers['q1']).toBeUndefined();
+
+    // --- 2. Science Lab: immediate consecutive calls (no artificial delay) ---
+    const activeLab = startLabSyncEngine(uid);
+    await activeLab.db.history.put({ rid: 'r', id: 'q1', r: true, t: 100, d: 1000, conf: 3 });
+
+    useLabQuizStore.getState().setUserId(uid);
+    useLabQuizStore.getState().startSession({
+      mode: 'smart_interleave',
+      questions: [q1Classic],
+      title: 'Lab',
+      settings: { ...useLabQuizStore.getState().settings, delayedFeedback: false },
+    });
+    const instId = useLabQuizStore.getState().queue[0].instanceId;
+    useLabQuizStore.getState().recordAnswer(instId, {
+      answered: true,
+      userAns: 'ans',
+      ok: true,
+      conf: 3,
+      durationMs: 1000,
+      blindUsed: false,
+      hintsUsed: 0,
+      recordedAt: 100,
+      historyRid: 'r',
+    });
+
+    // Fire lucky-guess confidence patch WITHOUT waiting, immediately click retry, then re-answer
+    const staleLabPromise = useLabQuizStore.getState().patchAnswerConfidence(instId, 1);
+    useLabQuizStore.getState().retryCurrentItem();
+    expect(useLabQuizStore.getState().answers[instId]).toBeUndefined();
+    useLabQuizStore.getState().recordAnswer(instId, {
+      answered: true,
+      userAns: 'ans-2',
+      ok: true,
+      conf: 3,
+      durationMs: 900,
+      blindUsed: false,
+      hintsUsed: 0,
+      recordedAt: 200,
+      historyRid: 'new-attempt',
+    });
+
+    const labOutcome = await staleLabPromise;
+    expect(labOutcome).toBe(false);
+    expect(useLabQuizStore.getState().answers[instId]?.historyRid).toBe('new-attempt');
+    expect(useLabQuizStore.getState().answers[instId]?.conf).toBe(3);
+    expect(readUnfinishedLabSnapshot(uid)?.answers[instId]?.historyRid).toBe('new-attempt');
+    expect(readUnfinishedLabSnapshot(uid)?.answers[instId]?.conf).toBe(3);
+
+    // Also verify session exit while patchAnswerConfidence is in flight ignores stale callback
+    await activeLab.db.history.put({ rid: 'new-attempt', id: 'q1', r: true, t: 200, d: 900, conf: 3 });
+    const staleExitPromise = useLabQuizStore.getState().patchAnswerConfidence(instId, 1);
+    useLabQuizStore.getState().exitSession();
+    expect(await staleExitPromise).toBe(false);
+    expect(useLabQuizStore.getState().active).toBe(false);
+    expect(readUnfinishedLabSnapshot(uid)).toBeNull();
+  });
+
+  it('Round-8 P2-01: quarantine read failure in syncAndConfirmOps returns unconfirmed (never falsely synced) in Lab and false in Classic', async () => {
+    const parentOpId = 'lab-p201-parent';
+    await labEngine.db.meta.put({
+      key: 'labQuarantinedOps',
+      value: [
+        {
+          opId: parentOpId,
+          op: 'lab_append_history',
+          reason: '冲突：旧记录已占用 rid',
+          mutation: {
+            opId: parentOpId,
+            op: 'lab_append_history',
+            entries: [{ rid: 'r-p201', id: 'q1', r: true, t: 100, d: 1000, conf: 3 }],
+          },
+          quarantinedAt: 1000,
+        },
+      ],
+    });
+
+    // Server explicitly rejects the retried op with conflict
+    vi.spyOn(labSyncApi, 'push').mockImplementation(async (mutations) => ({
+      ok: true as const,
+      results: mutations.map((m) => ({
+        opId: m.opId,
+        op: m.op,
+        status: 'conflict' as const,
+        error: '目标 rid 已被其他题目占用',
+      })),
+      cursor: 1,
+      version: 1,
+    }));
+    vi.spyOn(labSyncApi, 'pull').mockResolvedValue({
+      mode: 'delta',
+      cursor: 1,
+      version: 1,
+      questions: [],
+      history: [],
+      flags: [],
+      meta: {},
+      historyResetRequired: false,
+    } as never);
+
+    // Simulate IndexedDB read error ONLY on the final quarantine read inside syncAndConfirmOps
+    const origGet = labEngine.db.meta.get.bind(labEngine.db.meta);
+    let failFinalQuarantineRead = false;
+    vi.spyOn(labEngine.db.meta, 'get').mockImplementation((async (key: string) => {
+      if (key === 'labQuarantinedOps' && failFinalQuarantineRead) {
+        throw new Error('IDB_QUARANTINE_READ_FAILED');
+      }
+      return origGet(key);
+    }) as never);
+    const origReadStrict = labEngine.readQuarantinedOpsStrict.bind(labEngine);
+    const readStrictSpy = vi.spyOn(labEngine, 'readQuarantinedOpsStrict').mockImplementationOnce(async () => {
+      failFinalQuarantineRead = true;
+      return origReadStrict();
+    });
+
+    const retryRes = await labEngine.splitAndRetryQuarantinedOp(parentOpId);
+    expect(retryRes.status).toBe('unconfirmed');
+    expect(retryRes.status).not.toBe('synced');
+    expect(retryRes.confirmedCount).toBe(0);
+    expect(retryRes.error).toContain('IDB_QUARANTINE_READ_FAILED');
+
+    // Recover reads and verify the rejected op is genuinely still in quarantine
+    failFinalQuarantineRead = false;
+    readStrictSpy.mockRestore();
+    const recoveredQ = await labEngine.readQuarantinedOpsStrict();
+    expect(recoveredQ.ok).toBe(true);
+    if (recoveredQ.ok) {
+      expect(recoveredQ.ops).toHaveLength(1);
+    }
+
+    // Classic parity: quarantine read error in Classic syncAndConfirmOps must return false
+    vi.spyOn(syncApi, 'push').mockResolvedValue({ results: [], cursor: 1, version: 1 } as never);
+    vi.spyOn(syncApi, 'pull').mockResolvedValue({
+      mode: 'delta',
+      cursor: 1,
+      version: 1,
+      questions: [],
+      history: [],
+      flags: [],
+      englishProgress: [],
+      meta: {},
+      historyResetRequired: false,
+    } as never);
+    vi.spyOn(engine, 'readQuarantinedOpsStrict').mockResolvedValue({
+      ok: false,
+      error: 'CLASSIC_IDB_READ_FAILED',
+    });
+    expect(await engine.syncAndConfirmOps(['classic-op-1'])).toBe(false);
+  });
+
+  it('Round-8 P2-02: single-entry Lab retry rebinds dependent lab_update_history to the new opId so retrying the update succeeds', async () => {
+    const parentOpId = 'single-parent-op';
+    const depUpdOpId = 'single-dep-upd';
+    const appliedOpIds = new Set<string>();
+    const serverHistory = new Map<string, LabHistoryEntry>();
+
+    await labEngine.db.meta.put({
+      key: 'labQuarantinedOps',
+      value: [
+        {
+          opId: parentOpId,
+          op: 'lab_append_history',
+          reason: '此前因旧历史占用 rid 被拒绝，现旧历史已清空',
+          mutation: {
+            opId: parentOpId,
+            op: 'lab_append_history',
+            entries: [{ rid: 'r-single', id: 'q3', r: true, t: 300, d: 1000, conf: 3 }],
+          },
+          quarantinedAt: 1000,
+        },
+        {
+          opId: depUpdOpId,
+          op: 'lab_update_history',
+          reason: '前置精练新增记录未成功入库',
+          mutation: {
+            opId: depUpdOpId,
+            op: 'lab_update_history',
+            rid: 'r-single',
+            questionId: 'q3',
+            answeredAt: 300,
+            dependsOnOpId: parentOpId,
+            conf: 1,
+            rating: 2,
+          },
+          quarantinedAt: 1001,
+        },
+      ],
+    });
+
+    vi.spyOn(labSyncApi, 'push').mockImplementation(async (mutations) => {
+      const results = mutations.map((m) => {
+        if (m.op === 'lab_append_history') {
+          for (const e of m.entries) serverHistory.set(e.rid, { ...e });
+          appliedOpIds.add(m.opId);
+          return { opId: m.opId, op: m.op, status: 'applied' as const, syncSeq: 1 };
+        }
+        if (m.op === 'lab_update_history') {
+          if (m.dependsOnOpId && !appliedOpIds.has(m.dependsOnOpId)) {
+            return {
+              opId: m.opId,
+              op: m.op,
+              status: 'conflict' as const,
+              error: '前置精练新增记录未成功入库',
+            };
+          }
+          const existing = serverHistory.get(m.rid);
+          if (!existing) {
+            return { opId: m.opId, op: m.op, status: 'not_found' as const, error: 'not found' };
+          }
+          serverHistory.set(m.rid, {
+            ...existing,
+            ...(m.conf !== undefined ? { conf: m.conf } : {}),
+            ...(m.rating !== undefined ? { rating: m.rating } : {}),
+          });
+          appliedOpIds.add(m.opId);
+          return { opId: m.opId, op: m.op, status: 'applied' as const, syncSeq: 2 };
+        }
+        return { opId: m.opId, op: m.op, status: 'applied' as const, syncSeq: 3 };
+      });
+      return { ok: true as const, results, cursor: 2, version: 2 };
+    });
+
+    vi.spyOn(labSyncApi, 'pull').mockResolvedValue({
+      mode: 'delta',
+      cursor: 2,
+      version: 2,
+      questions: [],
+      history: [],
+      flags: [],
+      meta: {},
+      historyResetRequired: false,
+    } as never);
+
+    // 1. Retry single-entry parent op -> generates new opId and succeeds on server
+    const parentRetryRes = await labEngine.splitAndRetryQuarantinedOp(parentOpId);
+    expect(parentRetryRes).toEqual({
+      status: 'synced',
+      confirmedCount: 1,
+      pendingCount: 0,
+      quarantinedCount: 0,
+    });
+    expect(serverHistory.get('r-single')?.conf).toBe(3);
+
+    // 2. Dependent lab_update_history MUST have been rebound to the newly applied opId
+    const qAfterParent = await labEngine.getQuarantinedOps();
+    expect(qAfterParent).toHaveLength(1);
+    const reboundOp = qAfterParent[0];
+    expect(reboundOp.opId).toBe(depUpdOpId);
+    const reboundDepId = (reboundOp.mutation as { dependsOnOpId?: string }).dependsOnOpId;
+    expect(reboundDepId).toBeTruthy();
+    expect(reboundDepId).not.toBe(parentOpId);
+    expect(appliedOpIds.has(reboundDepId!)).toBe(true);
+
+    // 3. Retrying dependent update now succeeds and updates confidence from 3 -> 1
+    const depRetryRes = await labEngine.splitAndRetryQuarantinedOp(depUpdOpId);
+    expect(depRetryRes).toEqual({
+      status: 'synced',
+      confirmedCount: 1,
+      pendingCount: 0,
+      quarantinedCount: 0,
+    });
+    expect(serverHistory.get('r-single')?.conf).toBe(1);
+    expect(await labEngine.getQuarantinedOps()).toHaveLength(0);
+  });
 });

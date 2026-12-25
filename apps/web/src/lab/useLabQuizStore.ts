@@ -140,6 +140,7 @@ function writeUnfinishedLabSnapshot(userId: string, state: LabQuizState): void {
 
 interface LabQuizState {
   userId: string;
+  sessionId: number;
   active: boolean;
   mode: LabPracticeMode;
   title: string;
@@ -147,6 +148,7 @@ interface LabQuizState {
   queue: LabQueueItem[];
   idx: number;
   answers: Record<string, LabAnswerState>;
+  attemptSeq: Record<string, number>;
   drafts: Record<string, string>;
   delayedGraded: boolean;
   submittingDelayed: boolean;
@@ -171,6 +173,7 @@ interface LabQuizState {
 
 export const useLabQuizStore = create<LabQuizState>((set, get) => ({
   userId: '',
+  sessionId: 0,
   active: false,
   mode: 'smart_interleave',
   title: '',
@@ -187,6 +190,7 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
   queue: [],
   idx: 0,
   answers: {},
+  attemptSeq: {},
   drafts: {},
   delayedGraded: false,
   submittingDelayed: false,
@@ -194,7 +198,8 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
   startedAt: 0,
   qStartedAt: 0,
 
-  setUserId: (uid) => set({ userId: uid }),
+  setUserId: (uid) =>
+    set((s) => (s.userId === uid ? {} : { userId: uid, sessionId: s.sessionId + 1 })),
 
   startSession: ({ mode, questions, title, settings }) => {
     const now = Date.now();
@@ -207,7 +212,8 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
       isRequeued: false,
       requeueCount: 0,
     }));
-    set({
+    set((s) => ({
+      sessionId: s.sessionId + 1,
       active: true,
       mode,
       title,
@@ -215,13 +221,14 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
       queue: items,
       idx: 0,
       answers: {},
+      attemptSeq: {},
       drafts: {},
       delayedGraded: false,
       submittingDelayed: false,
       finished: false,
       startedAt: now,
       qStartedAt: now,
-    });
+    }));
   },
 
   resumeFromSnapshot: (snap, availableQuestions) => {
@@ -267,7 +274,8 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
       if (firstUnanswered !== -1) nextIdx = firstUnanswered;
     }
 
-    set({
+    set((s) => ({
+      sessionId: s.sessionId + 1,
       active: true,
       mode: snap.mode,
       title: snap.title || '',
@@ -275,13 +283,14 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
       queue: resolved,
       idx: nextIdx,
       answers: filteredAnswers,
+      attemptSeq: {},
       drafts: filteredDrafts,
       delayedGraded: false,
       submittingDelayed: false,
       finished: false,
       startedAt: snap.startedAt || Date.now(),
       qStartedAt: Date.now(),
-    });
+    }));
     writeUnfinishedLabSnapshot(get().userId, get());
     return true;
   },
@@ -301,6 +310,7 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
   recordAnswer: (instanceId, state) => {
     set((s) => ({
       answers: { ...s.answers, [instanceId]: state },
+      attemptSeq: { ...s.attemptSeq, [instanceId]: (s.attemptSeq[instanceId] || 0) + 1 },
     }));
     writeUnfinishedLabSnapshot(get().userId, get());
   },
@@ -309,28 +319,59 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
     const st = get();
     const cur = st.answers[instanceId];
     const item = st.queue.find((it) => it.instanceId === instanceId);
-    if (!cur || !item) return false;
+    if (!st.active || st.finished || !cur || !cur.answered || !item) return false;
 
-    if (!st.settings.delayedFeedback && cur.historyRid) {
+    const capturedUserId = st.userId;
+    const capturedSessionId = st.sessionId;
+    const capturedAttemptSeq = st.attemptSeq[instanceId] || 0;
+    const capturedQuestionId = item.questionId;
+    const capturedRid = cur.historyRid;
+    const capturedRecordedAt = cur.recordedAt;
+
+    const isStillSameAttempt = (): boolean => {
+      const nowSt = get();
+      if (!nowSt.active || nowSt.finished) return false;
+      if (nowSt.userId !== capturedUserId) return false;
+      if (nowSt.sessionId !== capturedSessionId) return false;
+      const nowItem = nowSt.queue.find((it) => it.instanceId === instanceId);
+      if (!nowItem || nowItem.questionId !== capturedQuestionId) return false;
+      if ((nowSt.attemptSeq[instanceId] || 0) !== capturedAttemptSeq) return false;
+      const nowAns = nowSt.answers[instanceId];
+      if (!nowAns || !nowAns.answered) return false;
+      if (nowAns.historyRid !== capturedRid) return false;
+      if (nowAns.recordedAt !== capturedRecordedAt) return false;
+      return true;
+    };
+
+    if (!st.settings.delayedFeedback && capturedRid) {
       const engine = getLabSyncEngine();
       if (engine) {
-        const res = await engine.updateHistoryEntry(cur.historyRid, {
+        const res = await engine.updateHistoryEntry(capturedRid, {
           conf,
           ...(cur.ok && conf === 1 ? { rating: 2 } : {}),
-          expectedQuestionId: item.questionId,
-          expectedAnsweredAt: cur.recordedAt,
+          expectedQuestionId: capturedQuestionId,
+          expectedAnsweredAt: capturedRecordedAt,
         });
+        if (!isStillSameAttempt()) {
+          return false;
+        }
         if (!res.ok) {
           return false;
         }
       }
     }
 
-    const nextState: LabAnswerState = { ...cur, conf };
+    if (!isStillSameAttempt()) {
+      return false;
+    }
+
+    const latestAns = get().answers[instanceId];
+    if (!latestAns) return false;
+    const nextState: LabAnswerState = { ...latestAns, conf };
     set((s) => ({
       answers: { ...s.answers, [instanceId]: nextState },
     }));
-    writeUnfinishedLabSnapshot(st.userId, get());
+    writeUnfinishedLabSnapshot(get().userId, get());
     return true;
   },
 
@@ -405,7 +446,7 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
   },
 
   retryCurrentItem: () => {
-    const { queue, idx, answers, drafts, userId } = get();
+    const { queue, idx, answers, attemptSeq, drafts, userId } = get();
     const item = queue[idx];
     if (!item) return;
     const nextAnswers = { ...answers };
@@ -414,6 +455,7 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
     delete nextDrafts[item.instanceId];
     set({
       answers: nextAnswers,
+      attemptSeq: { ...attemptSeq, [item.instanceId]: (attemptSeq[item.instanceId] || 0) + 1 },
       drafts: nextDrafts,
       qStartedAt: Date.now(),
     });
@@ -432,29 +474,33 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
 
   exitSession: () => {
     clearUnfinishedLabSnapshot(get().userId);
-    set({
+    set((s) => ({
+      sessionId: s.sessionId + 1,
       active: false,
       queue: [],
       idx: 0,
       answers: {},
+      attemptSeq: {},
       drafts: {},
       delayedGraded: false,
       submittingDelayed: false,
       finished: false,
-    });
+    }));
   },
 
   detachSession: () => {
-    set({
+    set((s) => ({
+      sessionId: s.sessionId + 1,
       active: false,
       queue: [],
       idx: 0,
       answers: {},
+      attemptSeq: {},
       drafts: {},
       delayedGraded: false,
       submittingDelayed: false,
       finished: false,
-    });
+    }));
   },
 
   retryWrong: () => {
