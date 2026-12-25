@@ -62,11 +62,13 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [restoringBackupId, setRestoringBackupId] = useState<number | null>(null);
   const [logoutPendingModal, setLogoutPendingModal] = useState<{
-    count: number | null;
+    pendingCount: number | null;
+    quarantinedCount: number | null;
     unknown?: boolean;
   } | null>(null);
   const [logoutSyncBusy, setLogoutSyncBusy] = useState(false);
   const [quarantinedOps, setQuarantinedOps] = useState<QuarantinedOutboxOp[]>([]);
+  const [quarantinePage, setQuarantinePage] = useState(1);
   const [quarantineBusyId, setQuarantineBusyId] = useState<string | null>(null);
   const [oldPw, setOldPw] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -151,7 +153,14 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
     try {
       // 1. Read and strictly validate target snapshot BEFORE creating safety backup or touching local DB (R3)
       const detail = await syncApi.getBackup(b.id);
-      const check = validateBackupRestorePayload(b.type, detail?.payload);
+      const curStarredCount = Array.from(data.flagsMap.values()).filter((f) => f.starred).length;
+      const check = validateBackupRestorePayload(b.type, detail?.payload, {
+        currentCounts: {
+          bankCount: data.questions.length,
+          historyCount: data.history.length,
+          starredCount: curStarredCount,
+        },
+      });
       let allowEmpty = false;
       if (!check.ok) {
         if (check.needsEmptyConfirm) {
@@ -198,13 +207,21 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
 
   const handleRequestSignOut = async () => {
     const engine = getSyncEngine();
-    const livePending = engine ? await engine.getPendingCount() : null;
-    if (livePending === null) {
-      setLogoutPendingModal({ count: null, unknown: true });
+    if (!engine) {
+      setLogoutPendingModal({ pendingCount: null, quarantinedCount: null, unknown: true });
       return;
     }
-    if (livePending > 0) {
-      setLogoutPendingModal({ count: livePending, unknown: false });
+    const status = await engine.getUnsyncedStatus();
+    if (!status.ok) {
+      setLogoutPendingModal({ pendingCount: null, quarantinedCount: null, unknown: true });
+      return;
+    }
+    if (status.pendingCount > 0 || status.quarantinedCount > 0) {
+      setLogoutPendingModal({
+        pendingCount: status.pendingCount,
+        quarantinedCount: status.quarantinedCount,
+        unknown: false,
+      });
       return;
     }
     const ok = await confirm({
@@ -215,7 +232,8 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
     const res = await logout(true, false, { requireEmptyOutbox: true });
     if (!res.ok) {
       setLogoutPendingModal({
-        count: res.pendingCount ?? null,
+        pendingCount: res.pendingCount ?? null,
+        quarantinedCount: res.quarantinedCount ?? null,
         unknown: res.reason === 'OUTBOX_UNKNOWN',
       });
     }
@@ -226,13 +244,13 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
     try {
       const engine = getSyncEngine();
       if (!engine) {
-        setLogoutPendingModal({ count: null, unknown: true });
+        setLogoutPendingModal({ pendingCount: null, quarantinedCount: null, unknown: true });
         return;
       }
       const synced = await engine.syncNow();
-      const remaining = await engine.getPendingCount();
-      if (remaining === null) {
-        setLogoutPendingModal({ count: null, unknown: true });
+      const status = await engine.getUnsyncedStatus();
+      if (!status.ok) {
+        setLogoutPendingModal({ pendingCount: null, quarantinedCount: null, unknown: true });
         pushToast(
           bi(
             '无法读取本机待同步队列状态，已阻止清空本机数据。你可以保留本机数据退出或重试。',
@@ -242,29 +260,52 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
         );
         return;
       }
-      if (synced && remaining === 0) {
+      if (synced && status.pendingCount === 0 && status.quarantinedCount === 0) {
         const res = await logout(true, false, { requireEmptyOutbox: true });
         if (res.ok) {
           setLogoutPendingModal(null);
         } else {
           setLogoutPendingModal({
-            count: res.pendingCount ?? null,
+            pendingCount: res.pendingCount ?? null,
+            quarantinedCount: res.quarantinedCount ?? null,
             unknown: res.reason === 'OUTBOX_UNKNOWN',
           });
         }
       } else {
-        setLogoutPendingModal({ count: Math.max(remaining, 1), unknown: false });
+        setLogoutPendingModal({
+          pendingCount: status.pendingCount,
+          quarantinedCount: status.quarantinedCount,
+          unknown: false,
+        });
         pushToast(
-          bi(
-            '同步未完成（当前可能处于离线状态），你可以选择保留本机数据退出或稍后重试。',
-            'Sync could not complete (you may be offline). You can sign out while keeping local data.',
-          ),
+          status.quarantinedCount > 0 && status.pendingCount === 0
+            ? bi(
+                `还有 ${status.quarantinedCount} 条待修复隔离项未上传，请先修复/导出或选择保留本机数据退出。`,
+                `${status.quarantinedCount} quarantined item(s) still need review before clearing local data.`,
+              )
+            : bi(
+                '同步未完成（当前可能处于离线状态），你可以选择保留本机数据退出或稍后重试。',
+                'Sync could not complete (you may be offline). You can sign out while keeping local data.',
+              ),
           'warning',
         );
       }
     } finally {
       setLogoutSyncBusy(false);
     }
+  };
+
+  const handleExportQuarantinedOps = () => {
+    if (!quarantinedOps.length) return;
+    const blob = new Blob([JSON.stringify(quarantinedOps, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `quarantined_sync_ops_${Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   const handleDownloadBackup = async (b: BackupSummary) => {
@@ -701,71 +742,109 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
         )}
       </Card>
 
-      {/* Quarantined Legacy Outbox Ops Recovery Card (R5) */}
-      {quarantinedOps.length > 0 && (
-        <Card className="p-5 sm:p-6 border-amber-500/35 bg-amber-500/[0.04] space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-semibold text-amber-800 dark:text-amber-200">
-              <AlertTriangle className="w-4 h-4" />
-              <span>
-                {bi(
-                  `已隔离 ${quarantinedOps.length} 条格式异常的待同步项（其余同步正常）`,
-                  `${quarantinedOps.length} quarantined sync item(s) awaiting review`,
-                )}
-              </span>
+      {/* Quarantined Legacy Outbox Ops Recovery Card (R5 — uncapped + paginated + exportable) */}
+      {quarantinedOps.length > 0 && (() => {
+        const PAGE_SIZE = 10;
+        const totalPages = Math.max(1, Math.ceil(quarantinedOps.length / PAGE_SIZE));
+        const curPage = Math.min(quarantinePage, totalPages);
+        const pageItems = quarantinedOps.slice((curPage - 1) * PAGE_SIZE, curPage * PAGE_SIZE);
+        return (
+          <Card className="p-5 sm:p-6 border-amber-500/35 bg-amber-500/[0.04] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-amber-800 dark:text-amber-200">
+                <AlertTriangle className="w-4 h-4" />
+                <span>
+                  {bi(
+                    `已隔离 ${quarantinedOps.length} 条格式异常的待同步项（尚未上传，其余同步正常）`,
+                    `${quarantinedOps.length} quarantined sync item(s) not yet uploaded`,
+                  )}
+                </span>
+              </div>
+              <Button size="sm" variant="outline" onClick={handleExportQuarantinedOps}>
+                <Download className="w-3.5 h-3.5" />
+                {bi('导出全部隔离项 JSON', 'Export All JSON')}
+              </Button>
             </div>
-          </div>
-          <div className="space-y-2">
-            {quarantinedOps.map((item) => (
-              <div
-                key={item.opId}
-                className="p-3 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-2 text-xs"
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="font-medium text-ink">
-                    {item.op} ({item.opId.slice(0, 8)})
+            <div className="space-y-2">
+              {pageItems.map((item) => (
+                <div
+                  key={item.opId}
+                  className="p-3 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-medium text-ink">
+                      {item.op} ({item.opId.slice(0, 8)})
+                    </div>
+                    <div className="text-ink-muted">{item.reason}</div>
                   </div>
-                  <div className="text-ink-muted">{item.reason}</div>
+                  <div className="flex items-center gap-1.5 flex-shrink-0">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      loading={quarantineBusyId === item.opId}
+                      onClick={async () => {
+                        setQuarantineBusyId(item.opId);
+                        try {
+                          const ok = await getSyncEngine()?.repairAndRetryQuarantinedOp(item.opId);
+                          pushToast(
+                            ok
+                              ? bi('已截断超长字段并重新同步成功', 'Repaired and synced')
+                              : bi('无法自动修复该项，请手动检查后清理', 'Could not auto-repair item'),
+                            ok ? 'success' : 'warning',
+                          );
+                          await loadCloudData();
+                        } finally {
+                          setQuarantineBusyId(null);
+                        }
+                      }}
+                    >
+                      {bi('自动修正并重试', 'Auto-fix & Retry')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={async () => {
+                        await getSyncEngine()?.dismissQuarantinedOp(item.opId);
+                        await loadCloudData();
+                      }}
+                    >
+                      {bi('移除提示', 'Dismiss')}
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5 flex-shrink-0">
+              ))}
+            </div>
+            {totalPages > 1 && (
+              <div className="flex items-center justify-between pt-1 text-xs text-ink-muted">
+                <span>
+                  {bi(
+                    `第 ${curPage} / ${totalPages} 页（共 ${quarantinedOps.length} 条）`,
+                    `Page ${curPage} / ${totalPages} (${quarantinedOps.length} total)`,
+                  )}
+                </span>
+                <div className="flex items-center gap-1.5">
                   <Button
                     size="sm"
                     variant="outline"
-                    loading={quarantineBusyId === item.opId}
-                    onClick={async () => {
-                      setQuarantineBusyId(item.opId);
-                      try {
-                        const ok = await getSyncEngine()?.repairAndRetryQuarantinedOp(item.opId);
-                        pushToast(
-                          ok
-                            ? bi('已截断超长字段并重新同步成功', 'Repaired and synced')
-                            : bi('无法自动修复该项，请手动检查后清理', 'Could not auto-repair item'),
-                          ok ? 'success' : 'warning',
-                        );
-                        await loadCloudData();
-                      } finally {
-                        setQuarantineBusyId(null);
-                      }
-                    }}
+                    disabled={curPage <= 1}
+                    onClick={() => setQuarantinePage((p) => Math.max(1, p - 1))}
                   >
-                    {bi('自动修正并重试', 'Auto-fix & Retry')}
+                    {bi('上一页', 'Prev')}
                   </Button>
                   <Button
                     size="sm"
-                    variant="ghost"
-                    onClick={async () => {
-                      await getSyncEngine()?.dismissQuarantinedOp(item.opId);
-                      await loadCloudData();
-                    }}
+                    variant="outline"
+                    disabled={curPage >= totalPages}
+                    onClick={() => setQuarantinePage((p) => Math.min(totalPages, p + 1))}
                   >
-                    {bi('移除提示', 'Dismiss')}
+                    {bi('下一页', 'Next')}
                   </Button>
                 </div>
               </div>
-            ))}
-          </div>
-        </Card>
-      )}
+            )}
+          </Card>
+        );
+      })()}
 
       {/* Danger Zone */}
       <Card className="p-5 sm:p-6 border-red-500/25">
@@ -841,7 +920,7 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
 
       <AccountSwitcherModal open={switcherOpen} onClose={() => setSwitcherOpen(false)} />
 
-      {/* Unsynced Changes / Unknown Queue Sign-out Guard Modal (R7) */}
+      {/* Unsynced / Quarantined / Unknown Queue Sign-out Guard Modal (R5 + R7) */}
       <Modal
         open={Boolean(logoutPendingModal)}
         onClose={() => {
@@ -850,44 +929,64 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
         title={
           logoutPendingModal?.unknown
             ? bi('无法确认本机待同步状态', 'Local Sync Queue Unavailable')
-            : bi('存在未上传的本地改动', 'Unsynced Local Changes')
+            : bi('存在未上传或待修复的本地改动', 'Unsynced or Quarantined Local Changes')
         }
         size="sm"
       >
         <div className="space-y-4 text-xs text-ink">
-          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 leading-relaxed">
-            {logoutPendingModal?.unknown
-              ? bi(
+          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 leading-relaxed space-y-1">
+            {logoutPendingModal?.unknown ? (
+              <p>
+                {bi(
                   '当前无法读取本机离线队列状态。为避免误删尚未上传的改动，系统已禁止直接清空本机数据；你可以重试检查并同步，或保留本机数据退出。',
                   'Unable to verify the local sync queue right now. Clearing local data is disabled to prevent data loss; retry syncing or keep local data.',
-                )
-              : bi(
-                  `当前账号还有 ${logoutPendingModal?.count ?? 0} 项本地改动尚未上传到云端。若直接清空本地缓存，这些改动将永久丢失。`,
-                  `You have ${logoutPendingModal?.count ?? 0} local change(s) not yet uploaded to the cloud. Clearing local data will permanently lose them.`,
                 )}
+              </p>
+            ) : (
+              <>
+                <p>
+                  {bi(
+                    `待上传改动：${logoutPendingModal?.pendingCount ?? 0} 项 | 待修复隔离项：${logoutPendingModal?.quarantinedCount ?? 0} 项。`,
+                    `Pending uploads: ${logoutPendingModal?.pendingCount ?? 0} | Quarantined items needing repair: ${logoutPendingModal?.quarantinedCount ?? 0}.`,
+                  )}
+                </p>
+                <p>
+                  {bi(
+                    '这些内容尚未上传到云端。若直接清空本机数据库，将导致这些改动永久丢失。建议先完成同步/修复，或保留本机数据退出（下次登录仍可继续处理）。',
+                    'These items have not been uploaded to the cloud. Clearing local data will permanently lose them.',
+                  )}
+                </p>
+              </>
+            )}
           </div>
           <div className="flex flex-col gap-2">
+            {(logoutPendingModal?.unknown || (logoutPendingModal?.pendingCount ?? 0) > 0) && (
+              <Button
+                size="sm"
+                variant="primary"
+                loading={logoutSyncBusy}
+                disabled={logoutSyncBusy}
+                onClick={() => void handleSyncThenSignOut()}
+              >
+                {logoutPendingModal?.unknown
+                  ? bi('重试检查并同步', 'Retry Check & Sync')
+                  : bi('先同步再退出', 'Sync & Sign Out')}
+              </Button>
+            )}
             <Button
               size="sm"
-              variant="primary"
-              loading={logoutSyncBusy}
-              disabled={logoutSyncBusy}
-              onClick={() => void handleSyncThenSignOut()}
-            >
-              {logoutPendingModal?.unknown
-                ? bi('重试检查并同步', 'Retry Check & Sync')
-                : bi('先同步再退出', 'Sync & Sign Out')}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
+              variant={
+                !logoutPendingModal?.unknown && (logoutPendingModal?.pendingCount ?? 0) === 0
+                  ? 'primary'
+                  : 'outline'
+              }
               disabled={logoutSyncBusy}
               onClick={() => {
                 setLogoutPendingModal(null);
                 void logout(false);
               }}
             >
-              {bi('保留本机数据并退出（下次登录继续上传）', 'Keep Local Data & Sign Out')}
+              {bi('保留本机数据并退出（下次登录继续处理）', 'Keep Local Data & Sign Out')}
             </Button>
             {!logoutPendingModal?.unknown && (
               <Button
@@ -896,11 +995,14 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
                 className="text-red-500 hover:bg-red-500/10"
                 disabled={logoutSyncBusy}
                 onClick={async () => {
+                  const totalUnsynced =
+                    (logoutPendingModal?.pendingCount ?? 0) +
+                    (logoutPendingModal?.quarantinedCount ?? 0);
                   const reallyDrop = await confirm({
-                    title: bi('确认永久丢弃未同步改动', 'Discard Unsynced Changes'),
+                    title: bi('确认永久丢弃未上传与隔离数据', 'Discard Unsynced & Quarantined Data'),
                     message: bi(
-                      `确定放弃这 ${logoutPendingModal?.count ?? 0} 项未上传的本地改动并清空本机数据吗？此操作不可恢复。`,
-                      `Permanently discard ${logoutPendingModal?.count ?? 0} unsynced local change(s) and clear local data?`,
+                      `确定永久放弃 ${logoutPendingModal?.pendingCount ?? 0} 项待上传改动与 ${logoutPendingModal?.quarantinedCount ?? 0} 项待修复隔离数据（共 ${totalUnsynced} 项）并清空本机数据库吗？此操作不可恢复。`,
+                      `Permanently discard ${totalUnsynced} unsynced/quarantined item(s) and clear local database?`,
                     ),
                     danger: true,
                   });
@@ -909,7 +1011,7 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
                   void logout(true);
                 }}
               >
-                {bi('放弃未同步数据并清空退出', 'Discard Changes & Sign Out')}
+                {bi('放弃全部未上传数据并清空退出', 'Discard All & Sign Out')}
               </Button>
             )}
           </div>

@@ -19,6 +19,7 @@ export interface LogoutResult {
   ok: boolean;
   reason?: 'PENDING_DETECTED' | 'OUTBOX_UNKNOWN';
   pendingCount?: number | null;
+  quarantinedCount?: number | null;
 }
 
 interface AuthState {
@@ -140,21 +141,27 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const uid = get().user?.id;
     const engine = getSyncEngine();
 
-    // R7: Before clearing local DB under safe sign-out, pause new writes and re-verify outbox count.
-    // Never treat query failure or unavailable engine as zero; never silently wipe new cross-tab ops.
+    // R5+R7: Before clearing local DB under safe sign-out, pause new writes and re-verify
+    // BOTH outbox count AND quarantined ops count. Quarantined items are NOT uploaded to cloud
+    // and must NEVER be silently wiped. Never treat query failure as zero.
     if (clearLocalDb && opts?.requireEmptyOutbox) {
       if (!engine) {
-        return { ok: false, reason: 'OUTBOX_UNKNOWN', pendingCount: null };
+        return { ok: false, reason: 'OUTBOX_UNKNOWN', pendingCount: null, quarantinedCount: null };
       }
       engine.pauseWrites();
-      const livePending = await engine.getPendingCount();
-      if (livePending === null) {
+      const status = await engine.getUnsyncedStatus();
+      if (!status.ok) {
         engine.resumeWrites();
-        return { ok: false, reason: 'OUTBOX_UNKNOWN', pendingCount: null };
+        return { ok: false, reason: 'OUTBOX_UNKNOWN', pendingCount: null, quarantinedCount: null };
       }
-      if (livePending > 0) {
+      if (status.pendingCount > 0 || status.quarantinedCount > 0) {
         engine.resumeWrites();
-        return { ok: false, reason: 'PENDING_DETECTED', pendingCount: livePending };
+        return {
+          ok: false,
+          reason: 'PENDING_DETECTED',
+          pendingCount: status.pendingCount,
+          quarantinedCount: status.quarantinedCount,
+        };
       }
     }
 

@@ -284,6 +284,28 @@ export function createSyncV2Router(): Hono<AppEnv> {
                         .run(now, seq, authUser.id);
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
                 } else if (m.op === 'append_history') {
+                    // Reject intra-batch conflicting duplicate rids instead of silently dropping rows via INSERT OR IGNORE (R3)
+                    const batchRidMap = new Map<string, { id: string; r: boolean; t: number }>();
+                    let duplicateRidConflict: string | null = null;
+                    for (const h of m.entries) {
+                        const prev = batchRidMap.get(h.rid);
+                        if (prev && (prev.id !== h.id || prev.r !== h.r || prev.t !== h.t)) {
+                            duplicateRidConflict = h.rid;
+                            break;
+                        }
+                        batchRidMap.set(h.rid, { id: h.id, r: h.r, t: h.t });
+                    }
+                    if (duplicateRidConflict) {
+                        syncSeq -= 1;
+                        results.push({
+                            opId: m.opId,
+                            op: m.op,
+                            status: 'invalid',
+                            error: `同一批作答记录存在冲突的重复标识 rid: ${duplicateRidConflict}`,
+                        });
+                        continue;
+                    }
+
                     const insertHist = rawDb.prepare(
                         `INSERT OR IGNORE INTO v2_answer_history
                             (user_id, rid, question_id, is_correct, answered_at, duration_ms, capped, sync_seq)

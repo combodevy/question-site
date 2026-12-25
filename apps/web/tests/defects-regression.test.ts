@@ -22,6 +22,7 @@ import {
   startEnglishClock,
 } from '../src/lib/englishUtils';
 import {
+  computePendingAdminDeletes,
   parseRawQuestionsJson,
   reconcileAdminSaveResponse,
 } from '../src/admin/bankEditorHelpers';
@@ -177,10 +178,10 @@ describe('Audit regressions (F03–F18 & R1–R8)', () => {
     expect((await engine.db.flags.get('q1'))?.starred).toBe(true);
     expect((await engine.db.flags.get('q2'))?.starred).toBe(false);
 
-    // Case 2: starred: [] clears all stars (explicit empty backup requires allowEmpty: true)
+    // Case 2: starred: [] clears all stars (explicit empty backup requires allowEmpty: true with exact local count)
     await expect(
       engine.restoreFromBackup('history', { history: [], starred: [] }),
-    ).rejects.toThrow(/0 条历史记录/);
+    ).rejects.toThrow(/清空当前本地 1 条收藏/);
     await engine.restoreFromBackup('history', { history: [], starred: [] }, { allowEmpty: true });
     expect((await engine.db.flags.get('q1'))?.starred).toBe(false);
 
@@ -619,7 +620,12 @@ describe('Audit regressions (F03–F18 & R1–R8)', () => {
 
     await liveEngine.setFlag('cross-tab-q', { starred: true });
     const blockedRes = await useAuthStore.getState().logout(true, false, { requireEmptyOutbox: true });
-    expect(blockedRes).toEqual({ ok: false, reason: 'PENDING_DETECTED', pendingCount: 1 });
+    expect(blockedRes).toEqual({
+      ok: false,
+      reason: 'PENDING_DETECTED',
+      pendingCount: 1,
+      quarantinedCount: 0,
+    });
     expect(logoutApiSpy).not.toHaveBeenCalled();
     // Outbox entry is still safely preserved
     expect(await liveEngine.getPendingCount()).toBe(1);
@@ -627,7 +633,12 @@ describe('Audit regressions (F03–F18 & R1–R8)', () => {
     // 3. Safe logout also blocks when outbox count query throws (unknown state)
     vi.spyOn(liveEngine.db.outbox, 'count').mockRejectedValueOnce(new Error('Locked DB'));
     const unknownRes = await useAuthStore.getState().logout(true, false, { requireEmptyOutbox: true });
-    expect(unknownRes).toEqual({ ok: false, reason: 'OUTBOX_UNKNOWN', pendingCount: null });
+    expect(unknownRes).toEqual({
+      ok: false,
+      reason: 'OUTBOX_UNKNOWN',
+      pendingCount: null,
+      quarantinedCount: null,
+    });
     expect(logoutApiSpy).not.toHaveBeenCalled();
   });
 
@@ -708,5 +719,173 @@ describe('Audit regressions (F03–F18 & R1–R8)', () => {
     const all = await engine.db.history.toArray();
     expect(all).toHaveLength(2);
     expect(all.find((h) => h.rid === 'legacy-rid-2')?.r).toBe(true);
+  });
+
+  it('Round-4 R1: switching Raw JSON -> Visual never bypasses unified delete confirmation list', () => {
+    const q1: Question = { id: 'q1', type: 'tf', sub: 'S', chap: 'C', q: 'Q1', o: [], a: 'T', d: '' };
+    const serverQuestionIds = ['q1', 'q2'];
+
+    // Route A: Direct Raw JSON save with only [q1] -> reports ['q2'] requiring confirmation
+    expect(
+      computePendingAdminDeletes({
+        mode: 'json',
+        serverQuestionIds,
+        nextQuestions: [q1],
+        explicitDeletedIds: [],
+      }),
+    ).toEqual(['q2']);
+
+    // Route B: Switched Raw JSON -> Visual (so explicitDeletedIds has ['q2']) and saving in Visual mode
+    // MUST STILL report ['q2'] so the SAME confirmation modal fires before any API write!
+    expect(
+      computePendingAdminDeletes({
+        mode: 'visual',
+        serverQuestionIds,
+        nextQuestions: [q1],
+        explicitDeletedIds: ['q2'],
+      }),
+    ).toEqual(['q2']);
+  });
+
+  it('Round-4 R3: rejects duplicate rids in history backup, rejects invalid starred elements ([5, null]), and guards field-level clears', async () => {
+    await engine.appendHistory([
+      { rid: 'existing-1', id: 'q1', r: true, t: 1000 },
+      { rid: 'existing-2', id: 'q2', r: false, t: 2000 },
+    ]);
+    await engine.setFlag('q1', { starred: true });
+
+    // 1. Duplicate rid within the same history backup -> must reject naming both rows and NOT clear old history
+    const dupCheck = validateBackupRestorePayload('history', {
+      history: [
+        { rid: 'same', id: 'q1', r: true, t: 100 },
+        { rid: 'same', id: 'q2', r: false, t: 200 },
+      ],
+    });
+    expect(dupCheck.ok).toBe(false);
+    if (!dupCheck.ok) {
+      expect(dupCheck.error).toContain('第 1 条与第 2 条');
+      expect(dupCheck.error).toContain('same');
+    }
+    await expect(
+      engine.restoreFromBackup('history', {
+        history: [
+          { rid: 'same', id: 'q1', r: true, t: 100 },
+          { rid: 'same', id: 'q2', r: false, t: 200 },
+        ],
+      }),
+    ).rejects.toThrow(/重复记录标识/);
+    expect((await engine.db.history.toArray()).map((h) => h.rid).sort()).toEqual([
+      'existing-1',
+      'existing-2',
+    ]);
+
+    // 2. Invalid starred array elements [5, null] -> MUST reject, NOT silently normalize into []
+    const badStarCheck = validateBackupRestorePayload('history', {
+      history: [{ rid: 'h-ok', id: 'q1', r: true, t: 100 }],
+      starred: [5, null],
+    });
+    expect(badStarCheck.ok).toBe(false);
+    if (!badStarCheck.ok) {
+      expect(badStarCheck.error).toContain('starred');
+    }
+    expect((await engine.db.flags.get('q1'))?.starred).toBe(true);
+
+    // 3. Field-level clear: { history: [], starred: ['q1'] } when local history has 2 records -> requires confirmation
+    await expect(
+      engine.restoreFromBackup('history', { history: [], starred: ['q1'] }),
+    ).rejects.toThrow(/清空当前本地 2 条刷题记录/);
+    // Still preserves existing 2 history records until explicitly confirmed with allowEmpty: true
+    expect(await engine.db.history.count()).toBe(2);
+  });
+
+  it('Round-4 R5+R7: retains all 51+ quarantined ops without truncation and blocks safe sign-out until resolved or kept', async () => {
+    const sub201 = 'X'.repeat(201);
+    const liveEngine = startSyncEngine(uid);
+
+    // Seed 51 distinct invalid ops + 1 valid star op
+    for (let i = 1; i <= 51; i += 1) {
+      await liveEngine.db.outbox.add({
+        opId: `op-${i}`,
+        op: 'upsert_question',
+        mutation: {
+          opId: `op-${i}`,
+          op: 'upsert_question',
+          question: {
+            id: `bad-q-${i}`,
+            type: 'tf',
+            sub: sub201,
+            chap: 'C1',
+            q: `Bad ${i}`,
+            o: [],
+            a: 'T',
+            d: '',
+          },
+        } as SyncMutation,
+        createdAt: Date.now() + i,
+      });
+    }
+    await liveEngine.setFlag('good-star-q', { starred: true });
+
+    const pushedOps: Array<{ op: string; questionId?: string }> = [];
+    vi.spyOn(syncApi, 'push').mockImplementation(async (mutations) => {
+      for (const m of mutations) {
+        pushedOps.push({
+          op: m.op,
+          ...(m.op === 'set_flag' ? { questionId: m.questionId } : {}),
+        });
+      }
+      return {
+        ok: true,
+        cursor: 5,
+        version: 2,
+        results: mutations.map((m) => ({ opId: m.opId, op: m.op, status: 'applied' })),
+      };
+    });
+    vi.spyOn(syncApi, 'pull').mockResolvedValue({
+      ok: true,
+      cursor: 5,
+      version: 2,
+      historyResetRequired: false,
+      meta: { bankName: null, lastPracticeTime: null },
+      questions: [],
+      history: [],
+      flags: [],
+      englishProgress: [],
+    });
+
+    const synced = await liveEngine.syncNow({ quiet: true });
+    expect(synced).toBe(true);
+    // Healthy star op pushed cleanly despite 51 bad ops ahead of it
+    expect(pushedOps).toEqual([{ op: 'set_flag', questionId: 'good-star-q' }]);
+    // Normal outbox is now empty, YET all 51 quarantined ops (including op-1!) are retained without truncation
+    expect(await liveEngine.db.outbox.count()).toBe(0);
+    const quarantined = await liveEngine.getQuarantinedOps();
+    expect(quarantined).toHaveLength(51);
+    expect(quarantined[0].opId).toBe('op-1');
+    expect(quarantined[50].opId).toBe('op-51');
+
+    // R5+R7: Even with pendingCount === 0, having quarantinedCount === 51 MUST block safe DB-clearing sign-out!
+    useAuthStore.setState({
+      status: 'authenticated',
+      user: { id: uid, username: 'tester', isAdmin: false },
+      sessionExpired: false,
+    });
+    const logoutApiSpy = vi.spyOn(authApi, 'logout').mockResolvedValue({ ok: true });
+    const blocked = await useAuthStore.getState().logout(true, false, { requireEmptyOutbox: true });
+    expect(blocked).toEqual({
+      ok: false,
+      reason: 'PENDING_DETECTED',
+      pendingCount: 0,
+      quarantinedCount: 51,
+    });
+    expect(logoutApiSpy).not.toHaveBeenCalled();
+
+    // Choosing "keep local data & sign out" (logout(false)) preserves all 51 quarantined ops across re-login
+    const keptSignOut = await useAuthStore.getState().logout(false);
+    expect(keptSignOut).toEqual({ ok: true });
+    const reopened = startSyncEngine(uid);
+    const afterRelogin = await reopened.getQuarantinedOps();
+    expect(afterRelogin).toHaveLength(51);
+    expect(afterRelogin[0].opId).toBe('op-1');
   });
 });

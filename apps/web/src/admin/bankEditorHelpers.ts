@@ -76,6 +76,29 @@ export function parseRawQuestionsJson(
 }
 
 /**
+ * Computes the exact set of existing server question IDs that will be permanently removed
+ * by saving `nextQuestions`. Both Visual and Raw JSON modes pass through the SAME
+ * pre-save confirmation gate whenever the returned list is non-empty (R1).
+ */
+export function computePendingAdminDeletes(params: {
+  mode: 'visual' | 'json';
+  serverQuestionIds: string[];
+  nextQuestions: Question[];
+  explicitDeletedIds: string[];
+}): string[] {
+  const serverSet = new Set(params.serverQuestionIds);
+  const nextIdSet = new Set(params.nextQuestions.map((q) => q.id));
+  if (params.mode === 'json') {
+    return params.serverQuestionIds.filter((id) => !nextIdSet.has(id));
+  }
+  return Array.from(
+    new Set(
+      params.explicitDeletedIds.filter((id) => serverSet.has(id) && !nextIdSet.has(id)),
+    ),
+  );
+}
+
+/**
  * Reconciles an in-flight admin bank save response against current editor state.
  * - Ignores responses belonging to another user, setId, or older loadSeq (R4).
  * - If the admin continued editing while the save was in flight (draftRev advanced),

@@ -387,4 +387,58 @@ describe('Normalized v2 incremental sync protocol (/api/sync/push & /api/sync/pu
         expect(typeof item.serverQuestion.deletedAt).toBe('number');
         expect(typeof item.serverQuestion.updatedAt).toBe('number');
     });
+
+    it('R3: rejects intra-batch conflicting duplicate rids in append_history instead of silently dropping via INSERT OR IGNORE', async () => {
+        const { db, app } = createTestContext();
+        cleanups.push(() => db.close());
+
+        const su = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'rid_conflict_user', password: 'Password123' },
+        });
+        const token = su.json?.token as string;
+
+        const pushBad = await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'dup-rid-batch-1',
+                        op: 'append_history',
+                        entries: [
+                            { rid: 'same', id: 'q1', r: true, t: 100 },
+                            { rid: 'same', id: 'q2', r: false, t: 200 },
+                        ],
+                    },
+                ],
+            },
+        });
+        expect(pushBad.status).toBe(200);
+        const res0 = (pushBad.json?.results as Array<{ status: string; error?: string }>)[0];
+        expect(res0.status).toBe('invalid');
+        expect(res0.error).toContain('same');
+
+        // Zero rows written for the conflicting batch
+        const pullAfterBad = await reqJson(app, '/api/sync/pull?cursor=0', { token });
+        expect((pullAfterBad.json?.history as unknown[]).length).toBe(0);
+
+        // Idempotent retry of a valid opId still returns duplicate without error
+        const validPayload = {
+            mutations: [
+                {
+                    opId: 'valid-hist-op-1',
+                    op: 'append_history',
+                    entries: [
+                        { rid: 'r1', id: 'q1', r: true, t: 100 },
+                        { rid: 'r2', id: 'q2', r: false, t: 200 },
+                    ],
+                },
+            ],
+        };
+        const first = await reqJson(app, '/api/sync/push', { method: 'POST', token, body: validPayload });
+        expect((first.json?.results as Array<{ status: string }>)[0].status).toBe('applied');
+        const retry = await reqJson(app, '/api/sync/push', { method: 'POST', token, body: validPayload });
+        expect((retry.json?.results as Array<{ status: string }>)[0].status).toBe('duplicate');
+    });
 });

@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import {
+  computePendingAdminDeletes,
   parseRawQuestionsJson,
   reconcileAdminSaveResponse,
   validateQuestionListStrict,
@@ -343,7 +344,6 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
     }
 
     let payloadQs: Question[] = [];
-    let deletesToSend: string[] = [];
 
     if (mode === 'json') {
       const parsed = parseRawQuestionsJson(rawJson);
@@ -354,20 +354,6 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       }
       setJsonError(null);
       payloadQs = parsed.questions;
-
-      const nextIdSet = new Set(payloadQs.map((q) => q.id));
-      const removedIds = loadedCtx.serverQuestionIds.filter((id) => !nextIdSet.has(id));
-      if (removedIds.length > 0) {
-        const targetLabel =
-          userOptions.find((u) => u.value === loadedCtx.userId)?.label || loadedCtx.userId;
-        const okDelete = await confirm({
-          title: '确认从云端题库移除题目',
-          message: `目标用户：${targetLabel}\n题库名称：${bankName || loadedCtx.bankName || '默认题库'}\n本次 JSON 保存缺少原有 ${removedIds.length} 道题目（原共 ${loadedCtx.serverQuestionIds.length} 道，保存后剩余 ${payloadQs.length} 道）。确认永久移除这些缺失题目吗？`,
-          danger: true,
-        });
-        if (!okDelete) return;
-      }
-      deletesToSend = removedIds;
     } else {
       const validated = validateQuestionListStrict(questions);
       if (!validated.ok) {
@@ -377,21 +363,27 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       }
       setJsonError(null);
       payloadQs = validated.questions;
-      const serverSet = new Set(loadedCtx.serverQuestionIds);
-      const keptSet = new Set(payloadQs.map((q) => q.id));
-      deletesToSend = Array.from(
-        new Set(explicitDeletedIds.filter((id) => serverSet.has(id) && !keptSet.has(id))),
-      );
-      if (deletesToSend.length > 0 && payloadQs.length === 0) {
-        const targetLabel =
-          userOptions.find((u) => u.value === loadedCtx.userId)?.label || loadedCtx.userId;
-        const okEmpty = await confirm({
-          title: '确认清空目标用户题库',
-          message: `目标用户：${targetLabel}\n题库名称：${bankName || loadedCtx.bankName || '默认题库'}\n确认移除全部 ${deletesToSend.length} 道题目吗？`,
-          danger: true,
-        });
-        if (!okEmpty) return;
-      }
+    }
+
+    // R1: Unified pre-save deletion confirmation for BOTH visual & Raw JSON modes.
+    // Switching modes (e.g. Raw JSON -> Visual) never bypasses explicit deletion approval.
+    const deletesToSend = computePendingAdminDeletes({
+      mode,
+      serverQuestionIds: loadedCtx.serverQuestionIds,
+      nextQuestions: payloadQs,
+      explicitDeletedIds,
+    });
+
+    if (deletesToSend.length > 0) {
+      const targetLabel =
+        userOptions.find((u) => u.value === loadedCtx.userId)?.label || loadedCtx.userId;
+      const okDelete = await confirm({
+        title:
+          payloadQs.length === 0 ? '确认清空目标用户题库' : '确认从云端题库永久移除题目',
+        message: `目标用户：${targetLabel}\n题库名称：${bankName || loadedCtx.bankName || '默认题库'}\n本次保存将永久移除 ${deletesToSend.length} 道已有题目（原共 ${loadedCtx.serverQuestionIds.length} 道，保存后保留 ${payloadQs.length} 道，对应题目的星标也会同步清除）。确认继续吗？`,
+        danger: true,
+      });
+      if (!okDelete) return;
     }
 
     const saveSnapshot: AdminSaveSnapshot = {

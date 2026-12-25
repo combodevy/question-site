@@ -31,6 +31,10 @@ export interface QuarantinedOutboxOp {
   quarantinedAt: number;
 }
 
+export type UnsyncedStatus =
+  | { ok: true; pendingCount: number; quarantinedCount: number }
+  | { ok: false; error: string };
+
 export type BackupRestoreValidationResult =
   | { ok: true; kind: 'bank'; questions: Question[] }
   | {
@@ -45,13 +49,17 @@ export type BackupRestoreValidationResult =
 
 /**
  * Validates a backup payload BEFORE touching local IndexedDB or cloud state (R3).
- * Rejects malformed/corrupt questions, missing history array, invalid history records,
- * and requires explicit `allowEmpty: true` before overwriting existing data with an empty backup.
+ * Rejects malformed/corrupt questions, missing history array, duplicate normalized rids,
+ * invalid starred/hiddenMistakeIds elements, and requires explicit `allowEmpty: true`
+ * whenever restoring would clear existing non-empty fields or apply an empty backup.
  */
 export function validateBackupRestorePayload(
   type: 'bank' | 'history',
   payload: unknown,
-  opts?: { allowEmpty?: boolean },
+  opts?: {
+    allowEmpty?: boolean;
+    currentCounts?: { bankCount?: number; historyCount?: number; starredCount?: number };
+  },
 ): BackupRestoreValidationResult {
   if (!payload || typeof payload !== 'object') {
     return { ok: false, error: '备份内容无效或已损坏' };
@@ -70,10 +78,13 @@ export function validateBackupRestorePayload(
 
     if (sanitized.questions.length === 0) {
       if (!opts?.allowEmpty) {
+        const curBank = opts?.currentCounts?.bankCount;
+        const countText =
+          typeof curBank === 'number' && curBank > 0 ? `（当前本地共有 ${curBank} 题）` : '';
         return {
           ok: false,
           needsEmptyConfirm: true,
-          error: '该题库备份包含 0 道题目，恢复将清空当前全部题库，请单独确认后再执行',
+          error: `该题库备份包含 0 道题目，恢复将清空当前全部题库${countText}，请单独确认后再执行`,
         };
       }
     }
@@ -96,7 +107,41 @@ export function validateBackupRestorePayload(
     return { ok: false, error: '刷题记录备份的 hiddenMistakeIds 字段格式无效' };
   }
 
+  // Strictly validate every element in starred / hiddenMistakeIds (never silently drop [5, null] into [])
+  let starred: string[] | null = null;
+  if (Array.isArray(p.starred)) {
+    const cleanStarred = new Set<string>();
+    for (let i = 0; i < p.starred.length; i += 1) {
+      const item = p.starred[i];
+      if (typeof item !== 'string' || !item.trim()) {
+        return {
+          ok: false,
+          error: `刷题记录备份的 starred 字段第 ${i + 1} 项不是有效的题目 ID，已中止恢复以防误清收藏`,
+        };
+      }
+      cleanStarred.add(item.trim());
+    }
+    starred = Array.from(cleanStarred);
+  }
+
+  let hiddenMistakeIds: string[] | null = null;
+  if (Array.isArray(p.hiddenMistakeIds)) {
+    const cleanHidden = new Set<string>();
+    for (let i = 0; i < p.hiddenMistakeIds.length; i += 1) {
+      const item = p.hiddenMistakeIds[i];
+      if (typeof item !== 'string' || !item.trim()) {
+        return {
+          ok: false,
+          error: `刷题记录备份的 hiddenMistakeIds 字段第 ${i + 1} 项不是有效的题目 ID，已中止恢复`,
+        };
+      }
+      cleanHidden.add(item.trim());
+    }
+    hiddenMistakeIds = Array.from(cleanHidden);
+  }
+
   const validHist: HistoryEntry[] = [];
+  const seenRids = new Map<string, number>();
   for (let i = 0; i < p.history.length; i += 1) {
     const h = p.history[i];
     if (!h || typeof h !== 'object' || Array.isArray(h)) {
@@ -115,8 +160,18 @@ export function validateBackupRestorePayload(
     if (r.d !== undefined && (typeof r.d !== 'number' || !Number.isFinite(r.d) || r.d < 0)) {
       return { ok: false, error: `刷题记录备份第 ${i + 1} 条的耗时字段 d 无效，已中止恢复` };
     }
+    const normalizedRid =
+      typeof r.rid === 'string' && r.rid.trim() ? r.rid.trim() : `${r.id.trim()}::${r.t}::${i}`;
+    const prevRow = seenRids.get(normalizedRid);
+    if (prevRow !== undefined) {
+      return {
+        ok: false,
+        error: `刷题记录备份第 ${prevRow} 条与第 ${i + 1} 条存在重复记录标识 rid "${normalizedRid}"，已中止恢复以防数据丢失`,
+      };
+    }
+    seenRids.set(normalizedRid, i + 1);
     validHist.push({
-      rid: typeof r.rid === 'string' && r.rid.trim() ? r.rid.trim() : `${r.id}::${r.t}::${i}`,
+      rid: normalizedRid,
       id: r.id.trim(),
       r: r.r,
       t: r.t,
@@ -125,27 +180,30 @@ export function validateBackupRestorePayload(
     });
   }
 
-  const starred = Array.isArray(p.starred)
-    ? Array.from(
-        new Set(p.starred.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)),
-      )
-    : null;
-  const hiddenMistakeIds = Array.isArray(p.hiddenMistakeIds)
-    ? Array.from(
-        new Set(
-          p.hiddenMistakeIds.filter(
-            (x): x is string => typeof x === 'string' && x.trim().length > 0,
-          ),
-        ),
-      )
-    : null;
-
-  if (validHist.length === 0 && (!starred || starred.length === 0) && !opts?.allowEmpty) {
-    return {
-      ok: false,
-      needsEmptyConfirm: true,
-      error: '该刷题记录备份包含 0 条历史记录，恢复将清空当前刷题记录，请单独确认后再执行',
-    };
+  if (!opts?.allowEmpty) {
+    const curHist = opts?.currentCounts?.historyCount ?? 0;
+    const curStar = opts?.currentCounts?.starredCount ?? 0;
+    const clearReasons: string[] = [];
+    if (validHist.length === 0 && curHist > 0) {
+      clearReasons.push(`清空当前本地 ${curHist} 条刷题记录`);
+    }
+    if (starred !== null && starred.length === 0 && curStar > 0) {
+      clearReasons.push(`清空当前本地 ${curStar} 条收藏`);
+    }
+    if (clearReasons.length > 0) {
+      return {
+        ok: false,
+        needsEmptyConfirm: true,
+        error: `恢复该备份将会${clearReasons.join('并')}，请单独确认后再继续`,
+      };
+    }
+    if (validHist.length === 0 && (!starred || starred.length === 0)) {
+      return {
+        ok: false,
+        needsEmptyConfirm: true,
+        error: '该刷题记录备份包含 0 条历史记录，恢复将清空当前刷题记录，请单独确认后再执行',
+      };
+    }
   }
 
   const lastPracticeTime =
@@ -278,6 +336,26 @@ export class SyncEngine {
       return await this.db.outbox.count();
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Returns full unsynced status including BOTH normal outbox AND unrepaired quarantined ops (R5+R7).
+   * Quarantined ops are NOT uploaded to cloud and must block silent local-DB wipe on sign-out.
+   */
+  async getUnsyncedStatus(): Promise<UnsyncedStatus> {
+    if (this.destroyed) {
+      return { ok: false, error: '同步引擎已停止' };
+    }
+    try {
+      const [pendingCount, qRow] = await Promise.all([
+        this.db.outbox.count(),
+        this.db.meta.get(QUARANTINED_OPS_META_KEY),
+      ]);
+      const quarantinedCount = Array.isArray(qRow?.value) ? qRow.value.length : 0;
+      return { ok: true, pendingCount, quarantinedCount };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
   }
 
@@ -935,7 +1013,19 @@ export class SyncEngine {
     opts?: { allowEmpty?: boolean },
   ): Promise<{ synced: boolean }> {
     this.assertWritable();
-    const validated = validateBackupRestorePayload(type, payload, opts);
+    const [curBankCount, curHistoryCount, curStarredCount] = await Promise.all([
+      this.db.questions.filter((q) => q.deletedAt === null).count(),
+      this.db.history.count(),
+      this.db.flags.filter((f) => f.starred).count(),
+    ]);
+    const validated = validateBackupRestorePayload(type, payload, {
+      ...opts,
+      currentCounts: {
+        bankCount: curBankCount,
+        historyCount: curHistoryCount,
+        starredCount: curStarredCount,
+      },
+    });
     if (!validated.ok) {
       throw new Error(validated.error);
     }
@@ -1000,6 +1090,17 @@ export class SyncEngine {
           await this.db.questions.bulkPut(localRows);
         }
 
+        // Read-back verification inside the same transaction (R3)
+        const storedActiveIds = new Set(
+          await this.db.questions.filter((q) => q.deletedAt === null).primaryKeys(),
+        );
+        if (
+          storedActiveIds.size !== validated.questions.length ||
+          validated.questions.some((q) => !storedActiveIds.has(q.id))
+        ) {
+          throw new Error('题库本地写入核对失败，已回滚本次恢复');
+        }
+
         const outboxRows: OutboxEntry[] = mutations.map((m) => {
           restoreOpIds.push(m.opId);
           return { opId: m.opId, op: m.op, mutation: m, createdAt: now };
@@ -1044,6 +1145,15 @@ export class SyncEngine {
                 lastPracticeTime: nextLastPractice,
               });
             }
+          }
+
+          // Read-back verification inside the same transaction (R3)
+          const storedRids = new Set(await this.db.history.toCollection().primaryKeys());
+          if (
+            storedRids.size !== validated.history.length ||
+            validated.history.some((h) => !storedRids.has(h.rid))
+          ) {
+            throw new Error('刷题记录本地写入核对失败（存在丢失或标识冲突），已回滚本次恢复');
           }
 
           if (validated.starred !== null) {
@@ -1258,10 +1368,11 @@ export class SyncEngine {
               ? (existingRow.value as QuarantinedOutboxOp[])
               : [];
             const seen = new Set(existingList.map((x) => x.opId));
+            // Never cap/truncate quarantined ops — retain all entries until user repairs, exports, or dismisses (R5)
             const merged = [
               ...existingList,
               ...invalidOps.filter((x) => !seen.has(x.opId)),
-            ].slice(-50);
+            ];
             await this.db.meta.put({ key: QUARANTINED_OPS_META_KEY, value: merged });
             await this.db.outbox.where('opId').anyOf(invalidOps.map((x) => x.opId)).delete();
           });

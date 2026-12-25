@@ -10,7 +10,9 @@
   "scripts": {
     "typecheck": "npm run typecheck --workspace=@qs/shared && npm run typecheck --workspace=@qs/api && npm run typecheck --workspace=@qs/web",
     "check": "npm run typecheck && npm run build:api && npm run build:web && npm run test:api && npm run test:web && npm run ci:keys && npm run ci:i18n && npm run ci:dom",
-    "test:full": "npm run check && node scripts/ci-check.mjs && node scripts/check-deploy-target.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "test:full": "npm run check && node scripts/ci-check.mjs && node scripts/check-deploy-target.mjs && npm run smoke",
+    "test:ci": "npm run test:full && npm run ci:data && npm run ci:render",
     "dev:api": "npm run dev --workspace=@qs/api",
     "build:api": "npm run build --workspace=@qs/api",
     "test:api": "npm run test --workspace=@qs/api",
