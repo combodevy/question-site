@@ -170,6 +170,129 @@ function reflowPassage(text: string): string {
   return outParas.join('\n\n');
 }
 
+const CLOZE_MONTH_PREFIX_RE = /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+$/i;
+const CLOZE_PROSE_PREFIX_RE = /\b(?:about|around|nearly|within|approximately|roughly|over|under|almost|more\s+than|less\s+than|fewer\s+than|up\s+to|as\s+young\s+as|as\s+many\s+as|as\s+much\s+as|aged|ages?|between|some|two|three|four|five|six|seven|eight|nine|ten|by)\s+$/i;
+const CLOZE_PROSE_UNIT_RE = /^\s*(?:percent\b|per\s+cent\b|million\b|billion\b|thousand\b|hundred\b|minutes?\b|hours?\b|seconds?\b|days?\b|weeks?\b|months?\b|years?\b|decades?\b|centuries\b|century\b|feet\b|foot\b|inch(?:es)?\b|meters?\b|metres?\b|kilometers?\b|kilometres?\b|miles?\b|pounds?\b|kilograms?\b|degrees?\b|dollars?\b|euros?\b|points?\b|buildings?\b|life\s+sentences?\b)/i;
+const CLOZE_EXPLICIT_BEFORE_RE = /(?:\(\s*|_|-)$/;
+const CLOZE_EXPLICIT_AFTER_RE = /^(?:\s*\)|_|-)/;
+const CLOZE_HARD_UNIT_AFTER_RE = /^\s*(?:%|percent\b|per\s+cent\b)/i;
+
+export function matchClozeBlankOffsets(
+  passage: string,
+  questionNos: number[],
+): Map<number, { start: number; end: number }> {
+  const sortedNos = Array.from(new Set(questionNos)).sort((a, b) => a - b);
+  if (!passage || sortedNos.length === 0) return new Map();
+
+  const nosSet = new Set(sortedNos);
+  const candidatesByNo = new Map<number, Array<{ no: number; start: number; end: number; score: number }>>();
+  for (const no of sortedNos) candidatesByNo.set(no, []);
+
+  const re = /(?<![\w,])(\d+)(?![\w])(?!\.\d)(?!,\d{3})/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(passage)) !== null) {
+    const no = Number.parseInt(m[1], 10);
+    if (!nosSet.has(no)) continue;
+    const start = m.index;
+    const end = start + m[1].length;
+    const before = passage.slice(Math.max(0, start - 28), start);
+    const after = passage.slice(end, Math.min(passage.length, end + 28));
+
+    if (CLOZE_HARD_UNIT_AFTER_RE.test(after)) continue;
+    if (/\d\s*-\s*$/.test(before) || /^\s*-\s*\d/.test(after)) continue;
+    if (CLOZE_MONTH_PREFIX_RE.test(before) && /^,\s*\d{4}\b/.test(after)) continue;
+    if (before.slice(-1) === '$') continue;
+
+    let score = 0;
+    const explicitBlank =
+      (/\(\s*$/.test(before) && /^\s*\)/.test(after)) ||
+      (/-$/.test(before) && /^-/.test(after)) ||
+      before.endsWith('_') ||
+      after.startsWith('_') ||
+      (CLOZE_EXPLICIT_BEFORE_RE.test(before) && CLOZE_EXPLICIT_AFTER_RE.test(after));
+    if (explicitBlank) score += 100;
+    else if (/\s{2,}$/.test(before) && /^\s{2,}/.test(after)) score += 25;
+
+    if (CLOZE_PROSE_UNIT_RE.test(after)) score -= 45;
+    if (CLOZE_PROSE_PREFIX_RE.test(before)) score -= 20;
+    if (CLOZE_MONTH_PREFIX_RE.test(before)) score -= 30;
+    if (/^\s*[,.;:?!](?!\s*\d{4}\b)/.test(after)) score += 8;
+
+    candidatesByNo.get(no)?.push({ no, start, end, score });
+  }
+
+  interface DpState {
+    matched: number;
+    score: number;
+    lastEnd: number;
+    prev: DpState | null;
+    picked: { no: number; start: number; end: number; score: number } | null;
+  }
+
+  const better = (a: DpState, b: DpState | undefined): boolean => {
+    if (!b) return true;
+    if (a.matched !== b.matched) return a.matched > b.matched;
+    return a.score > b.score;
+  };
+
+  let states: DpState[] = [{ matched: 0, score: 0, lastEnd: -1, prev: null, picked: null }];
+  for (const no of sortedNos) {
+    const list = candidatesByNo.get(no) || [];
+    const nextStates: DpState[] = [];
+    for (const st of states) {
+      nextStates.push({
+        matched: st.matched,
+        score: st.score,
+        lastEnd: st.lastEnd,
+        prev: st,
+        picked: null,
+      });
+      for (const c of list) {
+        if (c.start >= st.lastEnd) {
+          nextStates.push({
+            matched: st.matched + 1,
+            score: st.score + c.score,
+            lastEnd: c.end,
+            prev: st,
+            picked: c,
+          });
+        }
+      }
+    }
+    const bestByEnd = new Map<number, DpState>();
+    for (const s of nextStates) {
+      const ex = bestByEnd.get(s.lastEnd);
+      if (better(s, ex)) bestByEnd.set(s.lastEnd, s);
+    }
+    const ordered = Array.from(bestByEnd.values()).sort((a, b) => a.lastEnd - b.lastEnd);
+    const pruned: DpState[] = [];
+    for (const s of ordered) {
+      let dominated = false;
+      for (const p of pruned) {
+        if (p.matched > s.matched || (p.matched === s.matched && p.score >= s.score)) {
+          dominated = true;
+          break;
+        }
+      }
+      if (!dominated) pruned.push(s);
+    }
+    states = pruned;
+  }
+
+  let best = states[0];
+  for (const s of states) {
+    if (better(s, best)) best = s;
+  }
+
+  const out = new Map<number, { start: number; end: number }>();
+  let cur: DpState | null = best;
+  while (cur) {
+    if (cur.picked) out.set(cur.picked.no, { start: cur.picked.start, end: cur.picked.end });
+    cur = cur.prev;
+  }
+  return out;
+}
+
 function applyPassageAnnotations(
   text: string,
   highlights: PassageHighlight[],
@@ -257,6 +380,9 @@ export const EnglishView: React.FC<{
   const [flashedPara, setFlashedPara] = useState<string | null>(null);
   const flashTimerRef = useRef<number | null>(null);
   const lookupReqSeqRef = useRef(0);
+  const openPaperSeqRef = useRef(0);
+  const openPaperAbortRef = useRef<AbortController | null>(null);
+  const keysFetchPromiseRef = useRef<Promise<Record<string, Record<string, string>> | null> | null>(null);
   const prevUserIdRef = useRef<string | undefined>(userId);
 
   // Close open paper cleanly if account switches in another tab or session
@@ -264,6 +390,9 @@ export const EnglishView: React.FC<{
     if (prevUserIdRef.current !== userId) {
       prevUserIdRef.current = userId;
       lookupReqSeqRef.current += 1;
+      openPaperSeqRef.current += 1;
+      openPaperAbortRef.current?.abort();
+      openPaperAbortRef.current = null;
       setSess(null);
       setShowResultReport(false);
       setWordLookup(null);
@@ -345,6 +474,9 @@ export const EnglishView: React.FC<{
         flashTimerRef.current = null;
       }
       lookupReqSeqRef.current += 1;
+      openPaperSeqRef.current += 1;
+      openPaperAbortRef.current?.abort();
+      openPaperAbortRef.current = null;
       onExamModeChange?.(false);
       if (prevSidebarCollapsedRef.current !== null) {
         setSidebarCollapsed(prevSidebarCollapsedRef.current);
@@ -387,26 +519,46 @@ export const EnglishView: React.FC<{
     }
   }, [timerMode, timerRunning, countdownAlerted, elapsedSec, countdownLimitSec, bi, pushToast]);
 
-  // Load keys.json
+  // Load keys.json via shared retryable promise
+  const loadBuiltinKeys = useCallback(
+    async (forceRetry = false): Promise<Record<string, Record<string, string>> | null> => {
+      if (builtinKeys !== null) return builtinKeys;
+      if (!forceRetry && keysFetchPromiseRef.current) {
+        return keysFetchPromiseRef.current;
+      }
+      const p = fetch('/english/keys.json')
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .then((json: unknown) => {
+          if (json && typeof json === 'object') {
+            const parsed = json as Record<string, Record<string, string>>;
+            setBuiltinKeys(parsed);
+            return parsed;
+          }
+          keysFetchPromiseRef.current = null;
+          return null;
+        })
+        .catch(() => {
+          keysFetchPromiseRef.current = null;
+          return null;
+        });
+      keysFetchPromiseRef.current = p;
+      return p;
+    },
+    [builtinKeys],
+  );
+
   useEffect(() => {
     if (builtinKeys !== null) return;
     let cancelled = false;
-    void fetch('/english/keys.json')
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then((json: unknown) => {
-        if (!cancelled && json && typeof json === 'object') {
-          setBuiltinKeys(json as Record<string, Record<string, string>>);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          pushToast(bi('内置答案库加载失败，当前试卷可按自测模式作答', 'Failed to load answer keys'), 'warning');
-        }
-      });
+    void loadBuiltinKeys(false).then((loaded) => {
+      if (!cancelled && !loaded) {
+        pushToast(bi('内置答案库加载失败，交卷时将自动重试', 'Failed to load answer keys; will retry on submit'), 'warning');
+      }
+    });
     return () => {
       cancelled = true;
     };
-  }, [builtinKeys, bi, pushToast]);
+  }, [builtinKeys, loadBuiltinKeys, bi, pushToast]);
 
   // Load index for selected category (per-category status prevents stuck spinner on fast switch)
   const indexCatCached = Boolean(indexCache[cat]);
@@ -508,10 +660,19 @@ export const EnglishView: React.FC<{
   }, []);
 
   const openPaper = async (meta: PaperMeta) => {
+    openPaperAbortRef.current?.abort();
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    openPaperAbortRef.current = controller;
+    const seq = ++openPaperSeqRef.current;
+
     try {
-      const res = await fetch(`/english/${meta.file}`);
+      const res = await fetch(
+        `/english/${meta.file}`,
+        controller ? { signal: controller.signal } : undefined,
+      );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const raw = (await res.json()) as RawPaperJson;
+      if (seq !== openPaperSeqRef.current) return;
       const sections: Record<string, RawPaperSection> = {};
       for (const [k, s] of Object.entries(raw.sections || {})) {
         sections[k] = {
@@ -588,8 +749,18 @@ export const EnglishView: React.FC<{
       setMobileTimerPopover(false);
       resetTimerClock('off', false);
       setLastSavedAt(saved?.updatedAt ?? null);
-    } catch {
+    } catch (err: unknown) {
+      if (
+        seq !== openPaperSeqRef.current ||
+        (err && typeof err === 'object' && 'name' in err && (err as { name: string }).name === 'AbortError')
+      ) {
+        return;
+      }
       pushToast(bi('试卷加载失败，请重试', 'Failed to open paper'), 'error');
+    } finally {
+      if (openPaperAbortRef.current === controller) {
+        openPaperAbortRef.current = null;
+      }
     }
   };
 
@@ -680,10 +851,15 @@ export const EnglishView: React.FC<{
     if (!secQs.length) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditableEventTarget(e.target)) return;
       const ui = useUiStore.getState();
-      if (ui.dialog || document.querySelector('[role="dialog"][aria-modal="true"]')) {
+      if (
+        ui.dialog ||
+        document.querySelector('[role="dialog"][aria-modal="true"]') ||
+        document.querySelector('[data-select-open="true"]')
+      ) {
         return;
       }
 
@@ -747,6 +923,9 @@ export const EnglishView: React.FC<{
       if (!ok) return;
     }
     lookupReqSeqRef.current += 1;
+    openPaperSeqRef.current += 1;
+    openPaperAbortRef.current?.abort();
+    openPaperAbortRef.current = null;
     setSess(null);
     setShowResultReport(false);
     setWordLookup(null);
@@ -786,7 +965,8 @@ export const EnglishView: React.FC<{
     const finalElapsedSec = getEnglishClockElapsedSec(clockRef.current, Date.now());
     setElapsedSec(finalElapsedSec);
     setTimerRunning(false);
-    const paperKey = effectiveKey(sess.id);
+    const resolvedKeys = builtinKeys ?? (await loadBuiltinKeys(true));
+    const paperKey = resolvedKeys?.[sess.id] || {};
     const keyed = sess.questions.filter((q) => paperKey[String(q.no)]);
     const nowTs = Date.now();
 
@@ -1119,16 +1299,37 @@ export const EnglishView: React.FC<{
     const curHighlights = highlightsMap[sess.curSec] || [];
 
     if (isCloze && secQs.length) {
-      const nosDesc = secQs.map((q) => q.no).sort((a, b) => b - a);
-      const re = new RegExp(`(?<!\\w)(${nosDesc.join('|')})(?!\\w)(?!\\.\\d)`, 'g');
+      const retrySet = sess.retryWrongOnly ? new Set(sess.questions.map((x) => x.no)) : null;
+      const matchedOffsets = matchClozeBlankOffsets(
+        psg,
+        secQs.map((q) => q.no),
+      );
+      const orderedHits = Array.from(matchedOffsets.entries())
+        .map(([no, range]) => ({ no, ...range }))
+        .sort((a, b) => a.start - b.start);
+
       const parts: React.ReactNode[] = [];
       let last = 0;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(psg)) !== null) {
-        if (m.index > last) {
-          parts.push(applyPassageAnnotations(psg.slice(last, m.index), curHighlights, `c-${last}`));
+      for (const hit of orderedHits) {
+        if (hit.start > last) {
+          parts.push(applyPassageAnnotations(psg.slice(last, hit.start), curHighlights, `c-${last}`));
         }
-        const no = parseInt(m[1], 10);
+        const no = hit.no;
+        if (retrySet && !retrySet.has(no)) {
+          parts.push(
+            <span
+              key={`${no}-${hit.start}`}
+              data-eng-blank={no}
+              aria-disabled="true"
+              className="eng-blank-slot opacity-55 cursor-default pointer-events-none"
+              title={bi(`Q${no}（本轮无需重做）`, `Q${no} (already correct)`)}
+            >
+              <span className="font-mono">{no}</span>
+            </span>,
+          );
+          last = hit.end;
+          continue;
+        }
         const letter = sess.answers[String(no)];
         const qItem = secQs.find((x) => x.no === no);
         const word = letter && qItem ? qItem.o[letter.charCodeAt(0) - 65] || '' : '';
@@ -1138,7 +1339,7 @@ export const EnglishView: React.FC<{
         const activeCls = isCurrent ? ' active-blank' : '';
         parts.push(
           <button
-            key={`${no}-${m.index}`}
+            key={`${no}-${hit.start}`}
             type="button"
             data-eng-blank={no}
             onClick={() => {
@@ -1164,7 +1365,7 @@ export const EnglishView: React.FC<{
             )}
           </button>,
         );
-        last = m.index + m[0].length;
+        last = hit.end;
       }
       if (last < psg.length) {
         parts.push(applyPassageAnnotations(psg.slice(last), curHighlights, `c-end`));
@@ -1996,7 +2197,10 @@ export const EnglishView: React.FC<{
             <div className="flex items-center gap-1.5 flex-shrink-0">
               <button
                 type="button"
-                onClick={() => setWordLookup({ word: manualLookupInput || '', loading: false, data: null })}
+                onClick={() => {
+                  lookupReqSeqRef.current += 1;
+                  setWordLookup({ word: '', loading: false, data: null });
+                }}
                 className="px-2 py-0.5 rounded-md bg-surface border border-accent/30 text-accent text-[11px] font-medium cursor-pointer"
               >
                 {bi('手动输入', 'Type')}

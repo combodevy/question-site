@@ -82,6 +82,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const { bi } = useBi();
   const { confirm, pushToast, autoNextOnCorrect, setAutoNextOnCorrect } = useUiStore();
   const {
+    sessionId,
     queue,
     idx,
     answers,
@@ -147,7 +148,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
       setMultiDraft(new Set());
     }
     setPsgOpenMobile(false);
-  }, [q?.id, clearAutoNext]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q?.id, sessionId, clearAutoNext]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const goToIndex = useCallback(
     (nextIdx: number) => {
@@ -160,6 +161,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const handleFinishSession = useCallback(async () => {
     clearAutoNext();
     const st = useQuizStore.getState();
+    const capturedUid = st.userId;
+    const capturedSessionId = st.sessionId;
     const unanswered = st.queue.filter((item) => !st.answers[item.id]?.answered);
     if (unanswered.length > 0 && st.queue.length > 0) {
       const ok = await confirm({
@@ -171,18 +174,26 @@ export const QuizView: React.FC<QuizViewProps> = ({
         confirmText: bi('仍然结算', 'Finish Now'),
         cancelText: bi('去补答', 'Keep Answering'),
       });
+      const after = useQuizStore.getState();
+      if (!after.active || after.userId !== capturedUid || after.sessionId !== capturedSessionId) {
+        return;
+      }
       if (!ok) {
         const nextUnanswered = findNextUnansweredIndex(
-          st.queue,
+          after.queue,
           (item) => item.id,
-          st.answers,
-          st.idx,
+          after.answers,
+          after.idx,
         );
-        if (nextUnanswered !== -1 && nextUnanswered !== st.idx) {
-          st.setIndex(nextUnanswered);
+        if (nextUnanswered !== -1 && nextUnanswered !== after.idx) {
+          after.setIndex(nextUnanswered);
         }
         return;
       }
+    }
+    const latest = useQuizStore.getState();
+    if (!latest.active || latest.userId !== capturedUid || latest.sessionId !== capturedSessionId) {
+      return;
     }
     finishSession();
   }, [clearAutoNext, finishSession, confirm, bi]);
@@ -338,7 +349,16 @@ export const QuizView: React.FC<QuizViewProps> = ({
     const capturedAttemptSeq = snap.attemptSeq[targetQ.id] || 0;
 
     void (async () => {
-      const outcome = await applySelfOverride(targetQ.id, markCorrect);
+      let outcome: Awaited<ReturnType<typeof applySelfOverride>>;
+      try {
+        outcome = await applySelfOverride(targetQ.id, markCorrect);
+      } catch {
+        pushToast(
+          bi('改判同步失败，请稍后重试', 'Failed to apply override, please try again'),
+          'error',
+        );
+        return;
+      }
       if (outcome === 'stale') {
         return;
       }
@@ -390,6 +410,9 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
   const handleExit = async () => {
     clearAutoNext();
+    const st = useQuizStore.getState();
+    const capturedUid = st.userId;
+    const capturedSessionId = st.sessionId;
     const answeredCount = Object.values(answers).filter((a) => a.answered).length;
     if (!finished && answeredCount < queue.length && answeredCount > 0) {
       const ok = await confirm({
@@ -399,7 +422,14 @@ export const QuizView: React.FC<QuizViewProps> = ({
           `Completed ${answeredCount}/${queue.length}. Answered items are already saved. Exit now?`,
         ),
       });
-      if (!ok) return;
+      const after = useQuizStore.getState();
+      if (!ok || !after.active || after.userId !== capturedUid || after.sessionId !== capturedSessionId) {
+        return;
+      }
+    }
+    const latest = useQuizStore.getState();
+    if (!latest.active || latest.userId !== capturedUid || latest.sessionId !== capturedSessionId) {
+      return;
     }
     exitSession();
   };
@@ -809,7 +839,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
                           setDraft(q.id, serializeFillDraftValues(next, fillBlankCount));
                         }}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !isAnswered) {
+                          if (
+                            e.key === 'Enter' &&
+                            !isAnswered &&
+                            !e.nativeEvent.isComposing &&
+                            e.keyCode !== 229
+                          ) {
                             e.preventDefault();
                             if (blankIdx < fillBlankCount - 1) {
                               fillInputRefs.current[blankIdx + 1]?.focus();

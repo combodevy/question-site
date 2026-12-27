@@ -308,11 +308,11 @@ export function parseMediaSegments(text: string, media?: MediaItem[]): MediaSegm
     const item = map.get(key);
     if (!item) continue;
 
-    if (match.index > lastIndex) {
-      segments.push({ kind: 'text', text: str.slice(lastIndex, match.index) });
-    }
-
-    if (item.type === 'table' && typeof item.html === 'string') {
+    if (item.type === 'table') {
+      if (typeof item.html !== 'string') continue;
+      if (match.index > lastIndex) {
+        segments.push({ kind: 'text', text: str.slice(lastIndex, match.index) });
+      }
       segments.push({
         kind: 'table',
         key,
@@ -321,6 +321,9 @@ export function parseMediaSegments(text: string, media?: MediaItem[]): MediaSegm
       });
       lastIndex = match.index + match[0].length;
     } else if ('src' in item && typeof item.src === 'string' && SAFE_IMG_URL_RE.test(item.src)) {
+      if (match.index > lastIndex) {
+        segments.push({ kind: 'text', text: str.slice(lastIndex, match.index) });
+      }
       segments.push({
         kind: 'img',
         key,

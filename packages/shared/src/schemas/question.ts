@@ -351,11 +351,15 @@ export function normalizeQuestion(
     const chap = isSafeKey(rawChap) ? rawChap : defaultChap;
     const id = typeof r.id === 'string' && r.id.trim() ? r.id : crypto.randomUUID();
     const d =
-        (typeof r.d === 'string' && r.d) ||
-        (typeof r.desc === 'string' && r.desc) ||
-        (typeof r.analysis === 'string' && r.analysis) ||
-        (typeof r.explanation === 'string' && r.explanation) ||
-        '';
+        typeof r.d === 'string'
+            ? r.d
+            : typeof r.desc === 'string'
+              ? r.desc
+              : typeof r.analysis === 'string'
+                ? r.analysis
+                : typeof r.explanation === 'string'
+                  ? r.explanation
+                  : '';
 
     const out: Question = {
         id,
@@ -563,11 +567,15 @@ export function validateStrictQuestion(
     }
 
     const d =
-        (typeof r.d === 'string' && r.d) ||
-        (typeof r.desc === 'string' && r.desc) ||
-        (typeof r.analysis === 'string' && r.analysis) ||
-        (typeof r.explanation === 'string' && r.explanation) ||
-        '';
+        typeof r.d === 'string'
+            ? r.d
+            : typeof r.desc === 'string'
+              ? r.desc
+              : typeof r.analysis === 'string'
+                ? r.analysis
+                : typeof r.explanation === 'string'
+                  ? r.explanation
+                  : '';
 
     const candidate: Question = {
         id: rawId || crypto.randomUUID(),

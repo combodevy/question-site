@@ -16,7 +16,9 @@ export function parseJwtSub(
     if (parts.length !== 3) return null;
     const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
     const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
-    const json = JSON.parse(atob(padded)) as { sub?: string; username?: string; role?: string };
+    const bytes = Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+    const jsonStr = new TextDecoder().decode(bytes);
+    const json = JSON.parse(jsonStr) as { sub?: string; username?: string; role?: string };
     if (!json.sub || !json.username) return null;
     return { id: json.sub, username: json.username, isAdmin: json.role === 'admin' };
   } catch {
@@ -126,6 +128,19 @@ async function refreshAccessToken(failedToken: string | null): Promise<Refreshed
         user?: { id: string; username: string; isAdmin?: boolean };
       } | null;
       if (res.ok && data?.ok && data.token) {
+        const latestStored = getStoredToken();
+        if (latestStored !== failedToken) {
+          if (latestStored) {
+            const claims = parseJwtSub(latestStored);
+            if (claims) {
+              return {
+                token: latestStored,
+                user: { id: claims.id, username: claims.username, isAdmin: claims.isAdmin },
+              };
+            }
+          }
+          return null;
+        }
         setStoredToken(data.token);
         return { token: data.token, user: data.user };
       }
@@ -407,7 +422,7 @@ export const authApi = {
       body: { userId },
       skipAuth: true,
     }),
-  me: () => apiFetch<AuthMeResponse>('/api/auth/me'),
+  me: (expectedUserId?: string) => apiFetch<AuthMeResponse>('/api/auth/me', { expectedUserId }),
   changePassword: (oldPassword: string, newPassword: string) =>
     apiFetch<{ ok: true; token: string }>('/api/auth/change-password', {
       method: 'POST',
@@ -436,11 +451,18 @@ export const syncApi = {
     apiFetch<{ ok: true; backups: BackupSummary[] }>(
       type ? `/api/user-backups?type=${type}` : '/api/user-backups',
     ),
-  getBackup: (id: number) => apiFetch<BackupDetail>(`/api/user-backups?id=${id}`),
-  createBackup: (type: 'bank' | 'history', payload: unknown, protectId?: number) =>
+  getBackup: (id: number, expectedUserId?: string) =>
+    apiFetch<BackupDetail>(`/api/user-backups?id=${id}`, { expectedUserId }),
+  createBackup: (
+    type: 'bank' | 'history',
+    payload: unknown,
+    protectId?: number,
+    expectedUserId?: string,
+  ) =>
     apiFetch<{ ok: true; id?: number }>('/api/user-backups', {
       method: 'POST',
       body: { type, payload, ...(typeof protectId === 'number' ? { protectId } : {}) },
+      expectedUserId,
     }),
   reportClientError: (message: string, stack: string, page: string) =>
     apiFetch<{ ok: true }>('/api/client-errors', {

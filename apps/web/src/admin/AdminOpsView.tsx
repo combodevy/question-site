@@ -10,7 +10,7 @@ import {
   Server,
   Terminal,
 } from 'lucide-react';
-import { adminApi, type ServerOpsMetrics } from '@/lib/api';
+import { ApiError, adminApi, type ServerOpsMetrics } from '@/lib/api';
 import { useUiStore } from '@/store/useUiStore';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -29,9 +29,11 @@ export const AdminOpsView: React.FC = () => {
   const [logTab, setLogTab] = useState<'journal' | 'nginx'>('journal');
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [pollError, setPollError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const loadingRef = useRef(false);
+  const busyActionRef = useRef(false);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -51,9 +53,19 @@ export const AdminOpsView: React.FC = () => {
         if (!mountedRef.current) return;
         setStats(sRes.stats);
         setMetrics(mRes.metrics);
+        setPollError(null);
       } catch (e) {
-        if (mountedRef.current && !silent) {
-          pushToast(e instanceof Error ? e.message : String(e), 'error');
+        if (!mountedRef.current) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+          setAutoRefresh(false);
+          setPollError(`鉴权失败 (${e.status})：${msg}，已暂停自动刷新`);
+          pushToast(`运维监控鉴权失败 (${e.status})，已暂停自动刷新`, 'error');
+        } else {
+          setPollError(`数据刷新失败：${msg}`);
+          if (!silent) {
+            pushToast(msg, 'error');
+          }
         }
       } finally {
         loadingRef.current = false;
@@ -74,6 +86,7 @@ export const AdminOpsView: React.FC = () => {
   }, [autoRefresh, loadAll]);
 
   const handleAction = async (action: 'backup' | 'restart-api') => {
+    if (busyActionRef.current || busyAction) return;
     const ok = await confirm({
       title: action === 'backup' ? '执行热备份' : '重启 API 服务',
       message:
@@ -82,10 +95,12 @@ export const AdminOpsView: React.FC = () => {
           : '确认重启 question-site-api 服务？通常 1–2 秒内恢复响应。',
       danger: action === 'restart-api',
     });
-    if (!ok) return;
+    if (!ok || !mountedRef.current || busyActionRef.current) return;
+    busyActionRef.current = true;
     setBusyAction(action);
     try {
       const res = await adminApi.opsAction(action);
+      if (!mountedRef.current) return;
       pushToast(res.message || '操作完成', 'success');
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
       retryTimerRef.current = setTimeout(() => {
@@ -93,8 +108,11 @@ export const AdminOpsView: React.FC = () => {
         void loadAll(true);
       }, action === 'restart-api' ? 1800 : 300);
     } catch (e) {
-      pushToast(e instanceof Error ? e.message : String(e), 'error');
+      if (mountedRef.current) {
+        pushToast(e instanceof Error ? e.message : String(e), 'error');
+      }
     } finally {
+      busyActionRef.current = false;
       if (mountedRef.current) setBusyAction(null);
     }
   };
@@ -126,6 +144,7 @@ export const AdminOpsView: React.FC = () => {
             size="sm"
             variant="outline"
             loading={busyAction === 'backup'}
+            disabled={Boolean(busyAction)}
             onClick={() => void handleAction('backup')}
           >
             <Archive className="w-3.5 h-3.5" />
@@ -135,6 +154,7 @@ export const AdminOpsView: React.FC = () => {
             size="sm"
             variant="danger"
             loading={busyAction === 'restart-api'}
+            disabled={Boolean(busyAction)}
             onClick={() => void handleAction('restart-api')}
           >
             <RotateCw className="w-3.5 h-3.5" />
@@ -142,6 +162,15 @@ export const AdminOpsView: React.FC = () => {
           </Button>
         </div>
       </div>
+
+      {pollError && (
+        <div className="p-3 rounded-xl border border-red-500/40 bg-red-500/10 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+          <span>{pollError}</span>
+          <Button size="sm" variant="outline" onClick={() => void loadAll(false)}>
+            立即重试
+          </Button>
+        </div>
+      )}
 
       {/* Platform KPIs */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">

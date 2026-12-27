@@ -246,6 +246,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       d: explanation.trim(),
       ...(question?.media ? { media: question.media } : {}),
       ...(psg.trim() ? { psg: psg.trim() } : {}),
+      ...(typeof question?.selfCheck === 'boolean' ? { selfCheck: question.selfCheck } : {}),
       _editedAt: Date.now(),
     };
 
@@ -264,6 +265,10 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       } else {
         onClose();
       }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setErr(bi(`保存失败：${msg}`, `Save failed: ${msg}`));
+      pushToast(bi(`保存失败：${msg}`, `Save failed: ${msg}`), 'error');
     } finally {
       setSaving(false);
     }
@@ -277,9 +282,14 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       danger: true,
     });
     if (!ok) return;
-    await getSyncEngine()?.softDeleteQuestions([question.id]);
-    pushToast(bi('已移入回收站', 'Moved to Trash'), 'info');
-    onClose();
+    try {
+      await getSyncEngine()?.softDeleteQuestions([question.id]);
+      pushToast(bi('已移入回收站', 'Moved to Trash'), 'info');
+      onClose();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      pushToast(bi(`操作失败：${msg}`, `Action failed: ${msg}`), 'error');
+    }
   };
 
   const availableChaps = chaptersBySubject.get(sub.trim()) || [];

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { adminApi, type SyncLogEntry } from '@/lib/api';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
@@ -15,23 +15,40 @@ export const AdminLogsView: React.FC = () => {
     readSelectMemory('admin_logs_status', 'all', ['all', 'success', 'conflict', 'client-error']),
   );
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const reqSeqRef = useRef(0);
 
-  const load = async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const load = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await adminApi.systemLogs();
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setLogs(res.logs);
     } catch (e) {
-      pushToast(e instanceof Error ? e.message : String(e), 'error');
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      const msg = e instanceof Error ? e.message : String(e);
+      setLoadError(msg);
+      pushToast(msg, 'error');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
-  };
+  }, [pushToast]);
 
   useEffect(() => {
     void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [load]);
 
   const filtered = filter === 'all' ? logs : logs.filter((l) => l.status === filter);
 
@@ -67,6 +84,12 @@ export const AdminLogsView: React.FC = () => {
         </div>
       </div>
 
+      {loadError && (
+        <div className="p-3 rounded-xl border border-red-500/40 bg-red-500/10 text-xs text-red-700 dark:text-red-300">
+          日志加载失败：{loadError}
+        </div>
+      )}
+
       <Card padding="none" className="overflow-hidden">
         <div className="divide-y divide-line">
           {filtered.map((l) => (
@@ -96,6 +119,11 @@ export const AdminLogsView: React.FC = () => {
               )}
             </div>
           ))}
+          {!loading && filtered.length === 0 && (
+            <div className="p-8 text-center text-xs text-ink-muted">
+              {logs.length === 0 ? '暂无审计日志记录' : `当前筛选状态 (${filter}) 下无匹配日志`}
+            </div>
+          )}
         </div>
       </Card>
     </div>

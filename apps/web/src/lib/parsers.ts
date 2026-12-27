@@ -26,6 +26,38 @@ export interface LooseJsonResult {
   diag?: JsonSyntaxDiag;
 }
 
+function stripTrailingCommasOutsideStrings(src: string): string {
+  let out = '';
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inStr) {
+      out += ch;
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < src.length && (src[j] === ' ' || src[j] === '\t' || src[j] === '\r' || src[j] === '\n')) {
+        j++;
+      }
+      if (src[j] === '}' || src[j] === ']') {
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function tryAutoRepairJson(raw: string): string {
   let out = '';
   let inStr = false;
@@ -58,7 +90,7 @@ function tryAutoRepairJson(raw: string): string {
     }
     out += ch;
   }
-  return out.replace(/,(\s*[}\]])/g, '$1');
+  return stripTrailingCommasOutsideStrings(out);
 }
 
 function buildJsonSyntaxDiag(src: string, err: unknown): JsonSyntaxDiag {
@@ -779,7 +811,8 @@ export function parsePlainTextQuestions(
     const opts: string[] = [];
     const stemParts: string[] = [];
 
-    for (const l of bLines) {
+    for (let li = 0; li < bLines.length; li++) {
+      const l = bLines[li];
       const ansMatch = l.match(/^(?:【?答案】?|参考答案|正确答案|Answer)\s*[:：]?\s*(.+)$/i);
       if (ansMatch) {
         answer = ansMatch[1].trim();
@@ -792,10 +825,23 @@ export function parsePlainTextQuestions(
         inAnswer = false;
         continue;
       }
-      const optMatch = l.match(/^([A-P])[.．、)\）\s]\s*(.+)$/);
-      if (optMatch && !inAnswer) {
-        opts.push(optMatch[2].trim());
+      const punctOptMatch = l.match(/^([A-P])[.．、)\）]\s*(.+)$/);
+      if (punctOptMatch && !inAnswer) {
+        opts.push(punctOptMatch[2].trim());
         continue;
+      }
+      if (!inAnswer && !explanation && stemParts.length > 0) {
+        const spaceOptMatch = l.match(/^([A-P])\s+(.+)$/);
+        if (spaceOptMatch) {
+          const expectedLetter = String.fromCharCode(65 + opts.length);
+          const nextLine = bLines[li + 1] || '';
+          const canStartOptions =
+            opts.length > 0 || /^B\s+\S/.test(nextLine);
+          if (spaceOptMatch[1] === expectedLetter && canStartOptions) {
+            opts.push(spaceOptMatch[2].trim());
+            continue;
+          }
+        }
       }
       if (!opts.length && !answer && !explanation) {
         stemParts.push(l);

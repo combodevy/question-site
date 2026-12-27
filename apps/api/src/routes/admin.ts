@@ -7,6 +7,7 @@ import {
     countDueQuestions,
     normalizeQuestion,
     questionFingerprint,
+    type Question,
     validateStrictQuestion,
 } from '@qs/shared';
 import {
@@ -619,7 +620,11 @@ export function createAdminRouter(): Hono<AppEnv> {
             return c.json({ error: 'Invalid payload: questions array is required' }, 400);
         }
 
-        const safeName = bankName || 'Global Broadcast Bank';
+        const safeName = (
+            typeof bankName === 'string' && bankName.trim()
+                ? bankName.trim()
+                : 'Global Broadcast Bank'
+        ).slice(0, 200);
         let targetUserIds: string[] = [];
 
         if (target === 'user') {
@@ -665,17 +670,53 @@ export function createAdminRouter(): Hono<AppEnv> {
             );
         }
 
-        const template = questions
-            .map((raw) => {
-                if (!raw || typeof raw !== 'object') return null;
-                const copy = { ...(raw as Record<string, unknown>) };
-                const sub = copy.sub == null ? '' : String(copy.sub);
-                const chap = copy.chap == null ? '' : String(copy.chap);
-                copy.sub = !sub.trim() || sub.toLowerCase().includes('default') ? safeName : sub;
-                copy.chap = !chap.trim() || chap.toLowerCase().includes('chapter 1') ? 'Imported' : chap;
-                return normalizeQuestion(copy);
-            })
-            .filter((q): q is NonNullable<ReturnType<typeof normalizeQuestion>> => q !== null);
+        const template: Question[] = [];
+        for (let idx = 0; idx < questions.length; idx += 1) {
+            const raw = questions[idx];
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+                return c.json(
+                    {
+                        error: `第 ${idx + 1} 题校验失败：题目条目必须是有效的 JSON 对象`,
+                        code: 'INVALID_QUESTION',
+                        index: idx,
+                    },
+                    400
+                );
+            }
+            const copy = { ...(raw as Record<string, unknown>) };
+            const rawSub =
+                (typeof copy.sub === 'string' && copy.sub.trim()) ||
+                (typeof copy.subject === 'string' && copy.subject.trim()) ||
+                '';
+            const rawChap =
+                (typeof copy.chap === 'string' && copy.chap.trim()) ||
+                (typeof copy.chapter === 'string' && copy.chapter.trim()) ||
+                '';
+            const subIsPlaceholder = !rawSub || /^default$/i.test(rawSub);
+            const chapIsPlaceholder = !rawChap || /^chapter\s*1$/i.test(rawChap);
+            copy.sub = subIsPlaceholder ? safeName : rawSub;
+            copy.chap = chapIsPlaceholder ? 'Imported' : rawChap;
+            if ('subject' in copy && subIsPlaceholder) copy.subject = copy.sub;
+            if ('chapter' in copy && chapIsPlaceholder) copy.chapter = copy.chap;
+
+            const checked = validateStrictQuestion(copy, {
+                requireId: false,
+                strictLabels: true,
+                defaultSub: safeName,
+                defaultChap: 'Imported',
+            });
+            if (!checked.ok) {
+                return c.json(
+                    {
+                        error: `第 ${idx + 1} 题校验失败：${checked.error}`,
+                        code: 'INVALID_QUESTION',
+                        index: idx,
+                    },
+                    400
+                );
+            }
+            template.push(checked.question);
+        }
 
         let successCount = 0;
         let failCount = 0;
@@ -914,8 +955,15 @@ export function createAdminRouter(): Hono<AppEnv> {
 
         const { userId: targetUid, setId, name, questions, expectedVersion, explicitDeleteIds } =
             body;
-        if (!targetUid || !setId || !name || !Array.isArray(questions)) {
+        if (!targetUid || !setId || typeof name !== 'string' || !Array.isArray(questions)) {
             return c.json({ error: 'Missing required parameters' }, 400);
+        }
+        const trimmedName = name.trim();
+        if (!trimmedName || trimmedName.length > 200) {
+            return c.json(
+                { error: '题库名称不能为空且不能超过 200 字符', code: 'INVALID_BANK_NAME' },
+                400
+            );
         }
 
         if (explicitDeleteIds !== undefined && !Array.isArray(explicitDeleteIds)) {
@@ -1000,11 +1048,17 @@ export function createAdminRouter(): Hono<AppEnv> {
                 };
             }
 
-            const existingActive = rawDb
-                .prepare(
-                    'SELECT id FROM v2_questions WHERE user_id = ? AND deleted_at IS NULL AND purged = 0'
-                )
-                .all(targetUid) as Array<{ id: string }>;
+            const existingAllRows = rawDb
+                .prepare('SELECT * FROM v2_questions WHERE user_id = ?')
+                .all(targetUid) as V2QuestionRow[];
+            const existingById = new Map<string, V2QuestionRow>();
+            const existingActive: Array<{ id: string }> = [];
+            for (const row of existingAllRows) {
+                existingById.set(row.id, row);
+                if (row.deleted_at === null && row.purged === 0) {
+                    existingActive.push({ id: row.id });
+                }
+            }
 
             if (validatedQuestions.length === 0 && deleteIdSet.size === 0 && existingActive.length > 0) {
                 return {
@@ -1036,6 +1090,11 @@ export function createAdminRouter(): Hono<AppEnv> {
                     edited_at = excluded.edited_at,
                     version = v2_questions.version + 1,
                     deleted_at = NULL,
+                    deleted_by = NULL,
+                    delete_reason = NULL,
+                    original_sub = NULL,
+                    original_chap = NULL,
+                    was_starred = 0,
                     purged = 0,
                     updated_at = excluded.updated_at,
                     sync_seq = excluded.sync_seq`
@@ -1044,6 +1103,30 @@ export function createAdminRouter(): Hono<AppEnv> {
             const keptIds = new Set<string>();
             for (const q of validatedQuestions) {
                 keptIds.add(q.id);
+                const nextOptionsJson = JSON.stringify(q.o || []);
+                const nextMediaJson = q.media ? JSON.stringify(q.media) : null;
+                const nextPsg = q.psg ?? null;
+                const nextSelfCheck =
+                    typeof q.selfCheck === 'boolean' ? (q.selfCheck ? 1 : 0) : null;
+                const nextEditedAt = typeof q._editedAt === 'number' ? q._editedAt : null;
+
+                const prev = existingById.get(q.id);
+                const isUnchanged =
+                    prev !== undefined &&
+                    prev.purged === 0 &&
+                    prev.deleted_at === null &&
+                    prev.sub === q.sub &&
+                    prev.chap === q.chap &&
+                    prev.type === q.type &&
+                    prev.q === q.q &&
+                    prev.options_json === nextOptionsJson &&
+                    prev.a === q.a &&
+                    prev.d === (q.d || '') &&
+                    prev.media_json === nextMediaJson &&
+                    prev.psg === nextPsg &&
+                    prev.self_check === nextSelfCheck;
+                if (isUnchanged) continue;
+
                 upsertQ.run(
                     targetUid,
                     q.id,
@@ -1051,13 +1134,13 @@ export function createAdminRouter(): Hono<AppEnv> {
                     q.chap,
                     q.type,
                     q.q,
-                    JSON.stringify(q.o || []),
+                    nextOptionsJson,
                     q.a,
                     q.d || '',
-                    q.media ? JSON.stringify(q.media) : null,
-                    q.psg ?? null,
-                    typeof q.selfCheck === 'boolean' ? (q.selfCheck ? 1 : 0) : null,
-                    typeof q._editedAt === 'number' ? q._editedAt : null,
+                    nextMediaJson,
+                    nextPsg,
+                    nextSelfCheck,
+                    nextEditedAt,
                     now,
                     nextSeq
                 );
@@ -1085,7 +1168,7 @@ export function createAdminRouter(): Hono<AppEnv> {
                 .prepare(
                     'UPDATE v2_user_sync_meta SET bank_name = ?, version = ?, sync_seq = ?, updated_at = ? WHERE user_id = ?'
                 )
-                .run(name, nextVersion, nextSeq, now, targetUid);
+                .run(trimmedName, nextVersion, nextSeq, now, targetUid);
 
             return { status: 200 as const, version: nextVersion, syncSeq: nextSeq };
         })();

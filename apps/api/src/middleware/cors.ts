@@ -38,7 +38,6 @@ export function securityAndCorsMiddleware(): MiddlewareHandler<AppEnv> {
             'Content-Type, Content-Encoding, Authorization, If-None-Match'
         );
         c.header('Access-Control-Expose-Headers', 'ETag');
-        c.header('Access-Control-Allow-Credentials', 'true');
         c.header('Access-Control-Max-Age', '86400');
         c.header('Vary', 'Origin');
         c.header('X-Content-Type-Options', 'nosniff');
@@ -47,6 +46,7 @@ export function securityAndCorsMiddleware(): MiddlewareHandler<AppEnv> {
 
         if (isOriginAllowed(requestOrigin, config)) {
             c.header('Access-Control-Allow-Origin', requestOrigin);
+            c.header('Access-Control-Allow-Credentials', 'true');
         } else if (!requestOrigin) {
             c.header('Access-Control-Allow-Origin', '*');
         }

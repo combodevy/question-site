@@ -8,7 +8,10 @@ import {
 import { MAX_JSON_BYTES, readJsonBody } from '../lib/crypto.js';
 import { rowToCanonicalQuestion, type V2QuestionRow } from '../lib/v2-helpers.js';
 import { requireAuth } from '../middleware/auth.js';
+import { checkRateLimit } from '../middleware/rate-limit.js';
 import type { AppEnv } from '../types.js';
+
+const MAX_PUSH_HISTORY_ENTRIES = 5000;
 
 interface LabMetaRow {
     user_id: string;
@@ -48,6 +51,10 @@ export function createLabSyncRouter(): Hono<AppEnv> {
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
 
+        if (!checkRateLimit('lab-sync-push:' + authUser.id, 120, 60 * 1000).ok) {
+            return c.json({ error: '同步过于频繁，请稍后再试' }, 429);
+        }
+
         const body = await readJsonBody<Record<string, unknown>>(c.req.raw, MAX_JSON_BYTES);
         if (!body) return c.json({ error: '无效的 JSON 请求体或体积超限' }, 400);
 
@@ -60,6 +67,20 @@ export function createLabSyncRouter(): Hono<AppEnv> {
         }
 
         const { mutations } = parsed.data;
+        let totalHistoryEntries = 0;
+        for (const m of mutations) {
+            if (m.op === 'lab_append_history') {
+                totalHistoryEntries += m.entries.length;
+                if (totalHistoryEntries > MAX_PUSH_HISTORY_ENTRIES) {
+                    return c.json(
+                        {
+                            error: `单次同步精练记录数超过上限（${MAX_PUSH_HISTORY_ENTRIES} 条），请分批提交`,
+                        },
+                        400
+                    );
+                }
+            }
+        }
         const now = Date.now();
 
         const txResult = rawDb.transaction(() => {

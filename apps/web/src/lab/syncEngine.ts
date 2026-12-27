@@ -68,6 +68,7 @@ export class LabSyncEngine {
   private inFlightSync: Promise<boolean> | null = null;
   private lastPullAt = 0;
   private destroyed = false;
+  private writesPaused = false;
   private channel: BroadcastChannel | null = null;
 
   private onOnlineBound = () => {
@@ -155,8 +156,26 @@ export class LabSyncEngine {
     }
   }
 
+  pauseWrites(): void {
+    this.writesPaused = true;
+    if (this.syncTimer) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+  }
+
+  resumeWrites(): void {
+    this.writesPaused = false;
+  }
+
+  private assertWritable(): void {
+    if (this.destroyed || this.writesPaused) {
+      throw new Error('精练同步引擎已暂停写入，请稍后重试');
+    }
+  }
+
   private schedulePush(): void {
-    if (this.destroyed) return;
+    if (this.destroyed || this.writesPaused) return;
     if (this.syncTimer) clearTimeout(this.syncTimer);
     this.syncTimer = setTimeout(() => {
       this.syncTimer = null;
@@ -165,6 +184,7 @@ export class LabSyncEngine {
   }
 
   private async enqueueAndNotify(mutations: LabSyncMutation[]): Promise<void> {
+    this.assertWritable();
     if (mutations.length > 0) {
       const now = Date.now();
       const rows: LabOutboxEntry[] = mutations.map((m) => ({
@@ -235,8 +255,12 @@ export class LabSyncEngine {
   async discardQuarantinedOp(
     opId: string,
   ): Promise<{ ok: boolean; removed: boolean; error?: string }> {
-    if (this.destroyed) {
-      return { ok: false, removed: false, error: '精练同步引擎已停止' };
+    if (this.destroyed || this.writesPaused) {
+      return {
+        ok: false,
+        removed: false,
+        error: this.writesPaused ? '精练同步引擎已暂停写入，请稍后重试' : '精练同步引擎已停止',
+      };
     }
     try {
       let removed = false;
@@ -311,6 +335,7 @@ export class LabSyncEngine {
     const depSet = new Set(depIds);
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      const joinedExisting = Boolean(this.inFlightSync);
       const ok = await this.syncNow(opts?.quiet ? { quiet: true } : undefined);
       if (this.destroyed) {
         return {
@@ -340,7 +365,7 @@ export class LabSyncEngine {
         };
       }
       if (stillInOutboxAll === 0) break;
-      if (!ok) break;
+      if (!ok && !joinedExisting) break;
       // Earlier in-flight sync completed its pull without pushing these new opIds -> run one fresh round
     }
 
@@ -406,8 +431,14 @@ export class LabSyncEngine {
    * - Waits via `syncAndConfirmOps(newOpIds)` so an in-flight pull never causes premature success (Round-7 P2).
    */
   async splitAndRetryQuarantinedOp(opId: string): Promise<LabSplitRetryResult> {
-    if (this.destroyed) {
-      return { status: 'failed', confirmedCount: 0, pendingCount: 0, quarantinedCount: 0 };
+    if (this.destroyed || this.writesPaused) {
+      return {
+        status: 'failed',
+        confirmedCount: 0,
+        pendingCount: 0,
+        quarantinedCount: 0,
+        ...(this.writesPaused ? { error: '精练同步引擎已暂停写入，请稍后重试' } : {}),
+      };
     }
     // Round-9 P2: Wait for any in-flight sync round to settle before reordering/rebinding
     // outbox and quarantine records so an active push never races with our transaction.
@@ -654,6 +685,7 @@ export class LabSyncEngine {
   }
 
   async appendHistory(entries: LabHistoryEntry[]): Promise<void> {
+    this.assertWritable();
     if (!entries.length) return;
     const now = Date.now();
     let maxT = 0;
@@ -693,6 +725,7 @@ export class LabSyncEngine {
       expectedAnsweredAt?: number;
     },
   ): Promise<{ ok: boolean; reason?: 'not_found' | 'target_mismatch' }> {
+    this.assertWritable();
     if (!rid) return { ok: false, reason: 'not_found' };
     const now = Date.now();
     let outcome: { ok: boolean; reason?: 'not_found' | 'target_mismatch' } = {
@@ -763,6 +796,7 @@ export class LabSyncEngine {
   }
 
   async clearHistory(): Promise<void> {
+    this.assertWritable();
     const now = Date.now();
     await this.db.transaction(
       'rw',
@@ -790,6 +824,7 @@ export class LabSyncEngine {
     questionId: string,
     patch: { starred?: boolean; mistakeHidden?: boolean },
   ): Promise<void> {
+    this.assertWritable();
     const now = Date.now();
     await this.db.transaction('rw', this.db.flags, this.db.outbox, async () => {
       const existing = await this.db.flags.get(questionId);
@@ -817,6 +852,7 @@ export class LabSyncEngine {
   }
 
   async restoreHiddenMistakes(): Promise<void> {
+    this.assertWritable();
     const now = Date.now();
     await this.db.transaction('rw', this.db.flags, this.db.outbox, async () => {
       const hidden = await this.db.flags.filter((f) => f.mistakeHidden).toArray();
@@ -832,6 +868,7 @@ export class LabSyncEngine {
   }
 
   async updateSettings(next: LabSettings): Promise<void> {
+    this.assertWritable();
     const clean = parseLabSettings(next);
     await this.db.meta.put({ key: 'settings', value: clean });
     await this.enqueueAndNotify([
@@ -1045,10 +1082,34 @@ export class LabSyncEngine {
           let hasPendingClearHistory = false;
           let hasPendingRestoreHidden = false;
           let pendingHistoryEntries: LabHistoryEntry[] = [];
-          const pendingHistoryPatches = new Map<
-            string,
-            { r?: boolean; conf?: LabConfidence; rating?: FsrsRating }
-          >();
+          type PendingHistoryPatch = {
+            r?: boolean;
+            conf?: LabConfidence;
+            rating?: FsrsRating;
+            questionId?: string;
+            answeredAt?: number;
+          };
+          const pendingHistoryPatches = new Map<string, PendingHistoryPatch[]>();
+          const resolveMatchingPatch = (
+            rid: string,
+            questionId: string,
+            answeredAt: number,
+          ): { r?: boolean; conf?: LabConfidence; rating?: FsrsRating } | undefined => {
+            const list = pendingHistoryPatches.get(rid);
+            if (!list || !list.length) return undefined;
+            let merged: { r?: boolean; conf?: LabConfidence; rating?: FsrsRating } | undefined;
+            for (const p of list) {
+              if (p.questionId !== undefined && p.questionId !== questionId) continue;
+              if (p.answeredAt !== undefined && p.answeredAt !== answeredAt) continue;
+              merged = {
+                ...merged,
+                ...(p.r !== undefined ? { r: p.r } : {}),
+                ...(p.conf !== undefined ? { conf: p.conf } : {}),
+                ...(p.rating !== undefined ? { rating: p.rating } : {}),
+              };
+            }
+            return merged;
+          };
           for (const p of stillPending) {
             if (p.mutation.op === 'lab_set_flag') {
               pendingFlagIds.add(p.mutation.questionId);
@@ -1063,13 +1124,15 @@ export class LabSyncEngine {
             } else if (p.mutation.op === 'lab_append_history') {
               pendingHistoryEntries.push(...p.mutation.entries);
             } else if (p.mutation.op === 'lab_update_history') {
-              const prev = pendingHistoryPatches.get(p.mutation.rid) || {};
-              pendingHistoryPatches.set(p.mutation.rid, {
-                ...prev,
+              const list = pendingHistoryPatches.get(p.mutation.rid) || [];
+              list.push({
                 ...(p.mutation.r !== undefined ? { r: p.mutation.r } : {}),
                 ...(p.mutation.conf !== undefined ? { conf: p.mutation.conf } : {}),
                 ...(p.mutation.rating !== undefined ? { rating: p.mutation.rating } : {}),
+                ...(p.mutation.questionId !== undefined ? { questionId: p.mutation.questionId } : {}),
+                ...(p.mutation.answeredAt !== undefined ? { answeredAt: p.mutation.answeredAt } : {}),
               });
+              pendingHistoryPatches.set(p.mutation.rid, list);
             }
           }
 
@@ -1093,7 +1156,7 @@ export class LabSyncEngine {
           if (!hasPendingClearHistory && pull.history.length > 0) {
             await this.db.history.bulkPut(
               pull.history.map((h) => {
-                const patch = pendingHistoryPatches.get(h.rid);
+                const patch = resolveMatchingPatch(h.rid, h.id, h.t);
                 const mergedR = patch?.r !== undefined ? patch.r : h.r;
                 const mergedConf = patch?.conf !== undefined ? patch.conf : h.conf;
                 const mergedRating = patch?.rating !== undefined ? patch.rating : h.rating;
@@ -1117,7 +1180,7 @@ export class LabSyncEngine {
           if (pull.historyResetRequired && pendingHistoryEntries.length > 0) {
             await this.db.history.bulkPut(
               pendingHistoryEntries.map((h) => {
-                const patch = pendingHistoryPatches.get(h.rid);
+                const patch = resolveMatchingPatch(h.rid, h.id, h.t);
                 return patch ? { ...h, ...patch } : h;
               }),
             );

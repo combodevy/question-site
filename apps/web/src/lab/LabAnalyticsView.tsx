@@ -118,6 +118,7 @@ export const LabAnalyticsView: React.FC<LabAnalyticsViewProps> = ({ data, stats 
   const topRiskQuestions = useMemo(() => {
     const list = data.questions
       .filter((q) => {
+        if (stats.hiddenMistakeIds.has(q.id)) return false;
         const card = stats.cardMap.get(q.id);
         return card && (card.isHyperRisk || card.isLuckyGuess || card.wrongCount > 0);
       })
@@ -129,7 +130,7 @@ export const LabAnalyticsView: React.FC<LabAnalyticsViewProps> = ({ data, stats 
       return b.card.wrongCount - a.card.wrongCount || a.card.retrievability - b.card.retrievability;
     });
     return list.slice(0, 8);
-  }, [data.questions, stats.cardMap]);
+  }, [data.questions, stats.cardMap, stats.hiddenMistakeIds]);
 
   if (stats.totalAttempts === 0) {
     return (

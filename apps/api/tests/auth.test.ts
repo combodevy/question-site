@@ -164,6 +164,26 @@ describe('Auth routes & token revocation', () => {
             .get(uid) as { c: number };
         expect(qCnt.c).toBe(0);
         expect((await reqJson(app, '/api/auth/me', { token })).status).toBe(401);
+
+        // 管理员账号不允许自助注销
+        const adminId = crypto.randomUUID();
+        const adminSalt = generateSalt();
+        const adminHash = await hashPassword('AdminPass123!', adminSalt);
+        db.prepare(
+            'INSERT INTO users (id, username, password_hash, salt, token_version) VALUES (?, ?, ?, ?, 1)'
+        ).run(adminId, 'admin', adminHash, adminSalt);
+        const admLogin = await reqJson(app, '/api/auth/login', {
+            method: 'POST',
+            body: { username: 'admin', password: 'AdminPass123!' },
+        });
+        const adminToken = admLogin.json?.token as string;
+        const admDel = await reqJson(app, '/api/auth/delete-account', {
+            method: 'POST',
+            token: adminToken,
+            body: { password: 'AdminPass123!' },
+        });
+        expect(admDel.status).toBe(403);
+        expect((await reqJson(app, '/api/auth/me', { token: adminToken })).status).toBe(200);
     });
 
     it('supports multi-account HttpOnly cookie vault: signup/login accumulation, accounts listing, switching with token rotation, remove, and scoped logout', async () => {

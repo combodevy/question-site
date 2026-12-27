@@ -11,16 +11,23 @@ import {
     type V2QuestionRow,
 } from '../lib/v2-helpers.js';
 import { requireAuth } from '../middleware/auth.js';
-import { clientIp } from '../middleware/rate-limit.js';
+import { checkRateLimit, clientIp } from '../middleware/rate-limit.js';
 import type { AppEnv } from '../types.js';
+
+const MAX_PUSH_HISTORY_ENTRIES = 5000;
 
 export function createSyncV2Router(): Hono<AppEnv> {
     const router = new Hono<AppEnv>();
     router.use('*', requireAuth);
 
     router.post('/push', async (c) => {
+        const config = c.get('config');
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
+
+        if (!checkRateLimit('sync-push:' + authUser.id, 120, 60 * 1000).ok) {
+            return c.json({ error: '同步过于频繁，请稍后再试' }, 429);
+        }
 
         const body = await readJsonBody<Record<string, unknown>>(c.req.raw, MAX_JSON_BYTES);
         if (!body) return c.json({ error: '无效的 JSON 请求体或体积超限' }, 400);
@@ -34,7 +41,21 @@ export function createSyncV2Router(): Hono<AppEnv> {
         }
 
         const { mutations } = parsed.data;
-        const ip = clientIp(c.req.raw);
+        let totalHistoryEntries = 0;
+        for (const m of mutations) {
+            if (m.op === 'append_history') {
+                totalHistoryEntries += m.entries.length;
+                if (totalHistoryEntries > MAX_PUSH_HISTORY_ENTRIES) {
+                    return c.json(
+                        {
+                            error: `单次同步作答记录数超过上限（${MAX_PUSH_HISTORY_ENTRIES} 条），请分批提交`,
+                        },
+                        400
+                    );
+                }
+            }
+        }
+        const ip = clientIp(c.req.raw, { trustCfProxy: config.trustCfProxy });
         const ua = c.req.header('user-agent') || 'unknown';
         const now = Date.now();
 
@@ -77,8 +98,7 @@ export function createSyncV2Router(): Hono<AppEnv> {
                     if (
                         typeof m.baseVersion === 'number' &&
                         existing &&
-                        existing.purged === 0 &&
-                        existing.version !== m.baseVersion
+                        (existing.purged === 1 || existing.version !== m.baseVersion)
                     ) {
                         syncSeq -= 1;
                         results.push({
@@ -86,7 +106,7 @@ export function createSyncV2Router(): Hono<AppEnv> {
                             op: m.op,
                             status: 'conflict',
                             serverVersion: existing.version,
-                            serverDeleted: existing.deleted_at !== null,
+                            serverDeleted: existing.deleted_at !== null || existing.purged === 1,
                             serverQuestion: {
                                 ...rowToCanonicalQuestion(existing),
                                 version: existing.version,
@@ -97,7 +117,7 @@ export function createSyncV2Router(): Hono<AppEnv> {
                                         ? { sub: existing.original_sub, chap: existing.original_chap }
                                         : undefined,
                                 wasStarred: existing.was_starred === 1,
-                                purged: false,
+                                purged: existing.purged === 1,
                                 updatedAt: existing.updated_at,
                                 syncSeq: existing.sync_seq,
                             },
@@ -184,7 +204,12 @@ export function createSyncV2Router(): Hono<AppEnv> {
                             'SELECT starred FROM v2_question_flags WHERE user_id = ? AND question_id = ?'
                         )
                         .get(authUser.id, m.questionId) as { starred: number } | undefined;
-                    const wasStarred = flagRow?.starred === 1 ? 1 : 0;
+                    const alreadyDeleted = existing.deleted_at !== null;
+                    const wasStarred = alreadyDeleted
+                        ? existing.was_starred
+                        : flagRow?.starred === 1
+                          ? 1
+                          : 0;
 
                     rawDb
                         .prepare(
@@ -192,7 +217,8 @@ export function createSyncV2Router(): Hono<AppEnv> {
                              SET deleted_at = ?, deleted_by = ?, delete_reason = ?,
                                  original_sub = COALESCE(original_sub, sub),
                                  original_chap = COALESCE(original_chap, chap),
-                                 was_starred = ?, version = version + 1, updated_at = ?, sync_seq = ?
+                                 was_starred = CASE WHEN deleted_at IS NOT NULL THEN was_starred ELSE ? END,
+                                 version = version + 1, updated_at = ?, sync_seq = ?
                              WHERE user_id = ? AND id = ?`
                         )
                         .run(
@@ -206,7 +232,7 @@ export function createSyncV2Router(): Hono<AppEnv> {
                             m.questionId
                         );
 
-                    if (wasStarred) {
+                    if (!alreadyDeleted && wasStarred) {
                         rawDb
                             .prepare(
                                 `INSERT INTO v2_question_flags (user_id, question_id, starred, mistake_hidden, updated_at, sync_seq)

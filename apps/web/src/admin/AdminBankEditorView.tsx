@@ -10,8 +10,10 @@ import { Badge } from '@/components/ui/Badge';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import {
   computePendingAdminDeletes,
+  isAdminSaveSnapshotCurrent,
   parseRawQuestionsJson,
   reconcileAdminSaveResponse,
+  stripLegacyQuestionsAliases,
   validateQuestionListStrict,
   type AdminSaveSnapshot,
   type LoadedBankContext,
@@ -75,24 +77,38 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
   // Load first 100 users as selector candidates; NEVER silently overwrite an explicit initialUserId
   useEffect(() => {
     let cancelled = false;
-    void adminApi.usersList(1, 100, '').then((r) => {
-      if (cancelled) return;
-      setUsers(r.users);
-      if (initialUserId) {
-        setSelectedUid(initialUserId);
-        return;
-      }
-      const savedUid = readSelectMemory('admin_bank_uid', '');
-      if (savedUid) {
-        setSelectedUid(savedUid);
-      } else if (r.users.length) {
-        setSelectedUid(r.users[0].id);
-      }
-    });
+    void adminApi
+      .usersList(1, 100, '')
+      .then((r) => {
+        if (cancelled) return;
+        setUsers(r.users);
+        if (initialUserId) {
+          setSelectedUid(initialUserId);
+          return;
+        }
+        const savedUid = readSelectMemory('admin_bank_uid', '');
+        const existsInPage = savedUid && r.users.some((u) => u.id === savedUid);
+        const allUsersFetched =
+          typeof r.meta?.total === 'number' && r.meta.total <= r.users.length;
+        if (savedUid && (existsInPage || !allUsersFetched)) {
+          setSelectedUid(savedUid);
+        } else if (r.users.length) {
+          setSelectedUid(r.users[0].id);
+          writeSelectMemory('admin_bank_uid', r.users[0].id);
+        } else {
+          setSelectedUid('');
+          writeSelectMemory('admin_bank_uid', '');
+        }
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        pushToast(`加载用户列表失败：${msg}`, 'error');
+      });
     return () => {
       cancelled = true;
     };
-  }, [initialUserId]);
+  }, [initialUserId, pushToast]);
 
   // If selectedUid is outside the first 100 users, fetch its dossier summary to pin in selector
   useEffect(() => {
@@ -125,13 +141,25 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
           last_device: '-',
         });
       })
-      .catch(() => {
-        if (!cancelled) setPinnedTargetUser(null);
+      .catch((err) => {
+        if (cancelled) return;
+        setPinnedTargetUser(null);
+        // If a remembered admin_bank_uid was deleted (404) and wasn't explicitly passed in, fall back
+        if (
+          err instanceof ApiError &&
+          err.status === 404 &&
+          selectedUid !== initialUserId &&
+          users.length > 0
+        ) {
+          setSelectedUid(users[0].id);
+          writeSelectMemory('admin_bank_uid', users[0].id);
+          pushToast('此前记住的目标用户已不存在，已自动切换至第一位用户', 'info');
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [selectedUid, users]);
+  }, [selectedUid, users, initialUserId, pushToast]);
 
   const loadTargetBank = useCallback(
     async (uid: string) => {
@@ -174,7 +202,9 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
           setLoadingBank(false);
           return;
         }
-        const nextQs = detail.questions || [];
+        // Strip legacy duplicate aliases (stem/options/ans/analysis) from set-details so Raw JSON
+        // edits to canonical fields (e.g. clearing `d: ""`) are never resurrected on save.
+        const nextQs = stripLegacyQuestionsAliases(detail.questions || []);
         const nextCtx: LoadedBankContext = {
           userId: uid,
           setId: detail.bank_info.id,
@@ -374,18 +404,8 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       explicitDeletedIds,
     });
 
-    if (deletesToSend.length > 0) {
-      const targetLabel =
-        userOptions.find((u) => u.value === loadedCtx.userId)?.label || loadedCtx.userId;
-      const okDelete = await confirm({
-        title:
-          payloadQs.length === 0 ? '确认清空目标用户题库' : '确认从云端题库永久移除题目',
-        message: `目标用户：${targetLabel}\n题库名称：${bankName || loadedCtx.bankName || '默认题库'}\n本次保存将永久移除 ${deletesToSend.length} 道已有题目（原共 ${loadedCtx.serverQuestionIds.length} 道，保存后保留 ${payloadQs.length} 道，对应题目的星标也会同步清除）。确认继续吗？`,
-        danger: true,
-      });
-      if (!okDelete) return;
-    }
-
+    // Snapshot editor context & draft revision BEFORE awaiting confirm modal so any user switch,
+    // reload, or concurrent edit while the dialog is open cleanly aborts the stale save.
     const saveSnapshot: AdminSaveSnapshot = {
       userId: loadedCtx.userId,
       setId: loadedCtx.setId,
@@ -394,20 +414,48 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       sentQuestions: payloadQs,
       sentDeleteIds: deletesToSend,
     };
+    const saveExpectedVersion = loadedCtx.version;
+    const saveBankName = bankName || loadedCtx.bankName || '默认题库';
+
+    if (deletesToSend.length > 0) {
+      const targetLabel =
+        userOptions.find((u) => u.value === loadedCtx.userId)?.label || loadedCtx.userId;
+      const okDelete = await confirm({
+        title:
+          payloadQs.length === 0 ? '确认清空目标用户题库' : '确认从云端题库永久移除题目',
+        message: `目标用户：${targetLabel}\n题库名称：${saveBankName}\n本次保存将永久移除 ${deletesToSend.length} 道已有题目（原共 ${loadedCtx.serverQuestionIds.length} 道，保存后保留 ${payloadQs.length} 道，对应题目的星标也会同步清除）。确认继续吗？`,
+        danger: true,
+      });
+      if (!okDelete) return;
+      if (
+        savingRef.current ||
+        !isAdminSaveSnapshotCurrent({
+          snapshot: saveSnapshot,
+          currentLoadSeq: loadSeqRef.current,
+          currentSelectedUid: selectedUidRef.current,
+          currentLoadedCtx: loadedCtxRef.current,
+          currentDraftRev: draftRevRef.current,
+        })
+      ) {
+        pushToast('确认期间题库或草稿已发生变化，已取消本次保存，请核对后重试', 'warning');
+        return;
+      }
+    }
 
     savingRef.current = true;
     setSaving(true);
     setConflictInfo(null);
     try {
       const res = await adminApi.updateUserBank(
-        loadedCtx.userId,
-        loadedCtx.setId,
-        bankName || loadedCtx.bankName || '默认题库',
+        saveSnapshot.userId,
+        saveSnapshot.setId,
+        saveBankName,
         payloadQs,
-        loadedCtx.version,
+        saveExpectedVersion,
         deletesToSend,
       );
-      const nextVersion = typeof res.version === 'number' ? res.version : loadedCtx.version + 1;
+      const nextVersion =
+        typeof res.version === 'number' ? res.version : saveExpectedVersion + 1;
       const reconciled = reconcileAdminSaveResponse({
         snapshot: saveSnapshot,
         currentLoadSeq: loadSeqRef.current,

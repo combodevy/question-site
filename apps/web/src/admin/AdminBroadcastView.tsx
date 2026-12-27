@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FileUp, Send } from 'lucide-react';
+import { AlertTriangle, FileUp, Send } from 'lucide-react';
 import type { Question } from '@qs/shared';
 import { adminApi, type AdminUserRow } from '@/lib/api';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
@@ -18,14 +18,21 @@ import { Badge } from '@/components/ui/Badge';
 export const AdminBroadcastView: React.FC = () => {
   const { confirm, pushToast } = useUiStore();
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
 
   const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const [usersError, setUsersError] = useState<string | null>(null);
   const [target, setTarget] = useState<'all' | 'user' | 'multi'>('all');
   const [singleUid, setSingleUid] = useState(() => readSelectMemory('admin_broadcast_uid', ''));
   const [multiUids, setMultiUids] = useState<Set<string>>(new Set());
   const [bankName, setBankName] = useState('官方推荐题库');
   const [rawInput, setRawInput] = useState('');
   const [parsedQs, setParsedQs] = useState<Question[]>([]);
+  const [previewStale, setPreviewStale] = useState(false);
+  const [parseWarning, setParseWarning] = useState<{
+    ignored: number;
+    sampleReasons: string[];
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [summary, setSummary] = useState<{
     total: number;
@@ -35,65 +42,126 @@ export const AdminBroadcastView: React.FC = () => {
   } | null>(null);
 
   useEffect(() => {
-    void adminApi.usersList(1, 100, '').then((r) => {
-      setUsers(r.users);
-      const saved = readSelectMemory('admin_broadcast_uid', '');
-      if (saved && r.users.some((u) => u.id === saved)) {
-        setSingleUid(saved);
-      } else if (r.users.length) {
-        setSingleUid(r.users[0].id);
-      }
-    });
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void adminApi
+      .usersList(1, 100, '')
+      .then((r) => {
+        if (cancelled) return;
+        setUsersError(null);
+        setUsers(r.users);
+        const saved = readSelectMemory('admin_broadcast_uid', '');
+        if (saved && r.users.some((u) => u.id === saved)) {
+          setSingleUid(saved);
+        } else if (r.users.length) {
+          setSingleUid(r.users[0].id);
+          writeSelectMemory('admin_broadcast_uid', r.users[0].id);
+        } else {
+          setSingleUid('');
+        }
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        setUsersError(msg);
+        pushToast(`加载用户列表失败：${msg}`, 'error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pushToast]);
+
+  const invalidatePreview = () => {
+    setSummary(null);
+    setParseWarning(null);
+    if (parsedQs.length > 0) {
+      setParsedQs([]);
+      setPreviewStale(true);
+    }
+  };
+
+  const applyParseResult = (res: ReturnType<typeof sanitizeImportedBank>) => {
+    setParsedQs(res.questions);
+    setPreviewStale(false);
+    const ignored = res.stats.ignored || 0;
+    if (ignored > 0) {
+      const sampleReasons = res.stats.invalidItems
+        .slice(0, 5)
+        .map((it) => `${it.loc}: ${it.reason}`);
+      setParseWarning({ ignored, sampleReasons });
+      pushToast(`解析完成，已跳过 ${ignored} 道无效题目，请核对预览后再下发`, 'warning');
+    } else {
+      setParseWarning(null);
+    }
+  };
 
   const parseContent = (text: string, kind: 'json' | 'text' = 'json') => {
     setRawInput(text);
     setSummary(null);
     if (kind === 'text') {
       const res = parsePlainTextQuestions(text, bankName || '公共题库', '导入章节');
-      setParsedQs(res.questions);
+      applyParseResult(res);
       return;
     }
     const loose = parseLooseJson(text);
     if (loose.data) {
       const san = sanitizeImportedBank(loose.data, bankName || '公共题库', '导入章节');
-      setParsedQs(san.questions);
+      applyParseResult(san);
     } else {
       // Fall back to plain text heuristic if not JSON
       const res = parsePlainTextQuestions(text, bankName || '公共题库', '导入章节');
-      setParsedQs(res.questions);
+      applyParseResult(res);
     }
   };
 
   const handleFile = async (f: File) => {
+    if (busy) return;
     setBusy(true);
     try {
       const ext = await extractTextFromFile(f);
+      if (!mountedRef.current) return;
       parseContent(ext.text, ext.kind);
       pushToast(`已从 ${f.name} 解析题库`, 'success');
     } catch (e) {
-      pushToast(e instanceof Error ? e.message : String(e), 'error');
+      if (mountedRef.current) pushToast(e instanceof Error ? e.message : String(e), 'error');
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const handlePush = async () => {
+    if (busy) return;
+    if (previewStale) {
+      pushToast('题源或题库名称已修改，请重新点击"解析并预览"后再下发', 'warning');
+      return;
+    }
     if (!parsedQs.length) {
       pushToast('请先解析出至少 1 道有效题目', 'warning');
+      return;
+    }
+    if (target === 'user' && !singleUid) {
+      pushToast('请选择一个接收用户', 'warning');
       return;
     }
     if (target === 'multi' && multiUids.size === 0) {
       pushToast('请至少选择一个目标用户', 'warning');
       return;
     }
+    const modeLabel = target === 'all' ? '全站广播' : target === 'user' ? '定向下发' : '多选下发';
+    const targetDesc =
+      target === 'all' ? '全部用户' : target === 'user' ? '指定用户' : `${multiUids.size} 名用户`;
     const ok = await confirm({
-      title: '确认广播题库',
-      message: `即将向 ${
-        target === 'all' ? '全部用户' : target === 'user' ? '指定用户' : `${multiUids.size} 名用户`
-      } 下发 ${parsedQs.length} 道题（服务端自动内容去重）。确认推送吗？`,
+      title: `确认${modeLabel}`,
+      message: `即将向 ${targetDesc} 下发 ${parsedQs.length} 道题（服务端自动内容去重）。确认推送吗？`,
+      danger: target === 'all',
     });
-    if (!ok) return;
+    if (!ok || !mountedRef.current) return;
 
     setBusy(true);
     try {
@@ -104,12 +172,20 @@ export const AdminBroadcastView: React.FC = () => {
         bankName: bankName.trim() || 'Global Broadcast Bank',
         questions: parsedQs,
       });
+      if (!mountedRef.current) return;
       setSummary(res.summary);
-      pushToast('全量广播下发完成', 'success');
+      if (res.summary.failed > 0) {
+        pushToast(
+          `${modeLabel}部分完成：成功 ${res.summary.success}，失败 ${res.summary.failed}`,
+          'warning',
+        );
+      } else {
+        pushToast(`${modeLabel}完成：成功 ${res.summary.success} 人`, 'success');
+      }
     } catch (e) {
-      pushToast(e instanceof Error ? e.message : String(e), 'error');
+      if (mountedRef.current) pushToast(e instanceof Error ? e.message : String(e), 'error');
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -122,13 +198,22 @@ export const AdminBroadcastView: React.FC = () => {
         </p>
       </div>
 
+      {usersError && (
+        <div className="p-3 rounded-xl border border-red-500/40 bg-red-500/10 text-xs text-red-700 dark:text-red-300">
+          用户列表加载失败：{usersError}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <Card className="lg:col-span-5 space-y-4">
           <div>
             <label className="block text-xs font-medium text-ink-muted mb-1">默认归属题库/科目名称</label>
             <input
               value={bankName}
-              onChange={(e) => setBankName(e.target.value)}
+              onChange={(e) => {
+                setBankName(e.target.value);
+                invalidatePreview();
+              }}
               className="w-full h-9 px-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none"
             />
           </div>
@@ -192,18 +277,32 @@ export const AdminBroadcastView: React.FC = () => {
           )}
 
           <div className="pt-2 border-t border-line flex items-center justify-between">
-            <Badge tone={parsedQs.length ? 'success' : 'neutral'}>
-              已就绪 {parsedQs.length} 题
+            <Badge tone={parsedQs.length && !previewStale ? 'success' : previewStale ? 'warning' : 'neutral'}>
+              {previewStale ? '预览已过期，请重解析' : `已就绪 ${parsedQs.length} 题`}
             </Badge>
-            <Button size="sm" variant="primary" loading={busy} onClick={() => void handlePush()}>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={busy}
+              disabled={busy || previewStale || !parsedQs.length}
+              onClick={() => void handlePush()}
+            >
               <Send className="w-3.5 h-3.5" />
               执行下发
             </Button>
           </div>
 
           {summary && (
-            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 space-y-1">
-              <div className="font-semibold">下发完成汇总：</div>
+            <div
+              className={`p-3 rounded-xl border text-xs space-y-1 ${
+                summary.failed > 0
+                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200'
+                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              <div className="font-semibold">
+                {summary.failed > 0 ? '下发部分完成汇总：' : '下发完成汇总：'}
+              </div>
               <div>
                 目标 {summary.total} 人 | 成功 {summary.success} | 失败 {summary.failed} | 去重跳过{' '}
                 {summary.skippedDuplicate} 题
@@ -237,7 +336,10 @@ export const AdminBroadcastView: React.FC = () => {
           <textarea
             rows={10}
             value={rawInput}
-            onChange={(e) => setRawInput(e.target.value)}
+            onChange={(e) => {
+              setRawInput(e.target.value);
+              invalidatePreview();
+            }}
             placeholder='在此粘贴 JSON 题库或带 "答案：" 行的纯文本试卷…'
             className="w-full p-3 rounded-xl bg-canvas border border-line font-mono text-xs text-ink outline-none focus:border-accent"
           />
@@ -247,6 +349,22 @@ export const AdminBroadcastView: React.FC = () => {
               解析并预览 ({rawInput.length} chars)
             </Button>
           </div>
+
+          {parseWarning && (
+            <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 space-y-1">
+              <div className="font-semibold inline-flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4" />
+                已跳过 {parseWarning.ignored} 道无效题目
+              </div>
+              {parseWarning.sampleReasons.length > 0 && (
+                <ul className="list-disc pl-5 space-y-0.5">
+                  {parseWarning.sampleReasons.map((reason, i) => (
+                    <li key={i}>{reason}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
 
           {parsedQs.length > 0 && (
             <div className="max-h-44 overflow-y-auto custom-scroll border border-line rounded-xl divide-y divide-line">

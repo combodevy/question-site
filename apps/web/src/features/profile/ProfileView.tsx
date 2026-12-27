@@ -131,8 +131,10 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
   };
 
   const handleCreateBackup = async (type: 'bank' | 'history') => {
+    const expectedUid = user?.id;
+    if (!expectedUid) return;
     try {
-      await syncApi.createBackup(type, buildBackupPayload(type));
+      await syncApi.createBackup(type, buildBackupPayload(type), undefined, expectedUid);
       pushToast(bi('云端快照创建成功', 'Backup created'), 'success');
       await loadCloudData();
     } catch (e) {
@@ -142,6 +144,8 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
 
   const handleRestoreBackup = async (b: BackupSummary) => {
     if (restoringBackupId !== null) return;
+    const expectedUid = user?.id;
+    if (!expectedUid) return;
     const ok = await confirm({
       title: bi('从云端备份恢复', 'Restore Snapshot'),
       message: bi(
@@ -150,10 +154,12 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
       ),
     });
     if (!ok) return;
+    if (useAuthStore.getState().user?.id !== expectedUid) return;
     setRestoringBackupId(b.id);
     try {
       // 1. Read and strictly validate target snapshot BEFORE creating safety backup or touching local DB (R3)
-      const detail = await syncApi.getBackup(b.id);
+      const detail = await syncApi.getBackup(b.id, expectedUid);
+      if (useAuthStore.getState().user?.id !== expectedUid) return;
       const curStarredCount = Array.from(data.flagsMap.values()).filter((f) => f.starred).length;
       const check = validateBackupRestorePayload(b.type, detail?.payload, {
         currentCounts: {
@@ -174,16 +180,18 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
             danger: true,
           });
           if (!confirmEmpty) return;
+          if (useAuthStore.getState().user?.id !== expectedUid) return;
           allowEmpty = true;
         } else {
           throw new Error(check.error);
         }
       }
       // 2. Create safety backup while explicitly protecting target backup id
-      await syncApi.createBackup(b.type, buildBackupPayload(b.type), b.id);
+      await syncApi.createBackup(b.type, buildBackupPayload(b.type), b.id, expectedUid);
+      if (useAuthStore.getState().user?.id !== expectedUid) return;
       // 3. Apply atomic local restore and confirm this restore's ops reached cloud (R3 & R6)
       const engine = getSyncEngine();
-      if (!engine) {
+      if (!engine || engine.userId !== expectedUid) {
         throw new Error(bi('同步引擎未就绪，请刷新后重试', 'Sync engine unavailable'));
       }
       const res = await engine.restoreFromBackup(b.type, detail.payload, { allowEmpty });
@@ -207,12 +215,14 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
   };
 
   const handleRequestSignOut = async () => {
+    const expectedUid = user?.id;
     const engine = getSyncEngine();
-    if (!engine) {
+    if (!engine || !expectedUid || engine.userId !== expectedUid) {
       setLogoutPendingModal({ pendingCount: null, quarantinedCount: null, unknown: true });
       return;
     }
     const status = await engine.getUnsyncedStatus();
+    if (useAuthStore.getState().user?.id !== expectedUid) return;
     if (!status.ok) {
       setLogoutPendingModal({ pendingCount: null, quarantinedCount: null, unknown: true });
       return;
@@ -230,6 +240,7 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
       message: bi('退出后会清空本机缓存，云端数据保留。', 'Clears local cache; cloud data stays intact.'),
     });
     if (!ok) return;
+    if (useAuthStore.getState().user?.id !== expectedUid) return;
     const res = await logout(true, false, { requireEmptyOutbox: true });
     if (!res.ok) {
       setLogoutPendingModal({
@@ -310,8 +321,9 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
   };
 
   const handleDownloadBackup = async (b: BackupSummary) => {
+    const expectedUid = user?.id;
     try {
-      const detail = await syncApi.getBackup(b.id);
+      const detail = await syncApi.getBackup(b.id, expectedUid);
       const blob = new Blob([JSON.stringify(detail.payload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -358,6 +370,7 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
 
   const handleDeleteAccount = async () => {
     if (!user) return;
+    const expectedUid = user.id;
     const ok = await confirm({
       title: bi('永久注销账号', 'Delete Account'),
       message: bi(
@@ -366,14 +379,16 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
       ),
       danger: true,
     });
-    if (!ok) return;
+    if (!ok || useAuthStore.getState().user?.id !== expectedUid) return;
 
     const typed = await prompt({
       title: bi('确认用户名', 'Confirm Username'),
       message: bi(`请输入用户名 "${user.username}" 以继续：`, `Type "${user.username}" to confirm:`),
     });
-    if (typed !== user.username) {
-      pushToast(bi('用户名不匹配，已取消注销', 'Username mismatch, cancelled'), 'info');
+    if (typed !== user.username || useAuthStore.getState().user?.id !== expectedUid) {
+      if (typed !== user.username) {
+        pushToast(bi('用户名不匹配，已取消注销', 'Username mismatch, cancelled'), 'info');
+      }
       return;
     }
 
@@ -382,7 +397,7 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
       message: bi('请输入登录密码确认永久注销：', 'Enter password to delete account:'),
       inputType: 'password',
     });
-    if (!pw) return;
+    if (!pw || useAuthStore.getState().user?.id !== expectedUid) return;
 
     try {
       await authApi.deleteAccount(pw);
@@ -394,6 +409,8 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
   };
 
   const handleClearBank = async () => {
+    const expectedUid = user?.id;
+    if (!expectedUid) return;
     const ok = await confirm({
       title: bi('清空全部题库', 'Clear Entire Bank'),
       message: bi(
@@ -403,9 +420,12 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
       danger: true,
     });
     if (!ok) return;
+    if (useAuthStore.getState().user?.id !== expectedUid) return;
     try {
-      await syncApi.createBackup('bank', buildBackupPayload('bank'));
-      await getSyncEngine()?.clearBank();
+      await syncApi.createBackup('bank', buildBackupPayload('bank'), undefined, expectedUid);
+      const engine = getSyncEngine();
+      if (!engine || engine.userId !== expectedUid) return;
+      await engine.clearBank();
       pushToast(bi('题库已清空（清空前已自动备份到云端）', 'Bank cleared (auto-backed up)'), 'info');
       await loadCloudData();
     } catch (e) {
@@ -414,6 +434,8 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
   };
 
   const handleClearHistory = async () => {
+    const expectedUid = user?.id;
+    if (!expectedUid) return;
     const ok = await confirm({
       title: bi('清空全部刷题记录', 'Clear History'),
       message: bi(
@@ -423,9 +445,12 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
       danger: true,
     });
     if (!ok) return;
+    if (useAuthStore.getState().user?.id !== expectedUid) return;
     try {
-      await syncApi.createBackup('history', buildBackupPayload('history'));
-      await getSyncEngine()?.clearHistory();
+      await syncApi.createBackup('history', buildBackupPayload('history'), undefined, expectedUid);
+      const engine = getSyncEngine();
+      if (!engine || engine.userId !== expectedUid) return;
+      await engine.clearHistory();
       pushToast(bi('练习记录已清空（已自动备份）', 'History cleared (auto-backed up)'), 'info');
       await loadCloudData();
     } catch (e) {
@@ -819,6 +844,7 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
                           variant="ghost"
                           className="text-red-500 hover:bg-red-500/10"
                           onClick={async () => {
+                            const expectedUid = user?.id;
                             const okDiscard = await confirm({
                               title: bi('永久放弃该待修复同步项', 'Permanently Discard Quarantined Item'),
                               message: bi(
@@ -827,8 +853,10 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
                               ),
                               danger: true,
                             });
-                            if (!okDiscard) return;
-                            const res = await getSyncEngine()?.discardQuarantinedOp(item.opId);
+                            if (!okDiscard || useAuthStore.getState().user?.id !== expectedUid) return;
+                            const engine = getSyncEngine();
+                            if (!engine || engine.userId !== expectedUid) return;
+                            const res = await engine.discardQuarantinedOp(item.opId);
                             if (res && !res.ok) {
                               pushToast(
                                 bi('删除失败（读取隔离列表异常），现有隔离数据未受影响', 'Failed to discard item; quarantined data preserved'),
@@ -1028,6 +1056,7 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
                 className="text-red-500 hover:bg-red-500/10"
                 disabled={logoutSyncBusy}
                 onClick={async () => {
+                  const expectedUid = user?.id;
                   const totalUnsynced =
                     (logoutPendingModal?.pendingCount ?? 0) +
                     (logoutPendingModal?.quarantinedCount ?? 0);
@@ -1039,7 +1068,7 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
                     ),
                     danger: true,
                   });
-                  if (!reallyDrop) return;
+                  if (!reallyDrop || useAuthStore.getState().user?.id !== expectedUid) return;
                   setLogoutPendingModal(null);
                   void logout(true);
                 }}

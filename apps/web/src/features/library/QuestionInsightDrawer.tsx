@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { CheckCircle2, Clock, FileText, X, XCircle } from 'lucide-react';
 import type { HistoryEntry } from '@qs/shared';
 import type { LocalQuestion } from '@/db';
@@ -21,11 +21,19 @@ export const QuestionInsightDrawer: React.FC<QuestionInsightDrawerProps> = ({
   const { bi } = useBi();
   const { mounted, phase } = useAnimatedPresence(Boolean(question), 220);
   const displayQ = useLastValue(question);
+  const drawerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!question) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (document.querySelector('[data-select-open="true"]')) return;
+        const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+        const topDialog = dialogs.length > 0 ? dialogs[dialogs.length - 1] : null;
+        if (topDialog && drawerRef.current && topDialog !== drawerRef.current) return;
+        e.stopPropagation();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -70,6 +78,10 @@ export const QuestionInsightDrawer: React.FC<QuestionInsightDrawerProps> = ({
         }}
       />
       <aside
+        ref={drawerRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={bi('题目洞察与作答历史', 'Question History & Insights')}
         className={`relative w-full max-w-lg bg-surface border-l border-line h-full flex flex-col shadow-2xl z-10 ${
           exiting ? 'anim-drawer-out' : 'anim-drawer-in'
         }`}

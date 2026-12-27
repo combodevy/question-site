@@ -387,8 +387,12 @@ export class SyncEngine {
   async discardQuarantinedOp(
     opId: string,
   ): Promise<{ ok: boolean; removed: boolean; error?: string }> {
-    if (this.destroyed) {
-      return { ok: false, removed: false, error: '同步引擎已停止' };
+    if (this.destroyed || this.writesPaused) {
+      return {
+        ok: false,
+        removed: false,
+        error: this.destroyed ? '同步引擎已停止' : '同步引擎已暂停写入，请稍后重试',
+      };
     }
     try {
       let removed = false;
@@ -496,10 +500,11 @@ export class SyncEngine {
   }
 
   private schedulePush(): void {
-    if (this.destroyed) return;
+    if (this.destroyed || this.writesPaused) return;
     if (this.syncTimer) clearTimeout(this.syncTimer);
     this.syncTimer = setTimeout(() => {
       this.syncTimer = null;
+      if (this.destroyed || this.writesPaused) return;
       void this.syncNow({ quiet: true });
     }, 400);
   }
@@ -592,6 +597,7 @@ export class SyncEngine {
 
   async softDeleteQuestions(ids: string[], reason = 'manual-delete'): Promise<void> {
     if (!ids.length) return;
+    this.assertWritable();
     const now = Date.now();
     const mutations: SyncMutation[] = [];
 
@@ -635,6 +641,7 @@ export class SyncEngine {
   }
 
   async restoreQuestion(questionId: string, sub?: string, chap?: string): Promise<void> {
+    this.assertWritable();
     const now = Date.now();
     let mutation: SyncMutation | null = null;
 
@@ -682,6 +689,7 @@ export class SyncEngine {
 
   async restoreQuestionsBatch(questionIds: string[]): Promise<void> {
     if (!questionIds.length) return;
+    this.assertWritable();
     const now = Date.now();
     const mutations: SyncMutation[] = [];
 
@@ -739,6 +747,7 @@ export class SyncEngine {
 
   async destroyQuestionsBatch(questionIds: string[]): Promise<void> {
     if (!questionIds.length) return;
+    this.assertWritable();
     const now = Date.now();
     const mutations: SyncMutation[] = [];
     await this.db.transaction('rw', this.db.questions, this.db.flags, this.db.outbox, async () => {
@@ -760,6 +769,7 @@ export class SyncEngine {
   }
 
   async emptyTrash(): Promise<void> {
+    this.assertWritable();
     const now = Date.now();
     await this.db.transaction('rw', this.db.questions, this.db.outbox, async () => {
       const trashIds = await this.db.questions
@@ -776,6 +786,7 @@ export class SyncEngine {
 
   async appendHistory(entries: HistoryEntry[]): Promise<void> {
     if (!entries.length) return;
+    this.assertWritable();
     const now = Date.now();
     let maxT = 0;
     for (const e of entries) if (e.t > maxT) maxT = e.t;
@@ -900,6 +911,7 @@ export class SyncEngine {
   }
 
   async clearHistory(): Promise<void> {
+    this.assertWritable();
     const now = Date.now();
     await this.db.transaction(
       'rw',
@@ -924,6 +936,7 @@ export class SyncEngine {
   }
 
   async clearBank(): Promise<void> {
+    this.assertWritable();
     const now = Date.now();
     await this.db.transaction('rw', this.db.questions, this.db.flags, this.db.outbox, async () => {
       const activeIds = await this.db.questions
@@ -954,6 +967,7 @@ export class SyncEngine {
     patch: { starred?: boolean; mistakeHidden?: boolean },
   ): Promise<void> {
     if (!questionIds.length) return;
+    this.assertWritable();
     const now = Date.now();
     const mutations: SyncMutation[] = [];
     await this.db.transaction('rw', this.db.flags, this.db.outbox, async () => {
@@ -988,6 +1002,7 @@ export class SyncEngine {
   }
 
   async restoreHiddenMistakes(): Promise<void> {
+    this.assertWritable();
     const now = Date.now();
     await this.db.transaction('rw', this.db.flags, this.db.outbox, async () => {
       const hidden = await this.db.flags.filter((f) => f.mistakeHidden).toArray();
@@ -1031,6 +1046,7 @@ export class SyncEngine {
   }
 
   async updateMeta(patch: { bankName?: string | null; lastPracticeTime?: number | null }): Promise<void> {
+    this.assertWritable();
     const now = Date.now();
     await this.db.transaction('rw', this.db.meta, this.db.outbox, async () => {
       if (patch.bankName !== undefined) {
@@ -1056,6 +1072,7 @@ export class SyncEngine {
     paperId: string,
     payload: { answers: Record<string, string>; graded: boolean; result: Record<string, unknown> | null },
   ): Promise<void> {
+    this.assertWritable();
     const now = Date.now();
     const record: LocalEnglishProgress = {
       paperId,
@@ -1350,10 +1367,20 @@ export class SyncEngine {
   /* ---------- Core Two-Phase Sync ---------- */
 
   async migrateLegacyEnglishLocalStorage(): Promise<void> {
+    if (this.destroyed || this.writesPaused) return;
     const done = await this.db.meta.get('migratedLegacyEnglish');
     if (done?.value === true) return;
+    try {
+      if (localStorage.getItem('qs_eng_session_migrated_global') === '1') {
+        await this.db.meta.put({ key: 'migratedLegacyEnglish', value: true });
+        return;
+      }
+    } catch {
+      // ignore localStorage access failures
+    }
 
     const toMigrate: Array<{
+      storageKey: string;
       paperId: string;
       answers: Record<string, string>;
       graded: boolean;
@@ -1364,6 +1391,7 @@ export class SyncEngine {
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
         if (!key || !key.startsWith('qs_eng_session_')) continue;
+        if (key === 'qs_eng_session_migrated_global') continue;
         const paperId = key.slice('qs_eng_session_'.length);
         if (!paperId) continue;
         const existing = await this.db.englishProgress.get(paperId);
@@ -1375,6 +1403,7 @@ export class SyncEngine {
         } | null;
         if (raw && raw.answers && Object.keys(raw.answers).length > 0) {
           toMigrate.push({
+            storageKey: key,
             paperId,
             answers: raw.answers,
             graded: Boolean(raw.graded),
@@ -1387,7 +1416,23 @@ export class SyncEngine {
     }
 
     for (const item of toMigrate) {
-      await this.saveEnglishProgress(item.paperId, item);
+      if (this.destroyed || this.writesPaused) return;
+      await this.saveEnglishProgress(item.paperId, {
+        answers: item.answers,
+        graded: item.graded,
+        result: item.result,
+      });
+      try {
+        localStorage.removeItem(item.storageKey);
+      } catch {
+        // ignore
+      }
+    }
+    if (this.destroyed || this.writesPaused) return;
+    try {
+      localStorage.setItem('qs_eng_session_migrated_global', '1');
+    } catch {
+      // ignore
     }
     await this.db.meta.put({ key: 'migratedLegacyEnglish', value: true });
   }
@@ -1426,18 +1471,45 @@ export class SyncEngine {
         await this.db.transaction('rw', this.db.outbox, async () => {
           const allOps = await this.db.outbox.orderBy('seq').toArray();
           const rebuilt: OutboxEntry[] = [];
+          const splitChunkMap = new Map<string, { byRid: Map<string, string>; fallback: string }>();
           for (const item of allOps) {
             if (item.mutation.op === 'append_history' && item.mutation.entries.length > 2000) {
               const { entries, lastPracticeTime } = item.mutation;
+              const byRid = new Map<string, string>();
+              let firstChunkOpId = '';
               for (let i = 0; i < entries.length; i += HISTORY_CHUNK_SIZE) {
+                const chunkEntries = entries.slice(i, i + HISTORY_CHUNK_SIZE);
+                const chunkOpId = makeOpId();
+                if (!firstChunkOpId) firstChunkOpId = chunkOpId;
+                for (const ce of chunkEntries) {
+                  if (ce && typeof ce.rid === 'string' && !byRid.has(ce.rid)) {
+                    byRid.set(ce.rid, chunkOpId);
+                  }
+                }
                 const m: SyncMutation = {
-                  opId: makeOpId(),
+                  opId: chunkOpId,
                   op: 'append_history',
-                  entries: entries.slice(i, i + HISTORY_CHUNK_SIZE),
+                  entries: chunkEntries,
                   ...(lastPracticeTime !== undefined ? { lastPracticeTime } : {}),
                 };
                 rebuilt.push({ opId: m.opId, op: m.op, mutation: m, createdAt: item.createdAt });
               }
+              if (firstChunkOpId) {
+                splitChunkMap.set(item.opId, { byRid, fallback: firstChunkOpId });
+              }
+            } else if (
+              item.mutation.op === 'update_history' &&
+              item.mutation.dependsOnOpId &&
+              splitChunkMap.has(item.mutation.dependsOnOpId)
+            ) {
+              const mapped = splitChunkMap.get(item.mutation.dependsOnOpId)!;
+              const reboundOpId = mapped.byRid.get(item.mutation.rid) || mapped.fallback;
+              rebuilt.push({
+                opId: item.opId,
+                op: item.op,
+                mutation: { ...item.mutation, dependsOnOpId: reboundOpId },
+                createdAt: item.createdAt,
+              });
             } else {
               rebuilt.push({
                 opId: item.opId,
@@ -1637,6 +1709,9 @@ export class SyncEngine {
           let hasPendingEmptyTrash = false;
           let hasPendingClearHistory = false;
           let hasPendingRestoreHidden = false;
+          let hasPendingBankName = false;
+          let pendingMaxLastPracticeTime: number | null = null;
+          let hasPendingNullLastPracticeTime = false;
           let pendingHistoryEntries: HistoryEntry[] = [];
           const pendingHistoryUpdates = new Map<string, boolean>();
 
@@ -1660,12 +1735,44 @@ export class SyncEngine {
               hasPendingClearHistory = true;
               pendingHistoryEntries = [];
               pendingHistoryUpdates.clear();
+              pendingMaxLastPracticeTime = null;
+              hasPendingNullLastPracticeTime = true;
             } else if (p.mutation.op === 'restore_hidden_mistakes') {
               hasPendingRestoreHidden = true;
             } else if (p.mutation.op === 'append_history') {
               pendingHistoryEntries.push(...p.mutation.entries);
+              for (const e of p.mutation.entries) {
+                if (typeof e.t === 'number' && Number.isFinite(e.t)) {
+                  pendingMaxLastPracticeTime = Math.max(pendingMaxLastPracticeTime ?? 0, e.t);
+                  hasPendingNullLastPracticeTime = false;
+                }
+              }
+              if (typeof p.mutation.lastPracticeTime === 'number' && Number.isFinite(p.mutation.lastPracticeTime)) {
+                pendingMaxLastPracticeTime = Math.max(
+                  pendingMaxLastPracticeTime ?? 0,
+                  p.mutation.lastPracticeTime,
+                );
+                hasPendingNullLastPracticeTime = false;
+              }
             } else if (p.mutation.op === 'update_history') {
               pendingHistoryUpdates.set(p.mutation.rid, p.mutation.r);
+            } else if (p.mutation.op === 'update_meta') {
+              if (p.mutation.bankName !== undefined) {
+                hasPendingBankName = true;
+              }
+              if (p.mutation.lastPracticeTime === null) {
+                pendingMaxLastPracticeTime = null;
+                hasPendingNullLastPracticeTime = true;
+              } else if (
+                typeof p.mutation.lastPracticeTime === 'number' &&
+                Number.isFinite(p.mutation.lastPracticeTime)
+              ) {
+                pendingMaxLastPracticeTime = Math.max(
+                  pendingMaxLastPracticeTime ?? 0,
+                  p.mutation.lastPracticeTime,
+                );
+                hasPendingNullLastPracticeTime = false;
+              }
             }
           }
 
@@ -1734,11 +1841,18 @@ export class SyncEngine {
 
           await this.db.meta.put({ key: 'cursor', value: pull.cursor });
           await this.db.meta.put({ key: 'version', value: pull.version });
-          if (pull.meta.bankName !== undefined) {
+          if (pull.meta.bankName !== undefined && !hasPendingBankName) {
             await this.db.meta.put({ key: 'bankName', value: pull.meta.bankName });
           }
-          if (!hasPendingClearHistory && pull.meta.lastPracticeTime !== undefined) {
-            await this.db.meta.put({ key: 'lastPracticeTime', value: pull.meta.lastPracticeTime });
+          if (!hasPendingClearHistory && !hasPendingNullLastPracticeTime && pull.meta.lastPracticeTime !== undefined) {
+            const nextLastPrac =
+              pendingMaxLastPracticeTime !== null
+                ? Math.max(
+                    pendingMaxLastPracticeTime,
+                    typeof pull.meta.lastPracticeTime === 'number' ? pull.meta.lastPracticeTime : 0,
+                  )
+                : pull.meta.lastPracticeTime;
+            await this.db.meta.put({ key: 'lastPracticeTime', value: nextLastPrac });
           }
         },
       );

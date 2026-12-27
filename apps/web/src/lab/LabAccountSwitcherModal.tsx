@@ -104,7 +104,7 @@ export const LabAccountSwitcherModal: React.FC<LabAccountSwitcherModalProps> = (
       <div className="space-y-4">
         <div className="space-y-2">
           {savedAccounts.map((acc) => {
-            const active = acc.id === user?.id || acc.isCurrent;
+            const active = user ? acc.id === user.id : acc.isCurrent;
             return (
               <div
                 key={acc.id}

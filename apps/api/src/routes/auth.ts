@@ -33,7 +33,7 @@ const REFRESH_COOKIE_NAME = 'qs_refresh';
 const VAULT_COOKIE_NAME = 'qs_vault';
 const MAX_VAULT_ACCOUNTS = 6;
 const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const JWT_TTL_SECONDS = 604800; // 7 days
+const JWT_TTL_SECONDS = 3600; // 1 hour (auto-refreshed via HttpOnly refresh cookie)
 
 interface VaultEntry {
     u: string;
@@ -73,7 +73,8 @@ function readVault(c: Parameters<typeof getCookie>[0]): VaultEntry[] {
 function writeVault(
     c: Parameters<typeof setCookie>[0],
     req: Request,
-    entries: VaultEntry[]
+    entries: VaultEntry[],
+    forceSecure = false
 ): void {
     if (!entries.length) {
         deleteCookie(c, VAULT_COOKIE_NAME, { path: '/api/auth' });
@@ -87,7 +88,7 @@ function writeVault(
         httpOnly: true,
         sameSite: 'Lax',
         path: '/api/auth',
-        secure: isHttpsRequest(req),
+        secure: forceSecure || isHttpsRequest(req),
         maxAge: Math.floor(REFRESH_TTL_MS / 1000),
     });
 }
@@ -96,35 +97,43 @@ function upsertVault(
     c: Parameters<typeof setCookie>[0],
     req: Request,
     userId: string,
-    rawToken: string
+    rawToken: string,
+    forceSecure = false
 ): void {
     const existing = readVault(c).filter((e) => e.u !== userId);
-    writeVault(c, req, [{ u: userId, t: rawToken }, ...existing].slice(0, MAX_VAULT_ACCOUNTS));
+    writeVault(
+        c,
+        req,
+        [{ u: userId, t: rawToken }, ...existing].slice(0, MAX_VAULT_ACCOUNTS),
+        forceSecure
+    );
 }
 
 function removeFromVault(
     c: Parameters<typeof setCookie>[0],
     req: Request,
-    userId: string
+    userId: string,
+    forceSecure = false
 ): void {
     const remaining = readVault(c).filter((e) => e.u !== userId);
-    writeVault(c, req, remaining);
+    writeVault(c, req, remaining, forceSecure);
 }
 
 function setAuthCookies(
     c: Parameters<typeof setCookie>[0],
     req: Request,
     userId: string,
-    refreshRaw: string
+    refreshRaw: string,
+    forceSecure = false
 ): void {
     setCookie(c, REFRESH_COOKIE_NAME, refreshRaw, {
         httpOnly: true,
         sameSite: 'Lax',
         path: '/api/auth',
-        secure: isHttpsRequest(req),
+        secure: forceSecure || isHttpsRequest(req),
         maxAge: Math.floor(REFRESH_TTL_MS / 1000),
     });
-    upsertVault(c, req, userId, refreshRaw);
+    upsertVault(c, req, userId, refreshRaw, forceSecure);
 }
 
 function isHttpsRequest(req: Request): boolean {
@@ -136,14 +145,15 @@ function isHttpsRequest(req: Request): boolean {
 function issueRefreshToken(
     rawDb: AppEnv['Variables']['rawDb'],
     userId: string,
-    request: Request
+    request: Request,
+    trustCfProxy?: boolean
 ): string {
     const rawToken = randomTokenHex(32);
     const tokenHash = sha256Hex(rawToken);
     const now = Date.now();
     const expiresAt = now + REFRESH_TTL_MS;
     const ua = (request.headers.get('user-agent') || 'unknown').slice(0, 200);
-    const ip = clientIp(request);
+    const ip = clientIp(request, { trustCfProxy });
 
     rawDb
         .prepare(
@@ -207,7 +217,7 @@ export function createAuthRouter(): Hono<AppEnv> {
             return c.json({ error: '该用户名被保留，请换一个' }, 400);
         }
 
-        if (!checkRateLimit('signup:' + clientIp(c.req.raw), 5, 60 * 60 * 1000).ok) {
+        if (!checkRateLimit('signup:' + clientIp(c.req.raw, { trustCfProxy: config.trustCfProxy }), 5, 60 * 60 * 1000).ok) {
             return c.json({ error: '注册过于频繁，请稍后再试' }, 429);
         }
 
@@ -235,14 +245,14 @@ export function createAuthRouter(): Hono<AppEnv> {
             return c.json({ error: '注册失败，请稍后重试' }, 500);
         }
 
-        const refreshRaw = issueRefreshToken(rawDb, userId, c.req.raw);
-        setAuthCookies(c, c.req.raw, userId, refreshRaw);
+        const refreshRaw = issueRefreshToken(rawDb, userId, c.req.raw, config.trustCfProxy);
+        setAuthCookies(c, c.req.raw, userId, refreshRaw, config.isProduction);
 
         const token = signJwt(
             {
                 sub: userId,
                 username: normalizedName,
-                role: normalizedName === 'admin' ? 'admin' : 'user',
+                role: config.adminUsernames.includes(normalizedName) ? 'admin' : 'user',
                 tv: 1,
                 exp: Math.floor(Date.now() / 1000) + JWT_TTL_SECONDS,
             },
@@ -256,7 +266,7 @@ export function createAuthRouter(): Hono<AppEnv> {
     router.post('/login', async (c) => {
         const config = c.get('config');
         const rawDb = c.get('rawDb');
-        const ip = clientIp(c.req.raw);
+        const ip = clientIp(c.req.raw, { trustCfProxy: config.trustCfProxy });
 
         if (!checkRateLimit('login:' + ip, 30, 15 * 60 * 1000).ok) {
             return c.json({ error: '尝试过于频繁，请 15 分钟后再试' }, 429);
@@ -285,7 +295,8 @@ export function createAuthRouter(): Hono<AppEnv> {
         }
 
         const failKey = 'fail:' + ip + ':' + queryName;
-        if (isRateBucketLocked(failKey, 10)) {
+        const acctFailKey = 'fail_acct:' + queryName;
+        if (isRateBucketLocked(failKey, 10) || isRateBucketLocked(acctFailKey, 20)) {
             return c.json({ error: '失败次数过多，该账号已临时锁定，请 15 分钟后再试' }, 429);
         }
 
@@ -306,20 +317,23 @@ export function createAuthRouter(): Hono<AppEnv> {
         if (!user) {
             await hashPassword(password, '00000000000000000000000000000000');
             checkRateLimit(failKey, 10, 15 * 60 * 1000);
+            checkRateLimit(acctFailKey, 20, 15 * 60 * 1000);
             return c.json({ error: '用户不存在或密码错误' }, 400);
         }
 
         const currentHash = await hashPassword(password, user.salt);
         if (!timingSafeEqualStr(currentHash, user.password_hash)) {
             checkRateLimit(failKey, 10, 15 * 60 * 1000);
+            checkRateLimit(acctFailKey, 20, 15 * 60 * 1000);
             return c.json({ error: '用户不存在或密码错误' }, 400);
         }
 
         deleteRateBucket(failKey);
+        deleteRateBucket(acctFailKey);
 
         const tv = typeof user.token_version === 'number' ? user.token_version : 1;
-        const refreshRaw = issueRefreshToken(rawDb, user.id, c.req.raw);
-        setAuthCookies(c, c.req.raw, user.id, refreshRaw);
+        const refreshRaw = issueRefreshToken(rawDb, user.id, c.req.raw, config.trustCfProxy);
+        setAuthCookies(c, c.req.raw, user.id, refreshRaw, config.isProduction);
 
         const token = signJwt(
             {
@@ -382,7 +396,7 @@ export function createAuthRouter(): Hono<AppEnv> {
                     return c.json({ error: 'Unauthorized', code: 'REFRESH_ROTATED' }, 401);
                 }
             }
-            if (row?.user_id) removeFromVault(c, c.req.raw, row.user_id);
+            if (row?.user_id) removeFromVault(c, c.req.raw, row.user_id, config.isProduction);
             deleteCookie(c, REFRESH_COOKIE_NAME, { path: '/api/auth' });
             return c.json({ error: 'Unauthorized' }, 401);
         }
@@ -394,14 +408,14 @@ export function createAuthRouter(): Hono<AppEnv> {
                 )
                 .run(now, row.rt_id);
             if (upd.changes === 0) return null;
-            return issueRefreshToken(rawDb, row.user_id, c.req.raw);
+            return issueRefreshToken(rawDb, row.user_id, c.req.raw, config.trustCfProxy);
         });
         const nextRefreshRaw = rotateTx();
         if (!nextRefreshRaw) {
             return c.json({ error: 'Unauthorized', code: 'REFRESH_ROTATED' }, 401);
         }
 
-        setAuthCookies(c, c.req.raw, row.user_id, nextRefreshRaw);
+        setAuthCookies(c, c.req.raw, row.user_id, nextRefreshRaw, config.isProduction);
 
         const tv = typeof row.token_version === 'number' ? row.token_version : 1;
         const token = signJwt(
@@ -422,27 +436,34 @@ export function createAuthRouter(): Hono<AppEnv> {
     router.post('/logout', async (c) => {
         const rawDb = c.get('rawDb');
         const config = c.get('config');
-        let logoutAll = false;
-        try {
-            const text = await c.req.text();
-            if (text) {
-                const parsed = JSON.parse(text) as { all?: boolean } | null;
-                logoutAll = Boolean(parsed?.all);
-            }
-        } catch {
-            // ignore non-json empty body
+        const body = await readJsonBody<{ all?: unknown }>(c.req.raw, MAX_AUTH_BYTES, {
+            allowEmpty: true,
+        });
+        if (!body) {
+            return c.json({ error: '无效的 JSON 请求体或体积超限' }, 400);
         }
+        const logoutAll = Boolean(body.all);
 
         const now = Date.now();
         const refreshRaw = getCookie(c, REFRESH_COOKIE_NAME);
         let targetUserId: string | null = null;
+        let authenticatedUserId: string | null = null;
 
         if (refreshRaw) {
             const tokenHash = sha256Hex(refreshRaw);
             const rtRow = rawDb
-                .prepare('SELECT user_id FROM v2_refresh_tokens WHERE token_hash = ?')
-                .get(tokenHash) as { user_id: string } | undefined;
-            if (rtRow) targetUserId = rtRow.user_id;
+                .prepare(
+                    'SELECT user_id, revoked_at, expires_at FROM v2_refresh_tokens WHERE token_hash = ?'
+                )
+                .get(tokenHash) as
+                | { user_id: string; revoked_at: number | null; expires_at: number }
+                | undefined;
+            if (rtRow) {
+                targetUserId = rtRow.user_id;
+                if (rtRow.revoked_at === null && rtRow.expires_at > now) {
+                    authenticatedUserId = rtRow.user_id;
+                }
+            }
             rawDb
                 .prepare(
                     'UPDATE v2_refresh_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL'
@@ -450,21 +471,66 @@ export function createAuthRouter(): Hono<AppEnv> {
                 .run(now, tokenHash);
         }
 
-        if (!targetUserId) {
-            const authHeader = c.req.header('authorization') || '';
-            const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-            const payload = bearer ? verifyJwt(bearer, config.jwtSecret) : null;
-            if (payload?.sub) targetUserId = payload.sub;
+        const authHeader = c.req.header('authorization') || '';
+        const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        const payload = bearer ? verifyJwt(bearer, config.jwtSecret) : null;
+        if (!targetUserId && payload?.sub) targetUserId = payload.sub;
+        if (!authenticatedUserId && payload?.sub) {
+            const uRow = rawDb
+                .prepare('SELECT id, token_version FROM users WHERE id = ?')
+                .get(payload.sub) as { id: string; token_version: number } | undefined;
+            if (uRow) {
+                const tokenTv = typeof payload.tv === 'number' ? payload.tv : undefined;
+                if (
+                    tokenTv !== undefined
+                        ? tokenTv === uRow.token_version
+                        : uRow.token_version <= 1
+                ) {
+                    authenticatedUserId = uRow.id;
+                }
+            }
         }
 
         if (logoutAll) {
             const vault = readVault(c);
+            const userIdsToRevokeAll = new Set<string>();
+            if (authenticatedUserId) userIdsToRevokeAll.add(authenticatedUserId);
             for (const entry of vault) {
+                const hash = sha256Hex(entry.t);
+                const vRow = rawDb
+                    .prepare(
+                        'SELECT user_id, revoked_at, expires_at FROM v2_refresh_tokens WHERE token_hash = ?'
+                    )
+                    .get(hash) as
+                    | { user_id: string; revoked_at: number | null; expires_at: number }
+                    | undefined;
                 rawDb
                     .prepare(
                         'UPDATE v2_refresh_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL'
                     )
-                    .run(now, sha256Hex(entry.t));
+                    .run(now, hash);
+                if (
+                    vRow &&
+                    vRow.revoked_at === null &&
+                    vRow.expires_at > now &&
+                    vRow.user_id === entry.u
+                ) {
+                    userIdsToRevokeAll.add(vRow.user_id);
+                }
+            }
+            if (userIdsToRevokeAll.size > 0) {
+                rawDb.transaction(() => {
+                    for (const uid of userIdsToRevokeAll) {
+                        rawDb
+                            .prepare(
+                                'UPDATE v2_refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL'
+                            )
+                            .run(now, uid);
+                        rawDb
+                            .prepare('UPDATE users SET token_version = token_version + 1 WHERE id = ?')
+                            .run(uid);
+                    }
+                })();
             }
             deleteCookie(c, VAULT_COOKIE_NAME, { path: '/api/auth' });
         } else if (targetUserId) {
@@ -477,7 +543,7 @@ export function createAuthRouter(): Hono<AppEnv> {
                     )
                     .run(now, sha256Hex(entry.t));
             }
-            removeFromVault(c, c.req.raw, targetUserId);
+            removeFromVault(c, c.req.raw, targetUserId, config.isProduction);
         }
 
         deleteCookie(c, REFRESH_COOKIE_NAME, { path: '/api/auth' });
@@ -558,7 +624,7 @@ export function createAuthRouter(): Hono<AppEnv> {
         }
 
         if (modifiedVault) {
-            writeVault(c, c.req.raw, validVault);
+            writeVault(c, c.req.raw, validVault, config.isProduction);
         }
 
         return c.json({ ok: true, accounts }, 200);
@@ -609,7 +675,7 @@ export function createAuthRouter(): Hono<AppEnv> {
             | undefined;
 
         if (!row || row.revoked_at !== null || row.expires_at <= now || row.user_id !== targetUserId) {
-            removeFromVault(c, c.req.raw, targetUserId);
+            removeFromVault(c, c.req.raw, targetUserId, config.isProduction);
             return c.json({ error: '该账号凭证已失效，请重新登录' }, 401);
         }
 
@@ -617,10 +683,10 @@ export function createAuthRouter(): Hono<AppEnv> {
             rawDb
                 .prepare('UPDATE v2_refresh_tokens SET revoked_at = ? WHERE id = ?')
                 .run(now, row.rt_id);
-            return issueRefreshToken(rawDb, row.user_id, c.req.raw);
+            return issueRefreshToken(rawDb, row.user_id, c.req.raw, config.trustCfProxy);
         })();
 
-        setAuthCookies(c, c.req.raw, row.user_id, nextRefreshRaw);
+        setAuthCookies(c, c.req.raw, row.user_id, nextRefreshRaw, config.isProduction);
 
         const tv = typeof row.token_version === 'number' ? row.token_version : 1;
         const isAdmin = config.adminUsernames.includes(row.username.toLowerCase());
@@ -647,6 +713,7 @@ export function createAuthRouter(): Hono<AppEnv> {
 
     // 2.5 REMOVE A SAVED ACCOUNT FROM VAULT
     router.post('/remove-account', async (c) => {
+        const config = c.get('config');
         const rawDb = c.get('rawDb');
         const body = await readJsonBody<{ userId?: unknown }>(c.req.raw, MAX_AUTH_BYTES);
         const targetUserId = typeof body?.userId === 'string' ? body.userId.trim() : '';
@@ -681,7 +748,7 @@ export function createAuthRouter(): Hono<AppEnv> {
             }
         }
 
-        removeFromVault(c, c.req.raw, targetUserId);
+        removeFromVault(c, c.req.raw, targetUserId, config.isProduction);
         return c.json({ ok: true }, 200);
     });
 
@@ -727,6 +794,10 @@ export function createAuthRouter(): Hono<AppEnv> {
         const config = c.get('config');
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
+
+        if (!checkRateLimit('chgpw:' + authUser.id, 10, 15 * 60 * 1000).ok) {
+            return c.json({ error: '修改密码尝试过于频繁，请 15 分钟后再试' }, 429);
+        }
 
         const body = await readJsonBody<Record<string, unknown>>(c.req.raw, MAX_AUTH_BYTES);
         if (!body) return c.json({ error: '无效的 JSON 请求体或体积超限' }, 400);
@@ -774,8 +845,8 @@ export function createAuthRouter(): Hono<AppEnv> {
             return upd?.token_version ?? authUser.tokenVersion + 1;
         })();
 
-        const freshRefresh = issueRefreshToken(rawDb, authUser.id, c.req.raw);
-        setAuthCookies(c, c.req.raw, authUser.id, freshRefresh);
+        const freshRefresh = issueRefreshToken(rawDb, authUser.id, c.req.raw, config.trustCfProxy);
+        setAuthCookies(c, c.req.raw, authUser.id, freshRefresh, config.isProduction);
 
         const freshToken = signJwt(
             {
@@ -793,11 +864,16 @@ export function createAuthRouter(): Hono<AppEnv> {
 
     // 5. DELETE ACCOUNT
     router.post('/delete-account', requireAuth, async (c) => {
+        const config = c.get('config');
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
 
         if (authUser.isAdmin) {
             return c.json({ error: '管理员账号不能自助注销，请联系其他管理员处理' }, 403);
+        }
+
+        if (!checkRateLimit('delacct:' + authUser.id, 5, 15 * 60 * 1000).ok) {
+            return c.json({ error: '注销尝试过于频繁，请 15 分钟后再试' }, 429);
         }
 
         const body = await readJsonBody<Record<string, unknown>>(c.req.raw, MAX_AUTH_BYTES);
@@ -834,7 +910,7 @@ export function createAuthRouter(): Hono<AppEnv> {
             rawDb.prepare('DELETE FROM users WHERE id = ?').run(delUser.id);
         })();
 
-        removeFromVault(c, c.req.raw, delUser.id);
+        removeFromVault(c, c.req.raw, delUser.id, config.isProduction);
         deleteCookie(c, REFRESH_COOKIE_NAME, { path: '/api/auth' });
         return c.json({ ok: true }, 200);
     });

@@ -134,6 +134,7 @@ interface UiState {
     confirmText?: string;
     cancelText?: string;
   }) => Promise<string | null>;
+  dismissDialog: () => void;
   closeDialog: (value: unknown) => void;
 }
 
@@ -272,6 +273,13 @@ export const useUiStore = create<UiState>((set, get) => ({
         },
       });
     }),
+
+  dismissDialog: () => {
+    const d = get().dialog;
+    if (!d) return;
+    set({ dialog: null });
+    d.resolve(d.mode === 'prompt' ? null : false);
+  },
 
   closeDialog: (value) => {
     const d = get().dialog;

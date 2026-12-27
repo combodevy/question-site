@@ -38,40 +38,46 @@ export function useLiveStudyData(): LiveStudySnapshot {
     }
 
     void (async () => {
-      const [allQ, history, flags, engList, bankNameMeta, lastPracMeta] = await Promise.all([
-        engine.db.questions.toArray(),
-        engine.db.history.orderBy('t').toArray(),
-        engine.db.flags.toArray(),
-        engine.db.englishProgress.toArray(),
-        engine.db.meta.get('bankName'),
-        engine.db.meta.get('lastPracticeTime'),
-      ]);
-      if (cancelled) return;
+      try {
+        const [allQ, history, flags, engList, bankNameMeta, lastPracMeta] = await Promise.all([
+          engine.db.questions.toArray(),
+          engine.db.history.orderBy('t').toArray(),
+          engine.db.flags.toArray(),
+          engine.db.englishProgress.toArray(),
+          engine.db.meta.get('bankName'),
+          engine.db.meta.get('lastPracticeTime'),
+        ]);
+        if (cancelled) return;
 
-      const activeQ: LocalQuestion[] = [];
-      const trashQ: LocalQuestion[] = [];
-      for (const q of allQ) {
-        if (q.deletedAt === null || q.deletedAt === undefined) activeQ.push(q);
-        else trashQ.push(q);
+        const activeQ: LocalQuestion[] = [];
+        const trashQ: LocalQuestion[] = [];
+        for (const q of allQ) {
+          if (q.deletedAt === null || q.deletedAt === undefined) activeQ.push(q);
+          else trashQ.push(q);
+        }
+
+        const flagsMap = new Map<string, LocalFlag>();
+        for (const f of flags) flagsMap.set(f.questionId, f);
+
+        const englishProgressMap = new Map<string, LocalEnglishProgress>();
+        for (const ep of engList) englishProgressMap.set(ep.paperId, ep);
+
+        setSnap({
+          loading: false,
+          questions: activeQ,
+          trashQuestions: trashQ.sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0)),
+          history,
+          flagsMap,
+          englishProgressMap,
+          bankName: typeof bankNameMeta?.value === 'string' ? bankNameMeta.value : '',
+          lastPracticeTime:
+            typeof lastPracMeta?.value === 'number' ? lastPracMeta.value : null,
+        });
+      } catch {
+        if (!cancelled) {
+          setSnap((prev) => ({ ...prev, loading: false }));
+        }
       }
-
-      const flagsMap = new Map<string, LocalFlag>();
-      for (const f of flags) flagsMap.set(f.questionId, f);
-
-      const englishProgressMap = new Map<string, LocalEnglishProgress>();
-      for (const ep of engList) englishProgressMap.set(ep.paperId, ep);
-
-      setSnap({
-        loading: false,
-        questions: activeQ,
-        trashQuestions: trashQ.sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0)),
-        history,
-        flagsMap,
-        englishProgressMap,
-        bankName: typeof bankNameMeta?.value === 'string' ? bankNameMeta.value : '',
-        lastPracticeTime:
-          typeof lastPracMeta?.value === 'number' ? lastPracMeta.value : null,
-      });
     })();
 
     return () => {

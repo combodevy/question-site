@@ -9,7 +9,7 @@ describe('VitePWA foreign-IP compatibility', () => {
     const configSource = fs.readFileSync(path.join(WEB_ROOT, 'vite.config.ts'), 'utf8');
     expect(configSource).toContain('globIgnores:');
     expect(configSource).toContain('**/admin.html');
-    expect(configSource).toContain('**/assets/admin-*.js');
+    expect(configSource).toContain('**/assets/admin-*');
   });
 
   it('does not include admin.html or assets/admin-* in built sw.js precacheAndRoute manifest', () => {

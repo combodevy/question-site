@@ -511,8 +511,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   // Prune only IDs that no longer exist in the active pool (keep out-of-filter selections!)
   const poolForSelection = tab === 'trash' ? data.trashQuestions : data.questions;
+  const poolIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     const existingSet = new Set(poolForSelection.map((q) => q.id));
+    poolIdsRef.current = existingSet;
     setSelection((prev) => pruneNonExistentSelection(prev, existingSet));
   }, [poolForSelection]);
 
@@ -591,7 +593,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const handleUndoSelection = () => {
     setSelection((prev) => {
       if (prev.history.length === 0) return prev;
-      return undoSelectionState(prev);
+      return undoSelectionState(prev, poolIdsRef.current);
     });
   };
 
@@ -908,8 +910,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       pushToast(bi('请填写或选择目标科目', 'Target subject is required'), 'warning');
       return;
     }
+    if (targetSub.length > 200) {
+      pushToast(bi('科目名称不能超过 200 个字符', 'Subject name cannot exceed 200 characters'), 'warning');
+      return;
+    }
     if (!keepOriginalChap && !targetChap) {
       pushToast(bi('请填写目标章节（或勾选保留原章节名）', 'Target chapter is required'), 'warning');
+      return;
+    }
+    if (!keepOriginalChap && targetChap.length > 200) {
+      pushToast(bi('章节名称不能超过 200 个字符', 'Chapter name cannot exceed 200 characters'), 'warning');
       return;
     }
     const engine = getSyncEngine();
@@ -939,6 +949,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       );
       setMoveOpen(false);
       setSelection((prev) => clearSelectionState(prev));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast(bi(`移动失败：${msg}`, `Move failed: ${msg}`), 'error');
     } finally {
       setBatchBusy(false);
     }
@@ -948,17 +961,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const handleSingleSoftDelete = (q: LocalQuestion) => {
     const engine = getSyncEngine();
     if (!engine) return;
-    void engine.softDeleteQuestions([q.id]);
-    pushToast(bi('已移入回收站', 'Moved to Trash'), 'info', {
-      durationMs: 5500,
-      action: {
-        label: bi('撤销', 'Undo'),
-        onClick: () => {
-          void engine.restoreQuestion(q.id);
-          pushToast(bi('已撤销删除', 'Restored question'), 'success');
-        },
-      },
-    });
+    void engine
+      .softDeleteQuestions([q.id])
+      .then(() => {
+        pushToast(bi('已移入回收站', 'Moved to Trash'), 'info', {
+          durationMs: 5500,
+          action: {
+            label: bi('撤销', 'Undo'),
+            onClick: () => {
+              void engine
+                .restoreQuestion(q.id)
+                .then(() => pushToast(bi('已撤销删除', 'Restored question'), 'success'))
+                .catch((err) => {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  pushToast(bi(`恢复失败：${msg}`, `Restore failed: ${msg}`), 'error');
+                });
+            },
+          },
+        });
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        pushToast(bi(`删除失败：${msg}`, `Delete failed: ${msg}`), 'error');
+      });
   };
 
   const handleBatchDelete = async () => {
@@ -967,20 +992,30 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const count = ids.length;
     const engine = getSyncEngine();
     if (!engine) return;
-    await engine.softDeleteQuestions(ids, 'batch-delete');
-    setSelection((prev) => clearSelectionState(prev));
-    pushToast(bi(`已移入回收站 ${count} 题`, `Moved ${count} items to Trash`), 'info', {
-      durationMs: 6000,
-      action: {
-        label: bi('撤销', 'Undo'),
-        onClick: () => {
-          void (async () => {
-            await engine.restoreQuestionsBatch(ids);
-            pushToast(bi(`已恢复 ${count} 道题目`, `Restored ${count} questions`), 'success');
-          })();
+    try {
+      await engine.softDeleteQuestions(ids, 'batch-delete');
+      setSelection((prev) => clearSelectionState(prev));
+      pushToast(bi(`已移入回收站 ${count} 题`, `Moved ${count} items to Trash`), 'info', {
+        durationMs: 6000,
+        action: {
+          label: bi('撤销', 'Undo'),
+          onClick: () => {
+            void (async () => {
+              try {
+                await engine.restoreQuestionsBatch(ids);
+                pushToast(bi(`已恢复 ${count} 道题目`, `Restored ${count} questions`), 'success');
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                pushToast(bi(`恢复失败：${msg}`, `Restore failed: ${msg}`), 'error');
+              }
+            })();
+          },
         },
-      },
-    });
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast(bi(`删除失败：${msg}`, `Delete failed: ${msg}`), 'error');
+    }
   };
 
   const handleBatchDeleteRef = useRef(handleBatchDelete);
@@ -1017,7 +1052,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       if (mod && !e.shiftKey && !e.altKey && (key === 'z' || key === 'Z')) {
         if (selectionRef.current.history.length > 0) {
           e.preventDefault();
-          setSelection((prev) => undoSelectionState(prev));
+          setSelection((prev) => undoSelectionState(prev, poolIdsRef.current));
         }
         return;
       }
@@ -1178,7 +1213,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     });
     if (!ok) return;
     await getSyncEngine()?.emptyTrash();
-    setSelection((prev) => clearSelectionState(prev));
+    setSelection(createEmptySelectionState());
     pushToast(bi('回收站已清空', 'Trash emptied'), 'info');
   };
 
@@ -1330,7 +1365,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   const crossingTrash = (tab === 'trash') !== (t.key === 'trash');
                   setTab(t.key);
                   if (crossingTrash) {
-                    setSelection((prev) => clearSelectionState(prev));
+                    setSelection(createEmptySelectionState());
                   }
                 }}
                 className={`px-1.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-medium transition-all inline-flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer whitespace-nowrap min-w-0 ${

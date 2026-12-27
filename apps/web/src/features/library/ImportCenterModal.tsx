@@ -252,6 +252,9 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
           : bi(`成功导入 ${changedQs.length} 道题目`, `Imported ${changedQs.length} questions`),
         'success',
       );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast(bi(`导入失败：${msg}`, `Import failed: ${msg}`), 'error');
     } finally {
       setBusy(false);
     }

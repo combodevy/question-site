@@ -1,16 +1,24 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
   BookOpen,
   FileSpreadsheet,
+  LogOut,
   Moon,
   Send,
   ShieldAlert,
   Sun,
   Users,
 } from 'lucide-react';
-import { authApi, getStoredToken, setStoredToken, type AuthUserSummary } from '@/lib/api';
+import {
+  TOKEN_STORAGE_KEY,
+  authApi,
+  getStoredToken,
+  onSessionExpired,
+  setStoredToken,
+  type AuthUserSummary,
+} from '@/lib/api';
 import { resolveIsDark, useUiStore } from '@/store/useUiStore';
 import { Button } from '@/components/ui/Button';
 import { ToastHost } from '@/components/ui/ToastHost';
@@ -36,24 +44,63 @@ export const AdminApp: React.FC = () => {
   const [password, setPassword] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
 
-  const checkSession = async () => {
+  const sessionSeqRef = useRef(0);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const checkSession = useCallback(async () => {
+    const seq = ++sessionSeqRef.current;
     setState('loading');
     try {
       if (!getStoredToken()) {
         const refreshed = await authApi.refresh();
+        if (seq !== sessionSeqRef.current) return;
         if (refreshed?.token) setStoredToken(refreshed.token);
       }
       const me = await authApi.me();
+      if (seq !== sessionSeqRef.current) return;
       setUser(me.user);
       setState(me.user.isAdmin ? 'ready' : 'forbidden');
     } catch {
+      if (seq !== sessionSeqRef.current) return;
+      setUser(null);
       setState('unauth');
     }
-  };
+  }, []);
 
   useEffect(() => {
     void checkSession();
-  }, []);
+  }, [checkSession]);
+
+  useEffect(() => {
+    const unsub = onSessionExpired(() => {
+      sessionSeqRef.current += 1;
+      const wasReady = stateRef.current === 'ready';
+      setUser(null);
+      setPassword('');
+      setState('unauth');
+      if (wasReady) {
+        pushToast('登录状态已过期，请重新登录', 'warning');
+      }
+    });
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key !== TOKEN_STORAGE_KEY) return;
+      if (!ev.newValue) {
+        sessionSeqRef.current += 1;
+        setUser(null);
+        setPassword('');
+        setBankTargetUid(undefined);
+        setState('unauth');
+        return;
+      }
+      void checkSession();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      unsub();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [checkSession, pushToast]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -61,12 +108,24 @@ export const AdminApp: React.FC = () => {
     try {
       const res = await authApi.login(username.trim(), password);
       setStoredToken(res.token);
+      setPassword('');
       await checkSession();
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setLoginBusy(false);
     }
+  };
+
+  const handleLogout = async () => {
+    sessionSeqRef.current += 1;
+    await authApi.logout(false);
+    setStoredToken(null);
+    setUser(null);
+    setPassword('');
+    setBankTargetUid(undefined);
+    setState('unauth');
+    pushToast('已退出管理控制台', 'info');
   };
 
   const isDarkActive = resolveIsDark(theme);
@@ -123,9 +182,21 @@ export const AdminApp: React.FC = () => {
             </Button>
           </form>
 
-          <a href="/index.html" className="block text-center text-xs text-ink-muted hover:text-ink">
-            ← 返回刷题前台
-          </a>
+          <div className="flex items-center justify-between text-xs pt-1">
+            <a href="/index.html" className="text-ink-muted hover:text-ink">
+              ← 返回刷题前台
+            </a>
+            {state === 'forbidden' && (
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="text-ink-muted hover:text-ink inline-flex items-center gap-1"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                退出登录
+              </button>
+            )}
+          </div>
         </div>
         <ToastHost />
         <ConfirmDialog />
@@ -170,31 +241,53 @@ export const AdminApp: React.FC = () => {
             <ArrowLeft className="w-3.5 h-3.5" />
             返回前台
           </a>
-          <button
-            type="button"
-            onClick={toggleDark}
-            className="w-8 h-8 rounded-lg border border-line text-ink-muted hover:text-ink flex items-center justify-center"
-          >
-            {isDarkActive ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              title="退出登录"
+              aria-label="退出登录"
+              className="w-8 h-8 rounded-lg border border-line text-ink-muted hover:text-red-500 hover:border-red-500/40 flex items-center justify-center"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleDark}
+              title="切换主题"
+              aria-label="切换主题"
+              className="w-8 h-8 rounded-lg border border-line text-ink-muted hover:text-ink flex items-center justify-center"
+            >
+              {isDarkActive ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
         </div>
       </aside>
 
-      <header className="md:hidden bg-surface border-b border-line px-4 py-3 flex items-center justify-between">
-        <span className="text-sm font-semibold text-ink">Admin Console</span>
+      <header className="md:hidden bg-surface border-b border-line px-4 py-3 flex items-center justify-between gap-2">
+        <span className="text-sm font-semibold text-ink whitespace-nowrap">Admin Console</span>
         <div className="flex items-center gap-1.5 overflow-x-auto">
           {nav.map((item) => (
             <button
               key={item.key}
               type="button"
               onClick={() => setTab(item.key)}
-              className={`px-2.5 py-1 rounded-lg text-xs ${
+              className={`px-2.5 py-1 rounded-lg text-xs whitespace-nowrap ${
                 tab === item.key ? 'bg-accent text-accent-fg' : 'text-ink-muted'
               }`}
             >
               {item.label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            title="退出登录"
+            aria-label="退出登录"
+            className="w-7 h-7 rounded-lg border border-line text-ink-muted hover:text-red-500 flex items-center justify-center flex-shrink-0"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+          </button>
         </div>
       </header>
 

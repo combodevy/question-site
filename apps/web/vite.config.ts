@@ -30,9 +30,16 @@ function serveRootStaticPlugin(): Plugin {
       next();
       return;
     }
-    const rel = decodeURIComponent(rawUrl).replace(/^\/+/, '');
+    let rel: string;
+    try {
+      rel = decodeURIComponent(rawUrl).replace(/^\/+/, '');
+    } catch {
+      res.statusCode = 400;
+      res.end('Bad Request');
+      return;
+    }
     const resolved = path.resolve(REPO_ROOT, rel);
-    if (!resolved.startsWith(REPO_ROOT)) {
+    if (resolved !== REPO_ROOT && !resolved.startsWith(REPO_ROOT + path.sep)) {
       res.statusCode = 403;
       res.end('Forbidden');
       return;
@@ -92,9 +99,32 @@ export default defineConfig({
         clientsClaim: true,
         skipWaiting: true,
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/admin\.html/, /^\/admin$/, /^\/lab\.html/, /^\/lab$/, /^\/english\//, /^\/fonts\//, /^\/media\//],
+        navigateFallbackDenylist: [
+          /^\/api\//,
+          /^\/admin(?:\/|\.html|$)/,
+          /^\/lab(?:\/|\.html|$)/,
+          /^\/english\//,
+          /^\/fonts\//,
+          /^\/media\//,
+        ],
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-        globIgnores: ['**/admin.html', '**/assets/admin-*.js'],
+        globIgnores: ['**/admin.html', '**/assets/admin-*'],
+        runtimeCaching: [
+          {
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && /^\/(english|fonts)\//.test(url.pathname),
+            handler: 'StaleWhileRevalidate',
+            options: {
+              cacheName: 'qs-static-assets',
+              expiration: {
+                maxEntries: 200,
+                maxAgeSeconds: 30 * 24 * 60 * 60,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+        ],
       },
     }),
   ],

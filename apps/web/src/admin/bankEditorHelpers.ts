@@ -32,6 +32,44 @@ export type ReconciledAdminSaveAction =
       savedQuestions: Question[];
     };
 
+export const LEGACY_QUESTION_ALIAS_KEYS = ['stem', 'options', 'ans', 'analysis'] as const;
+
+/**
+ * Strips legacy duplicate alias fields appended by GET /api/admin/set-details so Raw JSON
+ * edits to canonical fields (e.g. clearing `d: ""`) are never resurrected by stale aliases.
+ */
+export function stripLegacyQuestionAliases<T>(raw: T): T {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const copy = { ...(raw as Record<string, unknown>) };
+  for (const key of LEGACY_QUESTION_ALIAS_KEYS) {
+    delete copy[key];
+  }
+  return copy as T;
+}
+
+export function stripLegacyQuestionsAliases<T>(items: T[]): T[] {
+  return items.map((item) => stripLegacyQuestionAliases(item));
+}
+
+export function isAdminSaveSnapshotCurrent(params: {
+  snapshot: AdminSaveSnapshot;
+  currentLoadSeq: number;
+  currentSelectedUid: string;
+  currentLoadedCtx: LoadedBankContext | null;
+  currentDraftRev: number;
+}): boolean {
+  const { snapshot, currentLoadSeq, currentSelectedUid, currentLoadedCtx, currentDraftRev } =
+    params;
+  return Boolean(
+    currentLoadSeq === snapshot.loadSeq &&
+      currentSelectedUid === snapshot.userId &&
+      currentLoadedCtx &&
+      currentLoadedCtx.userId === snapshot.userId &&
+      currentLoadedCtx.setId === snapshot.setId &&
+      currentDraftRev === snapshot.draftRev,
+  );
+}
+
 export function validateQuestionListStrict(
   items: unknown[],
 ): { ok: true; questions: Question[] } | { ok: false; error: string } {

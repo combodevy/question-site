@@ -404,43 +404,56 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
 
   submitDelayedExam: async () => {
     const st = get();
-    if (st.delayedGraded || st.submittingDelayed) return false;
+    if (!st.active || st.finished || st.delayedGraded || st.submittingDelayed) return false;
+    const capturedUserId = st.userId;
+    const capturedSessionId = st.sessionId;
+    const isStillSameSession = (): boolean => {
+      const cur = get();
+      return cur.active && !cur.finished && cur.userId === capturedUserId && cur.sessionId === capturedSessionId;
+    };
+
+    const entries: LabHistoryEntry[] = [];
+    for (const item of st.queue) {
+      const ans = st.answers[item.instanceId];
+      if (!ans || !ans.answered) continue;
+      // Deterministic rid per answered instance guarantees retry idempotency (R8)
+      const deterministicRid =
+        ans.historyRid || `${item.questionId}::${ans.recordedAt}::${item.instanceId}`;
+      entries.push({
+        rid: deterministicRid,
+        id: item.questionId,
+        r: ans.ok,
+        t: ans.recordedAt || Date.now(),
+        d: ans.durationMs,
+        ...(ans.conf ? { conf: ans.conf } : {}),
+        ...(ans.rating ? { rating: ans.rating } : {}),
+        mode: st.mode,
+        ...(ans.blindUsed ? { blind: true } : {}),
+        ...(item.isRequeued ? { requeued: true } : {}),
+      });
+    }
+
+    const engine = entries.length > 0 ? getLabSyncEngine() : null;
+    if (entries.length > 0 && (!engine || engine.userId !== capturedUserId)) {
+      // R8: Never silently drop history or clear snapshot when sync engine is unavailable or belongs to another account
+      return false;
+    }
+
     set({ submittingDelayed: true });
     try {
-      const entries: LabHistoryEntry[] = [];
-      for (const item of st.queue) {
-        const ans = st.answers[item.instanceId];
-        if (!ans || !ans.answered) continue;
-        // Deterministic rid per answered instance guarantees retry idempotency (R8)
-        const deterministicRid =
-          ans.historyRid || `${item.questionId}::${ans.recordedAt}::${item.instanceId}`;
-        entries.push({
-          rid: deterministicRid,
-          id: item.questionId,
-          r: ans.ok,
-          t: ans.recordedAt || Date.now(),
-          d: ans.durationMs,
-          ...(ans.conf ? { conf: ans.conf } : {}),
-          ...(ans.rating ? { rating: ans.rating } : {}),
-          mode: st.mode,
-          ...(ans.blindUsed ? { blind: true } : {}),
-          ...(item.isRequeued ? { requeued: true } : {}),
-        });
-      }
-      if (entries.length > 0) {
-        const engine = getLabSyncEngine();
-        if (!engine) {
-          // R8: Never silently drop history or clear snapshot when sync engine is unavailable
-          set({ submittingDelayed: false });
-          return false;
-        }
+      if (entries.length > 0 && engine) {
         await engine.appendHistory(entries);
       }
-      clearUnfinishedLabSnapshot(st.userId);
+      if (!isStillSameSession()) {
+        return false;
+      }
+      clearUnfinishedLabSnapshot(capturedUserId);
       set({ delayedGraded: true, submittingDelayed: false, finished: true });
       return true;
     } catch {
-      set({ submittingDelayed: false });
+      if (isStillSameSession()) {
+        set({ submittingDelayed: false });
+      }
       return false;
     }
   },

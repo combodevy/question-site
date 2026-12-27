@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import { useAnimatedPresence } from '@/hooks/useAnimatedPresence';
 
@@ -33,12 +33,16 @@ export const Modal: React.FC<ModalProps> = ({
   children,
 }) => {
   const { mounted, phase } = useAnimatedPresence(open, 200);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open || !closeOnEsc) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (document.querySelector('[data-select-open="true"]')) return;
+        const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+        const topDialog = dialogs.length > 0 ? dialogs[dialogs.length - 1] : null;
+        if (topDialog && dialogRef.current && topDialog !== dialogRef.current) return;
         e.stopPropagation();
         onClose();
       }
@@ -61,6 +65,7 @@ export const Modal: React.FC<ModalProps> = ({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         className={`w-full ${SIZE_CLS[size]} max-h-[90dvh] flex flex-col bg-surface border border-line rounded-2xl shadow-2xl overflow-hidden ${

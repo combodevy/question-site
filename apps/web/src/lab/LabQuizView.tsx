@@ -32,7 +32,11 @@ import type { LiveLabSnapshot, LabStats } from '@/lab/hooks';
 import { useLabAuthStore } from '@/lab/useLabAuthStore';
 import { useLabQuizStore } from '@/lab/useLabQuizStore';
 import { getLabSyncEngine } from '@/lab/syncEngine';
-import { hasMeaningfulDraft, shouldIgnoreQuizKeydown } from '@/lib/keyboard';
+import {
+  findNextUnansweredIndex,
+  hasMeaningfulDraft,
+  shouldIgnoreQuizKeydown,
+} from '@/lib/keyboard';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { Button } from '@/components/ui/Button';
@@ -240,25 +244,33 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
   }, [q, hintsUsed, item]);
 
   const savePassageHighlight = () => {
-    if (!q || typeof window === 'undefined') return;
+    if (!q || !q.psg || typeof window === 'undefined') return;
     const sel = window.getSelection()?.toString().trim() || '';
     if (!sel || sel.length < 2) {
       pushToast(bi('请先用鼠标选中短文中的关键句', 'Select key text in the passage first'), 'info');
       return;
     }
-    setHighlightsMap((prev) => {
-      const existing = prev[q.id] || [];
-      if (existing.includes(sel)) return prev;
-      const next = { ...prev, [q.id]: [...existing, sel.slice(0, 180)] };
-      try {
-        localStorage.setItem(`qs_lab_highlights_${user?.id || 'anon'}`, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    const snippet = sel.slice(0, 180);
+    if (!q.psg.includes(snippet)) {
+      pushToast(bi('请仅选中阅读短文中的文本进行标亮', 'Please select text from within the passage'), 'info');
+      return;
+    }
+    const alreadyExists = (highlightsMap[q.id] || []).includes(snippet);
+    if (!alreadyExists) {
+      setHighlightsMap((prev) => {
+        const existing = prev[q.id] || [];
+        if (existing.includes(snippet)) return prev;
+        const next = { ...prev, [q.id]: [...existing, snippet] };
+        try {
+          localStorage.setItem(`qs_lab_highlights_${user?.id || 'anon'}`, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      pushToast(bi('已标注关键依据句', 'Highlighted evidence sentence'), 'success');
+    }
     window.getSelection()?.removeAllRanges();
-    pushToast(bi('已标注关键依据句', 'Highlighted evidence sentence'), 'success');
   };
 
   const clearPassageHighlights = () => {
@@ -307,7 +319,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
     const rid = `${q.id}::lab::${now}::${Math.random().toString(36).slice(2, 6)}`;
     const blindUsed = Boolean(settings.blindRecall && (q.type === 'mcq' || q.type === 'multi'));
 
-    const chosenConf = confidence;
+    const chosenConf = q.type === 'qa' ? undefined : confidence;
     recordAnswer(item.instanceId, {
       answered: true,
       userAns: userAnsRaw,
@@ -450,6 +462,42 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
   };
 
   const handleFinishSession = async () => {
+    const st = useLabQuizStore.getState();
+    const unanswered = st.queue.filter((it) => !st.answers[it.instanceId]?.answered);
+    if (unanswered.length > 0 && st.queue.length > 0) {
+      const capturedUserId = st.userId;
+      const capturedSessionId = st.sessionId;
+      const okConfirm = await confirm({
+        title: st.settings.delayedFeedback
+          ? bi('尚有题目未作答，确认交卷？', 'Submit Exam With Unanswered Items?')
+          : bi('提前结算本次练习', 'Finish Session Early'),
+        message: bi(
+          `还有 ${unanswered.length} / ${st.queue.length} 题未作答。确定直接${st.settings.delayedFeedback ? '交卷' : '结算'}吗？`,
+          `${unanswered.length} of ${st.queue.length} questions are still unanswered. ${st.settings.delayedFeedback ? 'Submit' : 'Finish'} anyway?`,
+        ),
+        confirmText: st.settings.delayedFeedback
+          ? bi('仍然交卷', 'Submit Now')
+          : bi('仍然结算', 'Finish Now'),
+        cancelText: bi('去补答', 'Keep Answering'),
+      });
+      const cur = useLabQuizStore.getState();
+      if (!cur.active || cur.finished || cur.userId !== capturedUserId || cur.sessionId !== capturedSessionId) {
+        return;
+      }
+      if (!okConfirm) {
+        const nextUnanswered = findNextUnansweredIndex(
+          cur.queue,
+          (it) => it.instanceId,
+          cur.answers,
+          cur.idx,
+        );
+        if (nextUnanswered !== -1 && nextUnanswered !== cur.idx) {
+          cur.setIndex(nextUnanswered);
+        }
+        return;
+      }
+    }
+
     const ok = await finishSession();
     if (!ok && settings.delayedFeedback && !delayedGraded) {
       pushToast(
@@ -508,7 +556,9 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
         anyModalOpen ||
         ui.dialog ||
         !item ||
-        !q
+        !q ||
+        (typeof document !== 'undefined' &&
+          Boolean(document.querySelector('[role="dialog"][aria-modal="true"]')))
       ) {
         return;
       }
@@ -534,7 +584,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
       }
 
       // Confidence hotkeys Z/X/C
-      if (!isAnswered && settings.confidenceMode !== 'off') {
+      if (!isAnswered && settings.confidenceMode !== 'off' && q.type !== 'qa') {
         const k = e.key.toLowerCase();
         if (k === 'z') {
           e.preventDefault();
@@ -557,7 +607,14 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
       }
 
       // G to flag lucky guess right after immediate correct answer
-      if (isAnswered && !settings.delayedFeedback && saved?.ok && e.key.toLowerCase() === 'g') {
+      if (
+        isAnswered &&
+        !settings.delayedFeedback &&
+        saved?.ok &&
+        saved.conf !== 1 &&
+        q.type !== 'qa' &&
+        e.key.toLowerCase() === 'g'
+      ) {
         e.preventDefault();
         handleMarkAsLuckyGuess();
         return;
@@ -1423,6 +1480,15 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                 <Highlighter className="w-3 h-3 text-amber-500" />
                 {bi('标亮', 'Mark')}
               </button>
+              {currentHighlights.length > 0 && (
+                <button
+                  type="button"
+                  onClick={clearPassageHighlights}
+                  className="px-2 py-1 rounded border border-line text-xs text-ink-muted hover:text-ink"
+                >
+                  {bi('清除', 'Clear')}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setPsgFontSize((v) => Math.max(12, v - 1))}

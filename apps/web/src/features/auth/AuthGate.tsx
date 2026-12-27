@@ -307,7 +307,7 @@ export const ReauthModal: React.FC<{ open: boolean; onClose: () => void }> = ({ 
             size="sm"
             onClick={() => {
               onClose();
-              void logout(true);
+              void logout(false);
             }}
           >
             {bi('切换其他账号', 'Switch Account')}

@@ -310,16 +310,37 @@ export function clearSelectionState(state: LibrarySelectionState): LibrarySelect
   };
 }
 
-export function undoSelectionState(state: LibrarySelectionState): LibrarySelectionState {
+export function undoSelectionState(
+  state: LibrarySelectionState,
+  validIds?: Set<string>,
+): LibrarySelectionState {
   if (state.history.length === 0) return state;
-  const prev = state.history[state.history.length - 1];
+  let idx = state.history.length - 1;
+  while (idx >= 0) {
+    const rawPrev = state.history[idx];
+    const nextSelected = new Set<string>();
+    for (const id of rawPrev) {
+      if (!validIds || validIds.has(id)) nextSelected.add(id);
+    }
+    const remainingHistory = state.history.slice(0, idx);
+    if (!validIds || !setsEqual(nextSelected, state.selectedIds) || remainingHistory.length === 0) {
+      return {
+        ...state,
+        selectedIds: nextSelected,
+        anchorId: null,
+        rangeBaseIds: null,
+        rangeMode: null,
+        history: remainingHistory,
+      };
+    }
+    idx--;
+  }
   return {
     ...state,
-    selectedIds: new Set(prev),
     anchorId: null,
     rangeBaseIds: null,
     rangeMode: null,
-    history: state.history.slice(0, -1),
+    history: [],
   };
 }
 
@@ -337,21 +358,60 @@ export function pruneNonExistentSelection(
   state: LibrarySelectionState,
   existingIds: Set<string>,
 ): LibrarySelectionState {
-  if (state.selectedIds.size === 0) return state;
-  let changed = false;
-  const next = new Set<string>();
+  if (state.selectedIds.size === 0 && state.history.length === 0) return state;
+
+  let selectedChanged = false;
+  const nextSelected = new Set<string>();
   for (const id of state.selectedIds) {
-    if (existingIds.has(id)) next.add(id);
-    else changed = true;
+    if (existingIds.has(id)) nextSelected.add(id);
+    else selectedChanged = true;
   }
-  if (!changed) return state;
+
+  let historyChanged = false;
+  const nextHistory: Set<string>[] = [];
+  for (const snap of state.history) {
+    const filtered = new Set<string>();
+    let snapChanged = false;
+    for (const id of snap) {
+      if (existingIds.has(id)) filtered.add(id);
+      else snapChanged = true;
+    }
+    if (snapChanged) historyChanged = true;
+    const prevTop = nextHistory[nextHistory.length - 1];
+    if (prevTop && setsEqual(prevTop, filtered)) {
+      historyChanged = true;
+      continue;
+    }
+    nextHistory.push(filtered);
+  }
+  while (
+    nextHistory.length > 0 &&
+    setsEqual(nextHistory[nextHistory.length - 1], nextSelected)
+  ) {
+    nextHistory.pop();
+    historyChanged = true;
+  }
+
+  if (!selectedChanged && !historyChanged) return state;
+
   return {
     ...state,
-    selectedIds: next,
-    anchorId: state.anchorId && existingIds.has(state.anchorId) ? state.anchorId : null,
-    focusId: state.focusId && existingIds.has(state.focusId) ? state.focusId : null,
-    rangeBaseIds: null,
-    rangeMode: null,
+    selectedIds: nextSelected,
+    anchorId:
+      selectedChanged
+        ? state.anchorId && existingIds.has(state.anchorId)
+          ? state.anchorId
+          : null
+        : state.anchorId,
+    focusId:
+      selectedChanged
+        ? state.focusId && existingIds.has(state.focusId)
+          ? state.focusId
+          : null
+        : state.focusId,
+    rangeBaseIds: selectedChanged ? null : state.rangeBaseIds,
+    rangeMode: selectedChanged ? null : state.rangeMode,
+    history: nextHistory,
   };
 }
 

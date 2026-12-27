@@ -67,10 +67,20 @@ export const BankManagerModal: React.FC<BankManagerModalProps> = ({
       message: bi(`将科目 "${sub}" 重命名为：`, `Rename "${sub}" to:`),
       defaultValue: sub,
     });
-    if (!next || next.trim() === sub) return;
-    await getSyncEngine()?.renameSubject(sub, next.trim());
-    setSelectedSub(next.trim());
-    pushToast(bi('科目名称已更新', 'Subject renamed'), 'success');
+    const clean = next?.trim() || '';
+    if (!clean || clean === sub) return;
+    if (clean.length > 200) {
+      pushToast(bi('科目名称不能超过 200 个字符', 'Subject name cannot exceed 200 characters'), 'warning');
+      return;
+    }
+    try {
+      await getSyncEngine()?.renameSubject(sub, clean);
+      setSelectedSub(clean);
+      pushToast(bi('科目名称已更新', 'Subject renamed'), 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast(bi(`重命名失败：${msg}`, `Rename failed: ${msg}`), 'error');
+    }
   };
 
   const handleDeleteSub = async (sub: string) => {
@@ -84,11 +94,16 @@ export const BankManagerModal: React.FC<BankManagerModalProps> = ({
       danger: true,
     });
     if (!ok) return;
-    await getSyncEngine()?.softDeleteQuestions(
-      targets.map((q) => q.id),
-      'delete-subject',
-    );
-    pushToast(bi(`已将 ${targets.length} 题移入回收站`, 'Subject moved to Trash'), 'info');
+    try {
+      await getSyncEngine()?.softDeleteQuestions(
+        targets.map((q) => q.id),
+        'delete-subject',
+      );
+      pushToast(bi(`已将 ${targets.length} 题移入回收站`, 'Subject moved to Trash'), 'info');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast(bi(`操作失败：${msg}`, `Action failed: ${msg}`), 'error');
+    }
   };
 
   const handleRenameChap = async (sub: string, chap: string) => {
@@ -97,9 +112,19 @@ export const BankManagerModal: React.FC<BankManagerModalProps> = ({
       message: bi(`将章节 "${chap}" 重命名为：`, `Rename "${chap}" to:`),
       defaultValue: chap,
     });
-    if (!next || next.trim() === chap) return;
-    await getSyncEngine()?.renameChapter(sub, chap, next.trim());
-    pushToast(bi('章节名称已更新', 'Chapter renamed'), 'success');
+    const clean = next?.trim() || '';
+    if (!clean || clean === chap) return;
+    if (clean.length > 200) {
+      pushToast(bi('章节名称不能超过 200 个字符', 'Chapter name cannot exceed 200 characters'), 'warning');
+      return;
+    }
+    try {
+      await getSyncEngine()?.renameChapter(sub, chap, clean);
+      pushToast(bi('章节名称已更新', 'Chapter renamed'), 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast(bi(`重命名失败：${msg}`, `Rename failed: ${msg}`), 'error');
+    }
   };
 
   const handleDeleteChap = async (sub: string, chap: string) => {
@@ -113,11 +138,16 @@ export const BankManagerModal: React.FC<BankManagerModalProps> = ({
       danger: true,
     });
     if (!ok) return;
-    await getSyncEngine()?.softDeleteQuestions(
-      targets.map((q) => q.id),
-      'delete-chapter',
-    );
-    pushToast(bi(`已将 ${targets.length} 题移入回收站`, 'Chapter moved to Trash'), 'info');
+    try {
+      await getSyncEngine()?.softDeleteQuestions(
+        targets.map((q) => q.id),
+        'delete-chapter',
+      );
+      pushToast(bi(`已将 ${targets.length} 题移入回收站`, 'Chapter moved to Trash'), 'info');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast(bi(`操作失败：${msg}`, `Action failed: ${msg}`), 'error');
+    }
   };
 
   return (

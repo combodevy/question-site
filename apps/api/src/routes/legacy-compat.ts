@@ -52,6 +52,7 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
 
     // 2. SAVE QUESTION SET (writes to normalized v2_* tables inside atomic SQLite transaction)
     router.post('/save-question-set', async (c) => {
+        const config = c.get('config');
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
 
@@ -89,7 +90,7 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                 ? (body.partialValues as Record<string, unknown>)
                 : {};
 
-        const ip = clientIp(c.req.raw);
+        const ip = clientIp(c.req.raw, { trustCfProxy: config.trustCfProxy });
         const ua = c.req.header('user-agent') || 'unknown';
         const logDelta = delta ? { ...delta, ip, ua } : { ip, ua };
         const now = Date.now();
@@ -386,7 +387,9 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                         for (const row of existingActive) keptIds.add(row.id);
                     }
 
-                    // 2) 回收站同步（全量态以客户端 state.trash 为准）
+                    // 2) 回收站同步（全量态且显式传入 state.trash 时以客户端为准）
+                    const hasTrashField =
+                        Object.prototype.hasOwnProperty.call(st, 'trash') && st.trash !== undefined;
                     const keptTrashIds = new Set<string>();
                     if (
                         st.trash &&
@@ -485,7 +488,7 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                             if (!keptIds.has(row.id) && !keptTrashIds.has(row.id)) {
                                 markPurged.run(now, now, nextSeq, authUser.id, row.id);
                             }
-                        } else if (row.deleted_at != null && !statePartial) {
+                        } else if (row.deleted_at != null && !statePartial && hasTrashField) {
                             if (!keptTrashIds.has(row.id) && !keptIds.has(row.id)) {
                                 markPurged.run(now, now, nextSeq, authUser.id, row.id);
                             }
@@ -499,9 +502,7 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                             rawDb
                                 .prepare('DELETE FROM v2_answer_history WHERE user_id = ?')
                                 .run(authUser.id);
-                            if (st.history.length === 0 && !(historyAppend && historyAppend.length)) {
-                                historyResetSeq = nextSeq;
-                            }
+                            historyResetSeq = nextSeq;
                         }
                         const combinedHist = [
                             ...(st.history as Array<Record<string, unknown>>),
@@ -609,6 +610,7 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
 
     // 3. USER BACKUPS (POST / GET)
     router.post('/user-backups', async (c) => {
+        const config = c.get('config');
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
 
@@ -739,6 +741,7 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
 
     // 5. CLIENT ERRORS
     router.post('/client-errors', async (c) => {
+        const config = c.get('config');
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
 
@@ -752,7 +755,7 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
         const msg = typeof body.message === 'string' ? body.message.slice(0, 300) : 'unknown';
         const stack = typeof body.stack === 'string' ? body.stack.slice(0, 500) : '';
         const page = typeof body.page === 'string' ? body.page.slice(0, 200) : '';
-        const ip = clientIp(c.req.raw);
+        const ip = clientIp(c.req.raw, { trustCfProxy: config.trustCfProxy });
 
         rawDb
             .prepare(

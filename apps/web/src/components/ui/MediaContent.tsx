@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { MediaItem } from '@qs/shared';
 import { parseMediaSegments } from '@/lib/text';
 import { HighlightedText } from './HighlightedText';
@@ -17,7 +17,24 @@ export const MediaContent: React.FC<MediaContentProps> = ({
   className = '',
 }) => {
   const [zoomSrc, setZoomSrc] = useState<{ src: string; alt: string } | null>(null);
+  const lightboxRef = useRef<HTMLDivElement | null>(null);
   const segments = parseMediaSegments(text, media);
+
+  useEffect(() => {
+    if (!zoomSrc) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (document.querySelector('[data-select-open="true"]')) return;
+        const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+        const topDialog = dialogs.length > 0 ? dialogs[dialogs.length - 1] : null;
+        if (topDialog && lightboxRef.current && topDialog !== lightboxRef.current) return;
+        e.stopPropagation();
+        setZoomSrc(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [zoomSrc]);
 
   return (
     <>
@@ -33,7 +50,10 @@ export const MediaContent: React.FC<MediaContentProps> = ({
                   src={seg.src}
                   alt={seg.alt}
                   loading="lazy"
-                  onClick={() => setZoomSrc({ src: seg.src, alt: seg.alt })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setZoomSrc({ src: seg.src, alt: seg.alt });
+                  }}
                   className="max-w-full max-h-72 rounded-xl border border-line bg-white object-contain cursor-zoom-in"
                 />
               </div>
@@ -55,8 +75,15 @@ export const MediaContent: React.FC<MediaContentProps> = ({
 
       {zoomSrc && (
         <div
+          ref={lightboxRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={zoomSrc.alt || 'Image preview'}
           className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 cursor-zoom-out"
-          onClick={() => setZoomSrc(null)}
+          onClick={(e) => {
+            e.stopPropagation();
+            setZoomSrc(null);
+          }}
         >
           <img
             src={zoomSrc.src}

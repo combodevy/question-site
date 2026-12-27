@@ -11,7 +11,8 @@ import {
 } from '@/lib/api';
 import { deleteUserDb } from '@/db';
 import { getSyncEngine, startSyncEngine, stopSyncEngine } from '@/sync/engine';
-import { useQuizStore } from '@/store/useQuizStore';
+import { clearUnfinishedQuizSnapshot, useQuizStore } from '@/store/useQuizStore';
+import { useUiStore } from '@/store/useUiStore';
 
 export type AuthStatus = 'booting' | 'authenticated' | 'unauthenticated';
 
@@ -62,17 +63,23 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
       startSyncEngine(localClaims.id);
       try {
-        const res = await authApi.me();
-        set({ user: res.user, sessionExpired: false });
+        const res = await authApi.me(localClaims.id);
+        const cur = get();
+        if (cur.status === 'authenticated' && cur.user?.id === res.user.id && res.user.id === localClaims.id) {
+          set({ user: res.user, sessionExpired: false });
+        }
       } catch {
         // Offline or expired (onSessionExpired sets sessionExpired=true if refresh failed)
       }
-      void get().fetchSavedAccounts();
+      if (get().status === 'authenticated' && get().user?.id === localClaims.id) {
+        void get().fetchSavedAccounts();
+      }
       return;
     }
 
     // No stored access token — try HttpOnly refresh cookie silently
     const refreshed = await authApi.refresh();
+    if (get().status !== 'booting') return;
     if (refreshed?.ok && refreshed.token) {
       setStoredToken(refreshed.token);
       const claims = parseJwtSub(refreshed.token);
@@ -89,8 +96,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
     }
 
-    set({ status: 'unauthenticated', user: null, sessionExpired: false });
-    void get().fetchSavedAccounts();
+    if (get().status === 'booting') {
+      set({ status: 'unauthenticated', user: null, sessionExpired: false });
+      void get().fetchSavedAccounts();
+    }
   },
 
   login: async (username, password) => {
@@ -100,6 +109,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       // ignore flush error before switch
     }
     const res = await authApi.login(username, password);
+    useUiStore.getState().dismissDialog();
     useQuizStore.getState().detachSession();
     stopSyncEngine();
     setStoredToken(res.token);
@@ -122,6 +132,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       // ignore flush error before switch
     }
     const res = await authApi.signup(username, password);
+    useUiStore.getState().dismissDialog();
     useQuizStore.getState().detachSession();
     stopSyncEngine();
     setStoredToken(res.token);
@@ -165,11 +176,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
     }
 
+    useUiStore.getState().dismissDialog();
     useQuizStore.getState().detachSession();
     stopSyncEngine();
     setStoredToken(null);
     await authApi.logout(logoutAll);
     if (clearLocalDb && uid) {
+      clearUnfinishedQuizSnapshot(uid);
       await deleteUserDb(uid).catch(() => undefined);
     }
     set({ status: 'unauthenticated', user: null, sessionExpired: false });
@@ -178,9 +191,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   refreshMe: async () => {
+    const expectedUid = get().user?.id;
+    if (!expectedUid || get().status !== 'authenticated') return;
     try {
-      const res = await authApi.me();
-      set({ user: res.user, sessionExpired: false });
+      const res = await authApi.me(expectedUid);
+      const cur = get();
+      if (cur.status === 'authenticated' && cur.user?.id === expectedUid && res.user.id === expectedUid) {
+        set({ user: res.user, sessionExpired: false });
+      }
     } catch {
       // ignore
     }
@@ -206,6 +224,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         // ignore pre-switch flush failure
       }
       const res = await authApi.switchAccount(targetUserId);
+      useUiStore.getState().dismissDialog();
       useQuizStore.getState().detachSession();
       stopSyncEngine();
       setStoredToken(res.token);
@@ -227,6 +246,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   removeSavedAccount: async (targetUserId) => {
     await authApi.removeAccount(targetUserId);
     if (get().user?.id === targetUserId) {
+      useUiStore.getState().dismissDialog();
       useQuizStore.getState().detachSession();
       stopSyncEngine();
       setStoredToken(null);
@@ -250,6 +270,7 @@ if (typeof window !== 'undefined') {
     const st = useAuthStore.getState();
     if (!nextToken) {
       if (st.status === 'authenticated') {
+        useUiStore.getState().dismissDialog();
         useQuizStore.getState().detachSession();
         stopSyncEngine();
         useAuthStore.setState({ status: 'unauthenticated', user: null, sessionExpired: false });
@@ -260,6 +281,7 @@ if (typeof window !== 'undefined') {
     const claims = parseJwtSub(nextToken);
     if (!claims) return;
     if (st.user?.id !== claims.id || st.status !== 'authenticated') {
+      useUiStore.getState().dismissDialog();
       useQuizStore.getState().detachSession();
       stopSyncEngine();
       useAuthStore.setState({

@@ -127,7 +127,8 @@ async function readStreamWithLimit(
 
 export async function readJsonBody<T = Record<string, unknown>>(
     request: Request,
-    maxBytes = MAX_JSON_BYTES
+    maxBytes = MAX_JSON_BYTES,
+    options?: { allowEmpty?: boolean }
 ): Promise<T | null> {
     try {
         const len = parseInt(request.headers.get('content-length') || '0', 10);
@@ -148,12 +149,19 @@ export async function readJsonBody<T = Record<string, unknown>>(
 
         let text: string;
         if (encoding === 'gzip') {
+            if (rawBytes.byteLength === 0 && options?.allowEmpty) {
+                return {} as T;
+            }
             const gunzipped = zlib.gunzipSync(Buffer.from(rawBytes), { maxOutputLength: maxBytes });
             text = gunzipped.toString('utf8');
         } else {
             text = Buffer.from(rawBytes).toString('utf8');
         }
         if (text.length > maxBytes) return null;
+
+        if (options?.allowEmpty && text.trim() === '') {
+            return {} as T;
+        }
 
         const body = JSON.parse(text);
         if (!body || typeof body !== 'object' || Array.isArray(body)) return null;

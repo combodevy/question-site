@@ -728,7 +728,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           <div className="flex flex-col sm:flex-row items-center gap-5">
             <div className="relative w-32 h-32 flex-shrink-0">
               <svg viewBox="0 0 110 110" className="w-full h-full -rotate-90">
-                <circle cx="55" cy="55" r="42" fill="none" stroke="var(--surface-muted)" strokeWidth="14" />
+                <circle cx="55" cy="55" r="42" fill="none" stroke="var(--surface-2)" strokeWidth="14" />
                 {durationBuckets.totalValid > 0 &&
                   durationBuckets.buckets.map((b) => {
                     if (b.count === 0) return null;

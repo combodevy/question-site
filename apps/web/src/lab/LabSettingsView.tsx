@@ -40,9 +40,19 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
   }, [data.settings]);
 
   useEffect(() => {
-    void getLabSyncEngine()
-      ?.getQuarantinedOps()
-      .then((ops) => setQuarantinedOps(ops));
+    let cancelled = false;
+    const engine = getLabSyncEngine();
+    if (!engine) {
+      setQuarantinedOps([]);
+      return;
+    }
+    void engine.readQuarantinedOpsStrict().then((res) => {
+      if (cancelled || !res.ok) return;
+      setQuarantinedOps(res.ops);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [sync.dataRevision]);
 
   const handleExportLabQuarantined = () => {
@@ -243,6 +253,7 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
                         size="sm"
                         variant="outline"
                         loading={quarantineBusyId === item.opId}
+                        disabled={Boolean(quarantineBusyId)}
                         onClick={async () => {
                           setQuarantineBusyId(item.opId);
                           try {
@@ -338,6 +349,7 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
                         size="sm"
                         variant="ghost"
                         className="text-red-500 hover:bg-red-500/10"
+                        disabled={Boolean(quarantineBusyId)}
                         onClick={async () => {
                           const okDiscard = await confirm({
                             title: bi('永久放弃该精练隔离项', 'Permanently Discard Lab Item'),

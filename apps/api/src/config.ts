@@ -20,6 +20,7 @@ const EnvSchema = z.object({
     ADMIN_USERNAMES: z.string().default('devy-admin,admin'),
     CORS_ORIGINS: z.string().optional(),
     CORS_ORIGIN: z.string().optional(),
+    TRUST_CF_PROXY: z.string().optional(),
     NODE_ENV: z.string().default('production'),
 });
 
@@ -31,6 +32,7 @@ export interface AppConfig {
     adminUsernames: string[];
     allowedOrigins: string[];
     isProduction: boolean;
+    trustCfProxy?: boolean;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -59,5 +61,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         adminUsernames: adminUsernames.length > 0 ? adminUsernames : ['admin'],
         allowedOrigins: [...new Set([...DEFAULT_ORIGINS, ...extraOrigins])],
         isProduction: v.NODE_ENV === 'production',
+        trustCfProxy: v.TRUST_CF_PROXY === '1' || v.TRUST_CF_PROXY?.toLowerCase() === 'true',
     };
 }

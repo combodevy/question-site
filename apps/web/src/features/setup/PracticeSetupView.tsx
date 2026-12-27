@@ -20,6 +20,7 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { useQuizStore } from '@/store/useQuizStore';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
+import { naturalCompare } from '@/lib/text';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -259,7 +260,9 @@ export const PracticeSetupView: React.FC<PracticeSetupViewProps> = ({
       return;
     }
 
-    if (mode !== 'natural' && mode !== 'review') {
+    if (mode === 'natural') {
+      pool.sort((a, b) => naturalCompare(a.sub, b.sub) || naturalCompare(a.chap, b.chap));
+    } else if (mode !== 'review') {
       for (let i = pool.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [pool[i], pool[j]] = [pool[j], pool[i]];
