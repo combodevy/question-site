@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   ClipboardCopy,
   Download,
-  Eye,
   FileUp,
   Image as ImageIcon,
   ImagePlus,
@@ -15,7 +14,6 @@ import {
 import type { MediaItem, Question } from '@qs/shared';
 import type { LocalQuestion } from '@/db';
 import {
-  AI_IMPORT_PROMPT,
   BANK_TEMPLATE_JSON,
   areQuestionsContentEqual,
   bindExtractedImagesToQuestions,
@@ -93,7 +91,6 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
   const [previewImageCount, setPreviewImageCount] = useState(0);
   const [pendingUploadImageCount, setPendingUploadImageCount] = useState(0);
   const [convertedSvgCount, setConvertedSvgCount] = useState(0);
-  const [promptPreviewOpen, setPromptPreviewOpen] = useState(false);
   const [sessionUploadedImages, setSessionUploadedImages] = useState<
     Array<{ name: string; url: string }>
   >([]);
@@ -137,7 +134,6 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     setPreviewImageCount(0);
     setPendingUploadImageCount(0);
     setConvertedSvgCount(0);
-    setPromptPreviewOpen(false);
     setSessionUploadedImages([]);
     setUploadProgress(null);
     pendingBlobsRef.current = new Map();
@@ -644,15 +640,7 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
               onClick={copyPrompt}
             >
               <ClipboardCopy className="w-3.5 h-3.5" />
-              {bi('复制 AI 一条龙整理提示词', 'Copy AI One-Stop Prompt')}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => setPromptPreviewOpen((v) => !v)}
-            >
-              <Eye className="w-3.5 h-3.5" />
-              {promptPreviewOpen ? bi('收起提示词', 'Hide Prompt') : bi('查看提示词', 'View Prompt')}
+              {bi('复制提示词', 'Copy Prompt')}
             </Button>
             <Button size="sm" variant="ghost" onClick={downloadTemplate}>
               <Download className="w-3.5 h-3.5" />
@@ -796,15 +784,9 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
               {sourceLabel
                 ? bi(`已加载：${sourceLabel}`, `Loaded: ${sourceLabel}`)
                 : bi(
-                    '拖入 AI 生成的 .zip 图文包 / .docx / .json / .md / .html / .pdf',
-                    'Drop AI-generated .zip pack / .docx / .json / .md / .html / .pdf',
+                    '拖入 .zip / .docx / .json / .md / .html / .pdf',
+                    'Drop .zip / .docx / .json / .md / .html / .pdf',
                   )}
-            </div>
-            <div className="text-[11px] text-ink-muted max-w-xl leading-relaxed">
-              {bi(
-                '含图题目无需手动传图：复制左下角“AI 一条龙整理提示词”发给你的 AI，把 AI 输出的单个 .zip 图文包或 .docx 拖进来即可全自动抽图存服务器并入库',
-                'No manual image uploads needed: copy the AI one-stop prompt below, send it to your AI, and drop the single .zip or .docx here',
-              )}
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               <Button size="sm" variant="primary" loading={busy} onClick={() => fileRef.current?.click()}>
@@ -816,34 +798,6 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
             </div>
           </div>
         </div>
-
-        {/* Expandable AI One-Stop Prompt Viewer */}
-        {promptPreviewOpen && (
-          <div className="p-3.5 rounded-xl border border-accent/35 bg-accent-soft/15 space-y-2 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-ink inline-flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-accent" />
-                {bi('AI 一条龙整理提示词（直接复制发给 ChatGPT / Claude / Gemini / Kimi / DeepSeek 等）', 'AI One-Stop Format Prompt')}
-              </span>
-              <div className="flex items-center gap-1.5">
-                <Button size="sm" variant="primary" onClick={copyPrompt}>
-                  <ClipboardCopy className="w-3.5 h-3.5" />
-                  {bi('一键复制', 'Copy')}
-                </Button>
-                <button
-                  type="button"
-                  onClick={() => setPromptPreviewOpen(false)}
-                  className="p-1 text-ink-muted hover:text-ink"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-            <pre className="p-3 rounded-lg bg-surface border border-line text-[11px] text-ink whitespace-pre-wrap break-words max-h-56 overflow-y-auto custom-scroll font-mono leading-relaxed">
-              {AI_IMPORT_PROMPT}
-            </pre>
-          </div>
-        )}
 
         {/* Compact Session Uploaded Images Strip (auto-binds to JSON & AI format prompt) */}
         {sessionUploadedImages.length > 0 && (
