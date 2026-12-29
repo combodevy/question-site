@@ -1458,10 +1458,18 @@ export const BANK_TEMPLATE_JSON = JSON.stringify(
         {
           id: 'net-105',
           type: 'qa',
-          q: '简述三次握手建立 TCP 连接的过程。',
+          q: '简述三次握手建立 TCP 连接的过程，并结合下表说明各报文标志位含义。\n[表1]',
           o: [],
           a: '1. 客户端发送 SYN 报文请求建立连接；\n2. 服务端回复 SYN+ACK 报文确认并同步序号；\n3. 客户端回传 ACK 报文，连接进入 ESTABLISHED 状态。',
-          d: '核心在于双向确认初始序列号并防历史失效连接。',
+          d: '核心在于双向确认初始序列号并防历史失效连接。如需补充示意图，可在题库编辑器中直接 Ctrl+V 粘贴截图生成 [图1]。',
+          media: [
+            {
+              type: 'table',
+              key: '表1',
+              caption: 'TCP 三次握手关键标志位',
+              html: '<table><thead><tr><th>阶段</th><th>方向</th><th>标志位</th></tr></thead><tbody><tr><td>第一次</td><td>客户端 -> 服务端</td><td>SYN=1</td></tr><tr><td>第二次</td><td>服务端 -> 客户端</td><td>SYN=1, ACK=1</td></tr><tr><td>第三次</td><td>客户端 -> 服务端</td><td>ACK=1</td></tr></tbody></table>',
+            },
+          ],
         },
       ],
     },
@@ -1471,12 +1479,19 @@ export const BANK_TEMPLATE_JSON = JSON.stringify(
 );
 
 export const AI_IMPORT_PROMPT = `请把下面的题目转换成标准 JSON 题库格式。要求：
-1. 顶层结构为 { "科目名": { "章节名": [ 题目数组 ] } }
+1. 顶层结构为 { "科目名": { "章节名": [ 题目数组 ] } }（科目名、章节名均不超过 200 字）。
 2. 每道题包含字段：
    - id: 唯一字符串（如 "subj-101"）
    - type: "mcq"（单选）| "multi"（多选）| "tf"（判断）| "fill"（填空）| "qa"（问答/简答）
-   - q: 题干文本（如有图片或表格用 [图1]、[表1] 占位，配合 media 数组）
-   - o: 选项字符串数组（mcq/multi 必填，不带 A./B. 前缀；tf/fill/qa 填 []）
+   - q: 题干文本（不超过 20000 字）
+   - o: 选项字符串数组（mcq/multi 必填且至少 2 个非空选项，不带 A./B. 前缀；tf/fill/qa 填 []）
    - a: 标准答案（mcq 填单个大写字母 "A"；multi 填按字母序拼接如 "AC"；tf 填 "T" 或 "F"；fill 单空同义词用 "|" 分隔，多空用 ";;" 分隔如 "TCP|传输控制协议;;443"；qa 填完整参考答案文本，支持换行）
    - d: 详细解析（字符串，可空）
-3. 只输出合法 JSON，不要多余解释。`;
+   - psg: 关联阅读短文材料（可选字符串，有则作答时自动左右分栏）
+   - media: 富媒体数组（可选，支持图片与表格）
+3. 题目配图与表格规范（题干 q、选项 o、问答题答案 a、解析 d 均支持占位符）：
+   - 占位符格式：图片用 [图1]、[图2]…，表格用 [表1]、[表2]…；同一道题内所有位置共享同一个 media 数组且编号不重复（例如题干放 [图1]，解析放 [图2]）。
+   - media 图片项格式：{ "type": "img", "key": "图1", "src": "https://... 或 /media/u/...", "alt": "图片简短说明" }（仅支持 PNG/JPEG/WebP/GIF，不支持 SVG）。
+   - media 表格项格式：{ "type": "table", "key": "表1", "caption": "表标题（可选）", "html": "<table>...</table>" }（优先把原题数据表转成纯净 HTML 表格，仅使用 table/thead/tbody/tr/th/td 及 colspan/rowspan）。
+   - 重要防出错规则：若原题有配图但你手头没有真实可访问的图片 URL，严禁编造假链接或输出残缺的 Base64！此时不要写无效的 media 图片项，只需在题干或解析对应位置保留提示文字（例如 "[待补图：电路示意图]"），导入后用户可在编辑器内直接 Ctrl+V 粘贴截图自动上传，或直接用含图片的 Word (.docx) 文件一键自动抽图导入。
+4. 只输出合法 JSON，不要多余解释或 Markdown 以外的闲聊。`;

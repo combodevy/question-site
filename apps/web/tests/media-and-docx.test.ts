@@ -7,10 +7,14 @@ import {
   stripMediaPlaceholder,
 } from '../src/lib/text';
 import {
+  AI_IMPORT_PROMPT,
+  BANK_TEMPLATE_JSON,
   bindExtractedImagesToQuestions,
   extractDocxHtmlToStructuredText,
   openPrintableSheet,
+  parseLooseJson,
   parsePlainTextQuestions,
+  sanitizeImportedBank,
   type ExtractedDocxImage,
 } from '../src/lib/parsers';
 import { uploadMediaBatch } from '../src/lib/mediaUpload';
@@ -204,5 +208,21 @@ describe('Question media upload, stem/explanation rendering, and Word (.docx) im
     expect(writtenHtml[1]).toContain('22222222222222222222222222222222.webp');
 
     openSpy.mockRestore();
+  });
+
+  it('BANK_TEMPLATE_JSON parses cleanly with media table and AI_IMPORT_PROMPT covers stem/explanation images and anti-hallucination rule', () => {
+    const loose = parseLooseJson(BANK_TEMPLATE_JSON);
+    expect(loose.data).not.toBeNull();
+    const san = sanitizeImportedBank(loose.data);
+    expect(san.stats.ignored).toBe(0);
+    expect(san.questions.length).toBeGreaterThanOrEqual(5);
+    const qaWithTable = san.questions.find((q) => q.id === 'net-105');
+    expect(qaWithTable?.media?.[0]?.type).toBe('table');
+
+    expect(AI_IMPORT_PROMPT).toContain('[图1]');
+    expect(AI_IMPORT_PROMPT).toContain('[图2]');
+    expect(AI_IMPORT_PROMPT).toContain('/media/u/');
+    expect(AI_IMPORT_PROMPT).toContain('严禁编造假链接');
+    expect(AI_IMPORT_PROMPT).toContain('.docx');
   });
 });
