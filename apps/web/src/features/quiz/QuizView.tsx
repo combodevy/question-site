@@ -35,6 +35,7 @@ import { Badge } from '@/components/ui/Badge';
 import { RollingNumber } from '@/components/ui/RollingNumber';
 import { MediaContent } from '@/components/ui/MediaContent';
 import { Modal } from '@/components/ui/Modal';
+import { TrueFalseMark } from '@/components/ui/TrueFalseMark';
 
 interface QuizViewProps {
   data: LiveStudySnapshot;
@@ -801,9 +802,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
                     type="button"
                     disabled={isAnswered}
                     onClick={() => submitChoice(v)}
-                    className={`h-14 rounded-2xl border font-semibold text-base transition-all duration-200 ${!isAnswered ? 'hover:-translate-y-0.5 active:scale-[0.98]' : ''} ${cls}`}
+                    className={`h-14 rounded-2xl border font-semibold text-base inline-flex items-center justify-center gap-2 transition-all duration-200 ${!isAnswered ? 'hover:-translate-y-0.5 active:scale-[0.98]' : ''} ${cls}`}
                   >
-                    {v === 'T' ? bi('√ 正确', 'True') : bi('× 错误', 'False')}
+                    <TrueFalseMark ok={v === 'T'} className="w-4 h-4" />
+                    <span>{v === 'T' ? bi('正确', 'True') : bi('错误', 'False')}</span>
                   </button>
                 );
               })}

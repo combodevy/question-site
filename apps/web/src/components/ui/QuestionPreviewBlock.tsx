@@ -5,6 +5,7 @@ import type { LocalQuestion } from '@/db';
 import { useBi } from '@/i18n/useBi';
 import { getUnreferencedMedia } from '@/lib/text';
 import { MediaContent } from '@/components/ui/MediaContent';
+import { TrueFalseMark } from '@/components/ui/TrueFalseMark';
 
 interface QuestionPreviewBlockProps {
   question: LocalQuestion;
@@ -66,14 +67,23 @@ export const QuestionPreviewBlock: React.FC<QuestionPreviewBlockProps> = ({
         ) : (
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-sm text-ink-muted font-medium">{bi('正确答案：', 'Answer: ')}</span>
-            <span className="text-[15px] font-bold text-emerald-700 dark:text-emerald-300">
-              {question.type === 'tf'
-                ? ansUpper === 'T'
-                  ? bi('√ 正确', 'True')
-                  : bi('× 错误', 'False')
-                : question.type === 'fill'
-                ? formatFillAnswerDisplay(question.a)
-                : question.a}
+            <span
+              className={`text-[15px] font-bold inline-flex items-center gap-1 ${
+                question.type === 'tf' && ansUpper !== 'T'
+                  ? 'text-red-600 dark:text-red-300'
+                  : 'text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              {question.type === 'tf' ? (
+                <>
+                  <TrueFalseMark ok={ansUpper === 'T'} className="w-4 h-4" />
+                  <span>{ansUpper === 'T' ? bi('正确', 'True') : bi('错误', 'False')}</span>
+                </>
+              ) : question.type === 'fill' ? (
+                formatFillAnswerDisplay(question.a)
+              ) : (
+                question.a
+              )}
             </span>
           </div>
         )}

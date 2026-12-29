@@ -19,6 +19,7 @@ import { Modal } from '@/components/ui/Modal';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { Button } from '@/components/ui/Button';
 import { MediaContent } from '@/components/ui/MediaContent';
+import { TrueFalseMark } from '@/components/ui/TrueFalseMark';
 
 interface QuestionEditorModalProps {
   open: boolean;
@@ -683,13 +684,14 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                   key={v}
                   type="button"
                   onClick={() => setTfAns(v)}
-                  className={`h-10 rounded-xl border text-sm font-medium transition-colors ${
+                  className={`h-10 rounded-xl border text-sm font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
                     tfAns === v
                       ? 'border-accent bg-accent-soft text-accent'
                       : 'border-line bg-canvas text-ink-muted hover:text-ink'
                   }`}
                 >
-                  {v === 'T' ? bi('√ 正确 (True)', 'True (T)') : bi('× 错误 (False)', 'False (F)')}
+                  <TrueFalseMark ok={v === 'T'} className="w-4 h-4" />
+                  <span>{v === 'T' ? bi('正确 (True)', 'True (T)') : bi('错误 (False)', 'False (F)')}</span>
                 </button>
               ))}
             </div>

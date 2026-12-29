@@ -83,6 +83,7 @@ import { RollingNumber } from '@/components/ui/RollingNumber';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { MediaContent } from '@/components/ui/MediaContent';
 import { Modal } from '@/components/ui/Modal';
+import { TrueFalseMark } from '@/components/ui/TrueFalseMark';
 
 type LibraryTab = 'all' | 'mistakes' | 'starred' | 'trash';
 
@@ -1779,15 +1780,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   const fillBlanks = q.type === 'fill' ? parseFillBlanks(q.a) : [];
 
                   const inlineAnswerText =
-                    q.type === 'tf'
-                      ? q.a === 'T'
-                        ? bi('✓ 正确', '✓ True')
-                        : bi('✗ 错误', '✗ False')
-                      : q.type === 'fill'
-                        ? fillBlanks[0]
-                          ? fillBlanks[0].join(' / ')
-                          : q.a
-                        : q.a;
+                    q.type === 'fill'
+                      ? fillBlanks[0]
+                        ? fillBlanks[0].join(' / ')
+                        : q.a
+                      : q.a;
 
                   return (
                     <Card
@@ -2092,18 +2089,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                         : 'bg-surface-muted border-line text-ink'
                                     }`}
                                   >
-                                    <span
-                                      className={`text-[11px] font-medium ${
-                                        q.type === 'tf'
-                                          ? q.a === 'T'
-                                            ? 'text-emerald-700/80 dark:text-emerald-300/80'
-                                            : 'text-red-700/80 dark:text-red-300/80'
-                                          : 'text-[#52525B] dark:text-[#94A3B8]'
-                                      }`}
-                                    >
-                                      {bi('答案', 'Ans')}
-                                    </span>
-                                    <span>{inlineAnswerText}</span>
+                                    {q.type === 'tf' ? (
+                                      <>
+                                        <TrueFalseMark ok={q.a === 'T'} className="w-3.5 h-3.5" />
+                                        <span>{q.a === 'T' ? bi('正确', 'True') : bi('错误', 'False')}</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <span className="text-[11px] font-medium text-[#52525B] dark:text-[#94A3B8]">
+                                          {bi('答案', 'Ans')}
+                                        </span>
+                                        <span>{inlineAnswerText}</span>
+                                      </>
+                                    )}
                                   </span>
                                 </div>
                               ) : null}
