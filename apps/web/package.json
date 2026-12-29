@@ -15,6 +15,7 @@
     "@tanstack/react-query": "^5.66.0",
     "dexie": "^4.0.11",
     "i18next": "^24.2.2",
+    "jszip": "^3.10.2",
     "lucide-react": "^0.475.0",
     "mammoth": "^1.8.0",
     "pdfjs-dist": "^4.10.38",

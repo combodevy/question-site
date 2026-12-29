@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ClipboardCopy,
   Download,
+  Eye,
   FileUp,
   Image as ImageIcon,
   ImagePlus,
@@ -14,6 +15,7 @@ import {
 import type { MediaItem, Question } from '@qs/shared';
 import type { LocalQuestion } from '@/db';
 import {
+  AI_IMPORT_PROMPT,
   BANK_TEMPLATE_JSON,
   areQuestionsContentEqual,
   bindExtractedImagesToQuestions,
@@ -23,8 +25,10 @@ import {
   findSimilarPairs,
   parseLooseJson,
   parsePlainTextQuestions,
+  prepareImportedSvgs,
   sanitizeImportedBank,
   type ExtractedDocxImage,
+  type ExtractedHtmlTable,
   type JsonSyntaxDiag,
   type SanitizeStats,
 } from '@/lib/parsers';
@@ -84,13 +88,19 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
   const [inputRevision, setInputRevision] = useState(0);
   const [previewRevision, setPreviewRevision] = useState(-1);
   const [docxImages, setDocxImages] = useState<ExtractedDocxImage[]>([]);
+  const [docxTables, setDocxTables] = useState<ExtractedHtmlTable[]>([]);
   const [skippedDocxImages, setSkippedDocxImages] = useState(0);
   const [previewImageCount, setPreviewImageCount] = useState(0);
+  const [pendingUploadImageCount, setPendingUploadImageCount] = useState(0);
+  const [convertedSvgCount, setConvertedSvgCount] = useState(0);
+  const [promptPreviewOpen, setPromptPreviewOpen] = useState(false);
   const [sessionUploadedImages, setSessionUploadedImages] = useState<
     Array<{ name: string; url: string }>
   >([]);
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const pendingBlobsRef = useRef<Map<string, Blob>>(new Map());
+  const zipMediaByNameRef = useRef<Record<string, string>>({});
+  const zipPendingBlobsRef = useRef<Map<string, Blob>>(new Map());
   const parseSeqRef = useRef(0);
 
   const isPreviewStale = Boolean(previewQs) && previewRevision !== inputRevision;
@@ -122,11 +132,17 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     setInputRevision(0);
     setPreviewRevision(-1);
     setDocxImages([]);
+    setDocxTables([]);
     setSkippedDocxImages(0);
     setPreviewImageCount(0);
+    setPendingUploadImageCount(0);
+    setConvertedSvgCount(0);
+    setPromptPreviewOpen(false);
     setSessionUploadedImages([]);
     setUploadProgress(null);
     pendingBlobsRef.current = new Map();
+    zipMediaByNameRef.current = {};
+    zipPendingBlobsRef.current = new Map();
     quickAttachTargetRef.current = null;
   };
 
@@ -135,83 +151,122 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     onClose();
   };
 
-  const processInput = (
+  const processInput = async (
     text: string,
     kind: 'json' | 'text',
     label: string,
     revisionForPreview: number,
     extractedImages: ExtractedDocxImage[] = docxImages,
     uploadedList: Array<{ name: string; url: string }> = sessionUploadedImages,
+    extractedTables: ExtractedHtmlTable[] = docxTables,
+    zipMediaMap: Record<string, string> = zipMediaByNameRef.current,
+    zipBlobs: Map<string, Blob> = zipPendingBlobsRef.current,
+    expectedSeq?: number,
   ) => {
+    const seq = expectedSeq ?? ++parseSeqRef.current;
     setRawText(text);
     setSourceLabel(label);
     setImportedIds(null);
     setSyntaxDiag(null);
     setAutoRepairedSyntax(false);
     setUploadProgress(null);
+    setConvertedSvgCount(0);
+
+    const mergedMediaMap: Record<string, string> = {
+      ...zipMediaMap,
+      ...buildUploadedMap(uploadedList),
+    };
+    const hasMediaLookup = Object.keys(mergedMediaMap).length > 0;
+
+    let candidateQs: Question[] = [];
+    let parsedStats: SanitizeStats;
+    const combinedBlobs = new Map<string, Blob>();
 
     if (kind === 'text') {
       const res = parsePlainTextQuestions(
         text,
         defaultSub.trim() || '导入题目',
         defaultChap.trim() || '文本解析',
-        uploadedList.length > 0 ? { uploadedMediaByName: buildUploadedMap(uploadedList) } : undefined,
+        {
+          ...(hasMediaLookup ? { uploadedMediaByName: mergedMediaMap } : {}),
+          allowSvgDataUrl: true,
+        },
       );
-      if (extractedImages.length > 0) {
-        const bound = bindExtractedImagesToQuestions(res.questions, extractedImages);
-        pendingBlobsRef.current = bound.pendingBlobBySrc;
-        const totalImgs = bound.questions.reduce(
-          (acc, q) => acc + (Array.isArray(q.media) ? q.media.filter((m) => m.type !== 'table').length : 0),
-          0,
+      parsedStats = res.stats;
+      if (extractedImages.length > 0 || extractedTables.length > 0) {
+        const bound = bindExtractedImagesToQuestions(
+          res.questions,
+          extractedImages,
+          extractedTables,
         );
-        setPreviewImageCount(totalImgs);
-        setPreviewQs(bound.questions);
+        for (const [k, v] of bound.pendingBlobBySrc) combinedBlobs.set(k, v);
+        candidateQs = bound.questions;
       } else {
-        pendingBlobsRef.current = new Map();
-        const totalImgs = res.questions.reduce(
-          (acc, q) => acc + (Array.isArray(q.media) ? q.media.filter((m) => m.type !== 'table').length : 0),
-          0,
-        );
-        setPreviewImageCount(totalImgs);
-        setPreviewQs(res.questions);
+        candidateQs = res.questions;
       }
-      setStats(res.stats);
-      setPreviewRevision(revisionForPreview);
-      if (!res.questions.length) {
+      if (!candidateQs.length) {
         pushToast(
           bi('未能从文本中识别出标准题目，请检查编号与 "答案：" 行格式。', 'No questions recognized in text.'),
           'warning',
         );
       }
-      return;
+    } else {
+      const loose = parseLooseJson(text);
+      if (loose.data === null) {
+        setPreviewQs(null);
+        setStats(null);
+        setPreviewImageCount(0);
+        setPendingUploadImageCount(0);
+        setPreviewRevision(-1);
+        setSyntaxDiag(loose.diag || null);
+        return;
+      }
+      setAutoRepairedSyntax(loose.autoRepaired);
+      const san = sanitizeImportedBank(
+        loose.data,
+        defaultSub.trim() || '导入题目',
+        defaultChap.trim() || '未分类',
+        {
+          ...(hasMediaLookup ? { uploadedMediaByName: mergedMediaMap } : {}),
+          allowSvgDataUrl: true,
+        },
+      );
+      candidateQs = san.questions;
+      parsedStats = san.stats;
     }
 
-    pendingBlobsRef.current = new Map();
-
-    const loose = parseLooseJson(text);
-    if (loose.data === null) {
-      setPreviewQs(null);
-      setStats(null);
-      setPreviewImageCount(0);
-      setPreviewRevision(-1);
-      setSyntaxDiag(loose.diag || null);
-      return;
+    // Safely rasterize any AI-generated inline SVG diagrams into crisp PNG Blobs
+    const svgRes = await prepareImportedSvgs(candidateQs);
+    if (seq !== parseSeqRef.current) return;
+    candidateQs = svgRes.questions;
+    for (const [k, v] of svgRes.pendingBlobBySrc) combinedBlobs.set(k, v);
+    for (const [k, v] of zipBlobs) {
+      if (!combinedBlobs.has(k)) combinedBlobs.set(k, v);
     }
 
-    setAutoRepairedSyntax(loose.autoRepaired);
-    const san = sanitizeImportedBank(
-      loose.data,
-      defaultSub.trim() || '导入题目',
-      defaultChap.trim() || '未分类',
-      uploadedList.length > 0 ? { uploadedMediaByName: buildUploadedMap(uploadedList) } : undefined,
-    );
-    const imgCount = san.questions.reduce(
-      (acc, q) => acc + (Array.isArray(q.media) ? q.media.filter((m) => m.type !== 'table').length : 0),
-      0,
-    );
-    setPreviewImageCount(imgCount);
-    setPreviewQs(san.questions);
-    setStats(san.stats);
+    let totalImgs = 0;
+    let pendingUploadImgs = 0;
+    const seenPending = new Set<string>();
+    for (const q of candidateQs) {
+      if (!Array.isArray(q.media)) continue;
+      for (const m of q.media) {
+        if (m.type === 'table') continue;
+        totalImgs += 1;
+        if (combinedBlobs.has(m.src) || m.src.startsWith('data:image/')) {
+          if (!seenPending.has(m.src)) {
+            seenPending.add(m.src);
+            pendingUploadImgs += 1;
+          }
+        }
+      }
+    }
+
+    pendingBlobsRef.current = combinedBlobs;
+    setPreviewImageCount(totalImgs);
+    setPendingUploadImageCount(pendingUploadImgs);
+    setConvertedSvgCount(svgRes.convertedCount);
+    setPreviewQs(candidateQs);
+    setStats(parsedStats);
     setPreviewRevision(revisionForPreview);
   };
 
@@ -273,13 +328,14 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
       latestUploaded = await uploadImagesToServer(imgFiles);
       // If a JSON/TXT/Markdown bank is already loaded with no new doc file, re-parse to auto-bind newly uploaded filenames
       if (docFiles.length === 0 && rawText.trim()) {
-        processInput(
+        await processInput(
           rawText,
           parseKind,
           sourceLabel || bi('粘贴内容', 'Pasted input'),
           inputRevision,
           docxImages,
           latestUploaded,
+          docxTables,
         );
       }
     }
@@ -341,13 +397,14 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     file: File,
     uploadedList: Array<{ name: string; url: string }> = sessionUploadedImages,
   ) => {
-    const isDocx = file.name.toLowerCase().endsWith('.docx');
-    const maxBytes = isDocx ? 20 * 1024 * 1024 : 10 * 1024 * 1024;
+    const low = file.name.toLowerCase();
+    const isArchiveOrDocx = low.endsWith('.zip') || low.endsWith('.docx');
+    const maxBytes = isArchiveOrDocx ? 50 * 1024 * 1024 : 15 * 1024 * 1024;
     if (file.size > maxBytes) {
       pushToast(
         bi(
-          `文件超过 ${isDocx ? '20MB' : '10MB'} 上限`,
-          `File exceeds ${isDocx ? '20MB' : '10MB'} limit`,
+          `文件超过 ${isArchiveOrDocx ? '50MB' : '15MB'} 上限`,
+          `File exceeds ${isArchiveOrDocx ? '50MB' : '15MB'} limit`,
         ),
         'error',
       );
@@ -362,10 +419,30 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
       const extracted = await extractTextFromFile(file);
       if (seq !== parseSeqRef.current) return;
       const imgs = extracted.images || [];
+      const tbls = extracted.tables || [];
+      const zipMap = extracted.zipMediaByName || {};
+      const zipBlobs = extracted.zipPendingBlobs || new Map<string, Blob>();
+      zipMediaByNameRef.current = zipMap;
+      zipPendingBlobsRef.current = zipBlobs;
       setDocxImages(imgs);
+      setDocxTables(tbls);
       setSkippedDocxImages(extracted.skippedImages || 0);
       setParseKind(extracted.kind);
-      processInput(extracted.text, extracted.kind, file.name, nextRev, imgs, uploadedList);
+      const label = extracted.zipSourceSummary
+        ? `${file.name} (${extracted.zipSourceSummary})`
+        : file.name;
+      await processInput(
+        extracted.text,
+        extracted.kind,
+        label,
+        nextRev,
+        imgs,
+        uploadedList,
+        tbls,
+        zipMap,
+        zipBlobs,
+        seq,
+      );
     } catch (err) {
       if (seq !== parseSeqRef.current) return;
       pushToast(
@@ -450,7 +527,7 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
       let finalChangedQs = changedQs;
       const pendingMap = pendingBlobsRef.current;
 
-      // Upload extracted .docx images AND any inline Base64 data:image URLs to /api/media/upload
+      // Upload extracted ZIP/DOCX/HTML/SVG images AND any inline Base64 data:image URLs to /api/media/upload
       const uploadItems: Array<{ id: string; blob: Blob }> = [];
       const queuedSrcs = new Set<string>();
       for (const q of changedQs) {
@@ -462,10 +539,11 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
             uploadItems.push({ id: m.src, blob: pendingMap.get(m.src)! });
           } else if (m.src.startsWith('data:image/')) {
             const blob = dataUrlToBlob(m.src);
-            if (blob) {
-              queuedSrcs.add(m.src);
-              uploadItems.push({ id: m.src, blob });
+            if (!blob) {
+              throw new Error(`题目 "${q.id}" 中包含无效的 Base64 图片数据，无法上传到服务器`);
             }
+            queuedSrcs.add(m.src);
+            uploadItems.push({ id: m.src, blob });
           }
         }
       }
@@ -487,7 +565,14 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
           };
         };
         finalChangedQs = changedQs.map(rewriteQuestionMedia);
+        // Never allow raw Base64 to slip past server upload into IndexedDB/SQLite
+        for (const q of finalChangedQs) {
+          if (q.media?.some((m) => m.type !== 'table' && m.src.startsWith('data:'))) {
+            throw new Error('部分配图未能成功上传到本服务器，已中止导入，请重试');
+          }
+        }
         setPreviewQs((prev) => (prev ? prev.map(rewriteQuestionMedia) : prev));
+        setPendingUploadImageCount(0);
       }
 
       await engine.upsertQuestions(finalChangedQs, false);
@@ -516,15 +601,10 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
       const promptText = buildAiFormatPrompt(sessionUploadedImages);
       await navigator.clipboard.writeText(promptText);
       pushToast(
-        sessionUploadedImages.length > 0
-          ? bi(
-              `AI 整理提示词（已附带 ${sessionUploadedImages.length} 张服务器图片路径）已复制，直接发给你的 AI 即可`,
-              `AI format prompt with ${sessionUploadedImages.length} server image URL(s) copied`,
-            )
-          : bi(
-              'AI 整理提示词已复制到剪贴板，发给你的 AI 把题目整理成 JSON 即可',
-              'AI format prompt copied; send it to your AI to convert questions to JSON',
-            ),
+        bi(
+          'AI 一条龙整理提示词已复制！发给你的 AI，把生成的 .zip / .docx / JSON 拖进来即可自动存图入库',
+          'AI one-stop format prompt copied! Send it to your AI and drop the generated .zip / .docx / JSON here',
+        ),
         'success',
       );
     } catch {
@@ -551,23 +631,32 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
       closeOnBackdrop={false}
       closeOnEsc={false}
       title={bi('题库导入中心', 'Import Center')}
-      subtitle={bi('支持 JSON、纯文本/Markdown、Word (.docx 自动抽图) 与 PDF 解析导入，配图直接保存在本服务器并同步到刷题页', 'JSON, TXT/Markdown, Word (.docx with auto image extraction) and PDF parsing')}
+      subtitle={bi('支持 .zip 图文包、Word (.docx)、JSON、Markdown (.md)、HTML 与 PDF 一键导入，配图自动存入本服务器并在刷题时展示', 'One-click import for .zip image packs, Word (.docx), JSON, Markdown, HTML & PDF')}
       size="lg"
       footer={
         <div className="w-full flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Button size="sm" variant="ghost" onClick={copyPrompt}>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="import-copy-ai-prompt-btn"
+              className="border-accent/45 text-accent bg-accent-soft/40 hover:bg-accent-soft/70"
+              onClick={copyPrompt}
+            >
               <ClipboardCopy className="w-3.5 h-3.5" />
-              {sessionUploadedImages.length > 0
-                ? bi(
-                    `复制 AI 整理提示词（含 ${sessionUploadedImages.length} 图）`,
-                    `Copy AI Format Prompt (${sessionUploadedImages.length} imgs)`,
-                  )
-                : bi('复制 AI 整理提示词', 'Copy AI Format Prompt')}
+              {bi('复制 AI 一条龙整理提示词', 'Copy AI One-Stop Prompt')}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setPromptPreviewOpen((v) => !v)}
+            >
+              <Eye className="w-3.5 h-3.5" />
+              {promptPreviewOpen ? bi('收起提示词', 'Hide Prompt') : bi('查看提示词', 'View Prompt')}
             </Button>
             <Button size="sm" variant="ghost" onClick={downloadTemplate}>
               <Download className="w-3.5 h-3.5" />
-              {bi('下载标准模板', 'Template')}
+              {bi('JSON 模板', 'Template')}
             </Button>
           </div>
           <div className="flex items-center gap-2">
@@ -669,7 +758,7 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
           <input
             ref={fileRef}
             type="file"
-            accept=".json,.txt,.md,.docx,.pdf,image/png,image/jpeg,image/webp,image/gif"
+            accept=".zip,.docx,.json,.md,.txt,.html,.htm,.pdf,image/png,image/jpeg,image/webp,image/gif"
             multiple
             className="hidden"
             onChange={(e) => {
@@ -707,36 +796,54 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
               {sourceLabel
                 ? bi(`已加载：${sourceLabel}`, `Loaded: ${sourceLabel}`)
                 : bi(
-                    '拖拽 .json / .txt / .md / .docx / .pdf 或题目图片到这里（支持与题库文件一起拖入）',
-                    'Drop .json / .txt / .md / .docx / .pdf or question images here',
+                    '拖入 AI 生成的 .zip 图文包 / .docx / .json / .md / .html / .pdf',
+                    'Drop AI-generated .zip pack / .docx / .json / .md / .html / .pdf',
                   )}
             </div>
-            <div className="text-[11px] text-ink-muted">
+            <div className="text-[11px] text-ink-muted max-w-xl leading-relaxed">
               {bi(
-                '含图题目可先上传图片到本服务器，再点左下角复制 AI 整理提示词交给你的 AI 整理成 JSON；也可直接导入含图 Word',
-                'Upload images to this server first, copy the AI format prompt for your own AI, or drop a .docx directly',
+                '含图题目无需手动传图：复制左下角“AI 一条龙整理提示词”发给你的 AI，把 AI 输出的单个 .zip 图文包或 .docx 拖进来即可全自动抽图存服务器并入库',
+                'No manual image uploads needed: copy the AI one-stop prompt below, send it to your AI, and drop the single .zip or .docx here',
               )}
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              <Button size="sm" variant="outline" loading={busy} onClick={() => fileRef.current?.click()}>
-                {bi('选择题目文件', 'Choose File')}
+              <Button size="sm" variant="primary" loading={busy} onClick={() => fileRef.current?.click()}>
+                {bi('选择题库文件', 'Choose File')}
               </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                loading={busy && Boolean(uploadProgress)}
-                data-testid="import-upload-images-btn"
-                onClick={() => imgUploadRef.current?.click()}
-              >
-                <ImagePlus className="w-3.5 h-3.5 text-accent" />
-                {bi('上传题目图片到服务器', 'Upload Images')}
-              </Button>
-              <Button size="sm" variant="secondary" onClick={() => setPasteMode((v) => !v)}>
+              <Button size="sm" variant="outline" onClick={() => setPasteMode((v) => !v)}>
                 {pasteMode ? bi('收起文本框', 'Hide Paste Box') : bi('粘贴 JSON / 文本', 'Paste Text / JSON')}
               </Button>
             </div>
           </div>
         </div>
+
+        {/* Expandable AI One-Stop Prompt Viewer */}
+        {promptPreviewOpen && (
+          <div className="p-3.5 rounded-xl border border-accent/35 bg-accent-soft/15 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-ink inline-flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-accent" />
+                {bi('AI 一条龙整理提示词（直接复制发给 ChatGPT / Claude / Gemini / Kimi / DeepSeek 等）', 'AI One-Stop Format Prompt')}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button size="sm" variant="primary" onClick={copyPrompt}>
+                  <ClipboardCopy className="w-3.5 h-3.5" />
+                  {bi('一键复制', 'Copy')}
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => setPromptPreviewOpen(false)}
+                  className="p-1 text-ink-muted hover:text-ink"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+            <pre className="p-3 rounded-lg bg-surface border border-line text-[11px] text-ink whitespace-pre-wrap break-words max-h-56 overflow-y-auto custom-scroll font-mono leading-relaxed">
+              {AI_IMPORT_PROMPT}
+            </pre>
+          </div>
+        )}
 
         {/* Compact Session Uploaded Images Strip (auto-binds to JSON & AI format prompt) */}
         {sessionUploadedImages.length > 0 && (
@@ -864,7 +971,7 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
                 size="sm"
                 variant="primary"
                 onClick={() =>
-                  processInput(rawText, parseKind, bi('粘贴内容', 'Pasted input'), inputRevision)
+                  void processInput(rawText, parseKind, bi('粘贴内容', 'Pasted input'), inputRevision)
                 }
               >
                 {bi('解析并预览', 'Parse & Preview')}
@@ -921,9 +1028,17 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
               {previewImageCount > 0 && (
                 <Badge tone="accent">
                   <ImageIcon className="w-3 h-3 inline mr-1" />
-                  {docxImages.length > 0
-                    ? bi(`自动提取 ${previewImageCount} 张配图（导入时上传）`, `${previewImageCount} extracted image(s)`)
+                  {pendingUploadImageCount > 0
+                    ? bi(
+                        `自动解析 ${previewImageCount} 张配图（点导入自动存本服务器）`,
+                        `${previewImageCount} image(s) auto-extracted (saves to server on import)`,
+                      )
                     : bi(`已关联 ${previewImageCount} 张配图`, `${previewImageCount} bound image(s)`)}
+                </Badge>
+              )}
+              {convertedSvgCount > 0 && (
+                <Badge tone="success">
+                  {bi(`已将 ${convertedSvgCount} 张矢量图自动转为高清 PNG`, `Converted ${convertedSvgCount} SVG(s) to PNG`)}
                 </Badge>
               )}
             </div>
@@ -961,8 +1076,8 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
             {skippedDocxImages > 0 && (
               <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200">
                 {bi(
-                  `提示：Word 中有 ${skippedDocxImages} 张 WMF/EMF 矢量公式图浏览器暂不支持自动提取，导入后可在题库编辑器直接截图粘贴补充。`,
-                  `${skippedDocxImages} legacy WMF/EMF image(s) in Word were skipped; paste screenshots in the question editor after import if needed.`,
+                  `提示：文件中有 ${skippedDocxImages} 张不支持或超限图片已跳过（如 WMF/EMF 公式图或单图超 5MB），导入后可在题库编辑器直接截图粘贴补充。`,
+                  `${skippedDocxImages} unsupported/oversized image(s) were skipped; paste screenshots in the question editor after import if needed.`,
                 )}
               </div>
             )}

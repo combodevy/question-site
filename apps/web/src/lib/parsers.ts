@@ -19,6 +19,7 @@ import {
   sanitizeTableHTML,
   SAFE_IMG_URL_RE,
 } from './text';
+import { decodeSvgDataUrl, rasterizeSvgToPngBlob } from './mediaUpload';
 
 export interface JsonSyntaxDiag {
   rawError: string;
@@ -284,7 +285,11 @@ function hashId(s: string): string {
 
 export interface SanitizeBankOptions {
   uploadedMediaByName?: Record<string, string>;
+  allowSvgDataUrl?: boolean;
 }
+
+const MAX_IMPORT_IMG_SRC_LEN = 7_000_000;
+const IMPORT_SVG_DATA_URL_RE = /^data:image\/svg\+xml(?:;[^,]*)?,/i;
 
 const LOCAL_IMG_FILENAME_RE = /\.(?:png|jpe?g|webp|gif)$/i;
 const MARKDOWN_IMG_RE = /!\[([^\]\r\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g;
@@ -739,7 +744,13 @@ export function sanitizeImportedBank(
             rawSrc,
             sanitizeOpts?.uploadedMediaByName,
           );
-          if (SAFE_IMG_URL_RE.test(resolvedSrc) && resolvedSrc.length <= 500000) {
+          const isSafeRaster =
+            SAFE_IMG_URL_RE.test(resolvedSrc) && resolvedSrc.length <= MAX_IMPORT_IMG_SRC_LEN;
+          const isAllowedSvg =
+            Boolean(sanitizeOpts?.allowSvgDataUrl) &&
+            IMPORT_SVG_DATA_URL_RE.test(resolvedSrc) &&
+            resolvedSrc.length <= 700_000;
+          if (isSafeRaster || isAllowedSvg) {
             const existing = validMedia.find(
               (item) => item.type !== 'table' && item.src === resolvedSrc,
             );
@@ -961,9 +972,41 @@ export function areQuestionsContentEqual(a: Question, b: Question): boolean {
   return true;
 }
 
+const EXPLICIT_TYPE_PREFIX_RE =
+  /^(?:[\[【(（]\s*(单选题?|多选题?|不定项|判断题?|是非题?|填空题?|问答题?|简答题?|主观题?|论述题?|mcq|multi|tf|fill|qa)\s*[\]】)）]\s*)/i;
+
+const CHAPTER_LIKE_TITLE_RE =
+  /^(?:第\s*[0-9零〇一二两三四五六七八九十百千]+\s*[章节课单元部分篇讲]|chapter\s*\d+|unit\s*\d+|part\s*\d+|section\s*\d+)/i;
+
+function matchHeadingDirective(line: string): { kind: 'sub' | 'chap'; value: string } | null {
+  const clean = line.trim();
+  if (!clean) return null;
+  const subTag = clean.match(/^(?:【科目】|科目\s*[:：])\s*(.+)$/);
+  if (subTag && subTag[1].trim()) {
+    return { kind: 'sub', value: subTag[1].trim().slice(0, 200) };
+  }
+  const chapTag = clean.match(/^(?:【章节】|章节\s*[:：])\s*(.+)$/);
+  if (chapTag && chapTag[1].trim()) {
+    return { kind: 'chap', value: chapTag[1].trim().slice(0, 200) };
+  }
+  const mdHeading = clean.match(/^(#{1,3})\s+(.+)$/);
+  if (mdHeading) {
+    const level = mdHeading[1].length;
+    const title = mdHeading[2].replace(/\s+#+$/, '').trim();
+    if (!title || title.length > 200) return null;
+    if (level === 1 && !CHAPTER_LIKE_TITLE_RE.test(title)) {
+      return { kind: 'sub', value: title };
+    }
+    return { kind: 'chap', value: title };
+  }
+  return null;
+}
+
 /**
- * Pure text / DOCX / PDF question parser:
- * Supports numbered blocks ("1. ...", "1、...", "(1) ...") with options A./A、,
+ * Pure text / Markdown / DOCX / HTML / PDF question parser:
+ * Supports subject/chapter headings (`# 科目` / `## 章节` / `【科目】` / `【章节】`),
+ * numbered blocks ("1. ...", "1、...", "(1) ..."), explicit type tags ("[单选]"),
+ * reading passages ("材料：..."), options A./A、 (including image-only options),
  * answer lines ("答案：A" / "Answer: AC" / "对" / "错"), and explanations ("解析：...").
  */
 export function parsePlainTextQuestions(
@@ -974,8 +1017,27 @@ export function parsePlainTextQuestions(
 ): SanitizedImportResult {
   const normalized = String(rawText ?? '').replace(/\r/g, '');
   const lines = normalized.split('\n');
-  const blocks: string[] = [];
+
+  interface BlockEntry {
+    text: string;
+    sub: string;
+    chap: string;
+  }
+
+  const blocks: BlockEntry[] = [];
   let cur: string[] = [];
+  let curSub = defaultSub;
+  let curChap = defaultChap;
+  let blockSub = curSub;
+  let blockChap = curChap;
+
+  const flushCur = () => {
+    const joined = cur.join('\n').trim();
+    if (joined) {
+      blocks.push({ text: joined, sub: blockSub, chap: blockChap });
+    }
+    cur = [];
+  };
 
   for (const line of lines) {
     const trimmed = line.trim();
@@ -983,17 +1045,31 @@ export function parsePlainTextQuestions(
       if (cur.length) cur.push('');
       continue;
     }
-    if (/^(?:\d{1,4}[.、．)\）]|[(（]\d{1,4}[)）]|第\d{1,4}题)\s*\S/.test(trimmed) && cur.length > 0) {
-      blocks.push(cur.join('\n').trim());
+    const heading = matchHeadingDirective(trimmed);
+    if (heading) {
+      flushCur();
+      if (heading.kind === 'sub') curSub = heading.value;
+      else curChap = heading.value;
+      continue;
+    }
+    if (/^(?:\d{1,4}[.、．)\）]|[(（]\d{1,4}[)）]|第\d{1,4}题)\s*\S/.test(trimmed)) {
+      if (cur.length > 0) flushCur();
+      blockSub = curSub;
+      blockChap = curChap;
       cur = [trimmed];
     } else {
+      if (cur.length === 0) {
+        blockSub = curSub;
+        blockChap = curChap;
+      }
       cur.push(trimmed);
     }
   }
-  if (cur.length) blocks.push(cur.join('\n').trim());
+  flushCur();
 
   const parsedItems: Array<Record<string, unknown>> = [];
-  for (const block of blocks) {
+  for (const entry of blocks) {
+    const block = entry.text;
     if (!block) continue;
     const bLines = block
       .split('\n')
@@ -1001,24 +1077,29 @@ export function parsePlainTextQuestions(
       .filter(Boolean);
     if (!bLines.length) continue;
 
-    // Extract answer and explanation lines from bottom/middle
+    // Extract answer, explanation, and optional reading passage lines
     let answer = '';
     let explanation = '';
-    let inAnswer = false;
-    let inExplanation = false;
+    let passage = '';
+    let section: 'stem' | 'opts' | 'answer' | 'explanation' | 'passage' = 'stem';
     const opts: string[] = [];
     const stemParts: string[] = [];
 
     for (let li = 0; li < bLines.length; li++) {
       const l = bLines[li];
+      const psgColonMatch = l.match(/^(?:【?(?:阅读)?材料】?|【?短文】?|Passage)\s*[:：]\s*(.*)$/i);
+      if (psgColonMatch && section !== 'answer' && section !== 'explanation') {
+        passage = (psgColonMatch[1] || '').trim();
+        section = 'passage';
+        continue;
+      }
       const ansColonMatch = l.match(/^(?:【?答案】?|参考答案|正确答案|Answer)\s*[:：]\s*(.*)$/i);
       const ansSpaceMatch = !ansColonMatch
         ? l.match(/^(?:【?答案】?|参考答案|正确答案|Answer)\s+(.+)$/i)
         : null;
       if (ansColonMatch || ansSpaceMatch) {
         answer = ((ansColonMatch ? ansColonMatch[1] : ansSpaceMatch?.[1]) || '').trim();
-        inAnswer = true;
-        inExplanation = false;
+        section = 'answer';
         continue;
       }
       const expColonMatch = l.match(/^(?:【?解析】?|答案解析|详解|Explanation|Analysis)\s*[:：]\s*(.*)$/i);
@@ -1027,16 +1108,21 @@ export function parsePlainTextQuestions(
         : null;
       if (expColonMatch || expSpaceMatch) {
         explanation = ((expColonMatch ? expColonMatch[1] : expSpaceMatch?.[1]) || '').trim();
-        inExplanation = true;
-        inAnswer = false;
+        section = 'explanation';
         continue;
       }
-      const punctOptMatch = l.match(/^([A-P])[.．、)\）]\s*(.+)$/);
-      if (punctOptMatch && !inAnswer && !inExplanation) {
+      const punctOptMatch = l.match(/^([A-P])[.．、)\）]\s*(.*)$/);
+      if (
+        punctOptMatch &&
+        section !== 'answer' &&
+        section !== 'explanation' &&
+        (punctOptMatch[2].trim().length > 0 || stemParts.length > 0 || opts.length > 0)
+      ) {
         opts.push(punctOptMatch[2].trim());
+        section = 'opts';
         continue;
       }
-      if (!inAnswer && !inExplanation && stemParts.length > 0) {
+      if (section !== 'answer' && section !== 'explanation' && stemParts.length > 0) {
         const spaceOptMatch = l.match(/^([A-P])\s+(.+)$/);
         if (spaceOptMatch) {
           const expectedLetter = String.fromCharCode(65 + opts.length);
@@ -1045,22 +1131,42 @@ export function parsePlainTextQuestions(
             opts.length > 0 || /^B\s+\S/.test(nextLine);
           if (spaceOptMatch[1] === expectedLetter && canStartOptions) {
             opts.push(spaceOptMatch[2].trim());
+            section = 'opts';
             continue;
           }
         }
       }
-      if (inExplanation) {
+      if (section === 'explanation') {
         explanation = explanation ? `${explanation}\n${l}` : l;
-      } else if (inAnswer) {
+      } else if (section === 'answer') {
         answer = answer ? `${answer}\n${l}` : l;
+      } else if (section === 'passage') {
+        passage = passage ? `${passage}\n${l}` : l;
       } else if (!opts.length) {
         stemParts.push(l);
       } else {
-        opts[opts.length - 1] += ' ' + l;
+        opts[opts.length - 1] = opts[opts.length - 1] ? `${opts[opts.length - 1]} ${l}` : l;
       }
     }
 
-    let qText = stemParts.join('\n').replace(/^(?:\d{1,4}[.、．)\）]|[(（]\d{1,4}[)）]|第\d{1,4}题)\s*/, '').trim();
+    let qText = stemParts
+      .join('\n')
+      .replace(/^(?:\d{1,4}[.、．)\）]|[(（]\d{1,4}[)）]|第\d{1,4}题)\s*/, '')
+      .trim();
+
+    // Recognize optional explicit type prefix e.g. "[单选]" / "【问答】"
+    let explicitType: QuestionType | null = null;
+    const typeMatch = qText.match(EXPLICIT_TYPE_PREFIX_RE);
+    if (typeMatch) {
+      const rawTag = typeMatch[1].toLowerCase();
+      if (/^(单选|mcq)/.test(rawTag)) explicitType = 'mcq';
+      else if (/^(多选|不定项|multi)/.test(rawTag)) explicitType = 'multi';
+      else if (/^(判断|是非|tf)/.test(rawTag)) explicitType = 'tf';
+      else if (/^(填空|fill)/.test(rawTag)) explicitType = 'fill';
+      else if (/^(问答|简答|主观|论述|qa)/.test(rawTag)) explicitType = 'qa';
+      qText = qText.slice(typeMatch[0].length).trim();
+    }
+
     // Inline answer in stem e.g. "( A )" or "（B）" if no explicit Answer: line found
     if (!answer) {
       const inlineMatch = qText.match(/[（(]\s*([A-Pa-p]+|[对错√×TFtf]{1,5})\s*[）)]\s*$/);
@@ -1072,22 +1178,24 @@ export function parsePlainTextQuestions(
 
     if (!qText || !answer) continue;
 
-    let type: QuestionType = 'mcq';
-    if (opts.length >= 2) {
-      const letters = answer.toUpperCase().replace(/[^A-P]/g, '');
-      type = letters.length > 1 ? 'multi' : 'mcq';
-    } else if (/^(t|f|true|false|对|错|正确|错误|√|×)$/i.test(answer.trim())) {
-      type = 'tf';
-    } else {
-      const hasBlankMarkers = countStemBlanks(qText) > 0;
-      const looksSubjective =
-        answer.includes('\n') ||
-        answer.length > 40 ||
-        (!hasBlankMarkers &&
-          /(简述|论述|阐述|解释|说明|分析|比较|区别|优缺点|原理|概述|总结|什么是|为什么|如何|谈谈|\b(explain|describe|discuss|compare|what is)\b)/i.test(
-            qText,
-          ));
-      type = looksSubjective ? 'qa' : 'fill';
+    let type: QuestionType = explicitType || 'mcq';
+    if (!explicitType) {
+      if (opts.length >= 2) {
+        const letters = answer.toUpperCase().replace(/[^A-P]/g, '');
+        type = letters.length > 1 ? 'multi' : 'mcq';
+      } else if (/^(t|f|true|false|对|错|正确|错误|√|×)$/i.test(answer.trim())) {
+        type = 'tf';
+      } else {
+        const hasBlankMarkers = countStemBlanks(qText) > 0;
+        const looksSubjective =
+          answer.includes('\n') ||
+          answer.length > 40 ||
+          (!hasBlankMarkers &&
+            /(简述|论述|阐述|解释|说明|分析|比较|区别|优缺点|原理|概述|总结|什么是|为什么|如何|谈谈|\b(explain|describe|discuss|compare|what is)\b)/i.test(
+              qText,
+            ));
+        type = looksSubjective ? 'qa' : 'fill';
+      }
     }
 
     parsedItems.push({
@@ -1096,8 +1204,9 @@ export function parsePlainTextQuestions(
       o: opts,
       a: answer,
       d: explanation,
-      sub: defaultSub,
-      chap: defaultChap,
+      ...(passage ? { psg: passage } : {}),
+      sub: entry.sub,
+      chap: entry.chap,
     });
   }
 
@@ -1111,14 +1220,26 @@ export interface ExtractedDocxImage {
   previewDataUrl: string;
 }
 
+export interface ExtractedHtmlTable {
+  token: string;
+  html: string;
+}
+
 export interface ExtractedFileResult {
   kind: 'json' | 'text';
   text: string;
   images?: ExtractedDocxImage[];
+  tables?: ExtractedHtmlTable[];
   skippedImages?: number;
+  /** Map from archive-relative filename variants -> preview data URL (populated for .zip packs) */
+  zipMediaByName?: Record<string, string>;
+  /** Map from preview data URL -> original binary Blob ready for server upload */
+  zipPendingBlobs?: Map<string, Blob>;
+  zipSourceSummary?: string;
 }
 
 const DOCX_IMG_TOKEN_RE = /__QS_DOCX_IMG_(\d+)__/g;
+const DOCX_TABLE_TOKEN_RE = /__QS_DOCX_TABLE_(\d+)__/g;
 const SUPPORTED_DOCX_IMG_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 function base64ToBlob(base64: string, mime: string): Blob {
@@ -1130,14 +1251,38 @@ function base64ToBlob(base64: string, mime: string): Blob {
   return new Blob([bytes], { type: mime });
 }
 
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function mimeFromImageFilename(filename: string): string | null {
+  const low = filename.toLowerCase();
+  if (low.endsWith('.png')) return 'image/png';
+  if (low.endsWith('.jpg') || low.endsWith('.jpeg')) return 'image/jpeg';
+  if (low.endsWith('.webp')) return 'image/webp';
+  if (low.endsWith('.gif')) return 'image/gif';
+  if (low.endsWith('.svg')) return 'image/svg+xml';
+  return null;
+}
+
 /**
- * Converts mammoth HTML output into structured plain text while preserving
- * embedded `__QS_DOCX_IMG_N__` tokens and Word auto-numbered `<ol>` question/option lists.
+ * Converts Word/HTML markup into structured plain text while preserving
+ * embedded `__QS_DOCX_IMG_N__` tokens, data tables (`__QS_DOCX_TABLE_N__`),
+ * heading structure (`#`/`##`), and auto-numbered `<ol>` question/option lists.
  */
-export function extractDocxHtmlToStructuredText(html: string): string {
-  if (!html) return '';
+export function extractDocxHtmlStructured(html: string): {
+  text: string;
+  tables: ExtractedHtmlTable[];
+} {
+  if (!html) return { text: '', tables: [] };
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const out: string[] = [];
+  const tables: ExtractedHtmlTable[] = [];
 
   const emitNode = (node: Node, olDepth: number): void => {
     if (node.nodeType === 3) {
@@ -1148,6 +1293,10 @@ export function extractDocxHtmlToStructuredText(html: string): string {
     if (node.nodeType !== 1) return;
     const el = node as Element;
     const tag = el.tagName;
+
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') {
+      return;
+    }
 
     if (tag === 'BR') {
       out.push('\n');
@@ -1160,6 +1309,52 @@ export function extractDocxHtmlToStructuredText(html: string): string {
         out.push(` ${src} `);
       }
       return;
+    }
+
+    if (tag === 'H1' || tag === 'H2' || tag === 'H3') {
+      const bufStart = out.length;
+      for (const child of Array.from(el.childNodes)) {
+        emitNode(child, olDepth);
+      }
+      const hText = out.slice(bufStart).join('').replace(/\s+/g, ' ').trim();
+      out.length = bufStart;
+      if (!hText) return;
+      const looksLikeQuestionLine =
+        /^(?:\d{1,4}[.、．)\）]|[(（]\d{1,4}[)）]|第\d{1,4}题|[A-P][.．、)\）]|(?:【?答案】?|参考答案|正确答案|Answer|【?解析】?|答案解析|详解|Explanation|Analysis|【?科目】?|【?章节】?|科目|章节)\s*[:：]?)/i.test(
+          hText,
+        );
+      if (looksLikeQuestionLine || hText.includes('__QS_DOCX_IMG_')) {
+        out.push(`\n${hText}\n`);
+      } else {
+        const prefix = tag === 'H1' ? '#' : '##';
+        out.push(`\n${prefix} ${hText}\n`);
+      }
+      return;
+    }
+
+    if (tag === 'TABLE') {
+      const rows = el.querySelectorAll('tr');
+      const maxCols = Array.from(rows).reduce(
+        (m, r) => Math.max(m, r.querySelectorAll('th, td').length),
+        0,
+      );
+      const rawInnerText = (el.textContent || '').trim();
+      const hasEmbeddedImg = Boolean(el.querySelector('img'));
+      const looksLikeExamLayoutTable =
+        /(?:【?答案】?|参考答案|正确答案|Answer)\s*[:：]/i.test(rawInnerText);
+      if (
+        rows.length >= 2 &&
+        maxCols >= 2 &&
+        !hasEmbeddedImg &&
+        !looksLikeExamLayoutTable &&
+        el.outerHTML.length <= 45000
+      ) {
+        const cleanHtml = sanitizeTableHTML(el.outerHTML);
+        const token = `__QS_DOCX_TABLE_${tables.length}__`;
+        tables.push({ token, html: cleanHtml });
+        out.push(`\n${token}\n`);
+        return;
+      }
     }
 
     if (tag === 'OL') {
@@ -1241,21 +1436,27 @@ export function extractDocxHtmlToStructuredText(html: string): string {
     emitNode(child, 0);
   }
 
-  return out
+  const text = out
     .join('')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n[ \t]+/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+  return { text, tables };
+}
+
+export function extractDocxHtmlToStructuredText(html: string): string {
+  return extractDocxHtmlStructured(html).text;
 }
 
 /**
- * Replaces `__QS_DOCX_IMG_N__` tokens across stem, options, answer, and explanation with
- * per-question `[图1]`, `[图2]`, ... placeholders and attaches preview `MediaItem` entries.
+ * Replaces `__QS_DOCX_IMG_N__` and `__QS_DOCX_TABLE_N__` tokens across stem, options,
+ * answer, explanation, and passage with per-question `[图N]` / `[表N]` placeholders.
  */
 export function bindExtractedImagesToQuestions(
   questions: Question[],
   images: ExtractedDocxImage[],
+  tables: ExtractedHtmlTable[] = [],
 ): {
   questions: Question[];
   pendingBlobBySrc: Map<string, Blob>;
@@ -1265,17 +1466,25 @@ export function bindExtractedImagesToQuestions(
   for (const img of images) {
     byToken.set(img.token, img);
   }
+  const byTableToken = new Map<string, ExtractedHtmlTable>();
+  for (const tbl of tables) {
+    byTableToken.set(tbl.token, tbl);
+  }
   const pendingBlobBySrc = new Map<string, Blob>();
   let boundImageCount = 0;
 
   const updated = questions.map((q) => {
     const tokenToKey = new Map<string, string>();
+    const tableTokenToKey = new Map<string, string>();
     const nextMedia: MediaItem[] = Array.isArray(q.media) ? [...q.media] : [];
 
     const replaceTokens = (raw: string): string => {
-      if (!raw || !raw.includes('__QS_DOCX_IMG_')) return raw;
-      return raw
-        .replace(DOCX_IMG_TOKEN_RE, (fullToken) => {
+      if (!raw || (!raw.includes('__QS_DOCX_IMG_') && !raw.includes('__QS_DOCX_TABLE_'))) {
+        return raw;
+      }
+      let out = raw;
+      if (out.includes('__QS_DOCX_IMG_')) {
+        out = out.replace(DOCX_IMG_TOKEN_RE, (fullToken) => {
           const img = byToken.get(fullToken);
           if (!img) return '';
           let key = tokenToKey.get(fullToken);
@@ -1292,15 +1501,33 @@ export function bindExtractedImagesToQuestions(
             boundImageCount += 1;
           }
           return `[${key}]`;
-        })
-        .replace(/[ \t]{2,}/g, ' ')
-        .trim();
+        });
+      }
+      if (out.includes('__QS_DOCX_TABLE_')) {
+        out = out.replace(DOCX_TABLE_TOKEN_RE, (fullToken) => {
+          const tbl = byTableToken.get(fullToken);
+          if (!tbl) return '';
+          let key = tableTokenToKey.get(fullToken);
+          if (!key) {
+            key = allocateNextMediaKey(nextMedia, '表');
+            tableTokenToKey.set(fullToken, key);
+            nextMedia.push({
+              type: 'table',
+              key,
+              html: tbl.html,
+            });
+          }
+          return `[${key}]`;
+        });
+      }
+      return out.replace(/[ \t]{2,}/g, ' ').trim();
     };
 
     const nextQText = replaceTokens(q.q);
     const nextOpts = q.o.map((opt) => replaceTokens(opt));
     const nextAns = replaceTokens(q.a);
     const nextExp = replaceTokens(q.d || '');
+    const nextPsg = q.psg ? replaceTokens(q.psg) : undefined;
 
     return {
       ...q,
@@ -1308,6 +1535,7 @@ export function bindExtractedImagesToQuestions(
       o: nextOpts,
       a: nextAns,
       d: nextExp,
+      ...(nextPsg ? { psg: nextPsg } : {}),
       ...(nextMedia.length > 0 ? { media: nextMedia } : {}),
     };
   });
@@ -1315,15 +1543,390 @@ export function bindExtractedImagesToQuestions(
   return { questions: updated, pendingBlobBySrc, boundImageCount };
 }
 
+/**
+ * Rasterizes any `data:image/svg+xml` entries in parsed questions into crisp PNG blobs
+ * so they can be uploaded safely to `/api/media/upload` (server stays strictly raster-only).
+ */
+export async function prepareImportedSvgs(questions: Question[]): Promise<{
+  questions: Question[];
+  pendingBlobBySrc: Map<string, Blob>;
+  convertedCount: number;
+  failedCount: number;
+}> {
+  const pendingBlobBySrc = new Map<string, Blob>();
+  const cache = new Map<string, { blob: Blob; previewDataUrl: string } | null>();
+  let convertedCount = 0;
+  let failedCount = 0;
+
+  const updated: Question[] = [];
+  for (const q of questions) {
+    if (!Array.isArray(q.media) || !q.media.some((m) => m.type !== 'table' && IMPORT_SVG_DATA_URL_RE.test(m.src))) {
+      updated.push(q);
+      continue;
+    }
+    const nextMedia: MediaItem[] = [];
+    for (const m of q.media) {
+      if (m.type === 'table' || !IMPORT_SVG_DATA_URL_RE.test(m.src)) {
+        nextMedia.push(m);
+        continue;
+      }
+      let raster = cache.get(m.src);
+      if (raster === undefined) {
+        const svgMarkup = decodeSvgDataUrl(m.src);
+        raster = svgMarkup ? await rasterizeSvgToPngBlob(svgMarkup) : null;
+        cache.set(m.src, raster);
+      }
+      if (raster) {
+        pendingBlobBySrc.set(raster.previewDataUrl, raster.blob);
+        nextMedia.push({ ...m, src: raster.previewDataUrl });
+        convertedCount += 1;
+      } else {
+        failedCount += 1;
+      }
+    }
+    const nextQ: Question = { ...q };
+    if (nextMedia.length > 0) nextQ.media = nextMedia;
+    else delete nextQ.media;
+    updated.push(nextQ);
+  }
+
+  return { questions: updated, pendingBlobBySrc, convertedCount, failedCount };
+}
+
+async function extractHtmlBankContent(
+  rawHtml: string,
+  zipMediaByName?: Record<string, string>,
+  zipPendingBlobs?: Map<string, Blob>,
+): Promise<ExtractedFileResult> {
+  const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+
+  // Check if HTML embeds a canonical JSON bank inside <script type="application/json">
+  const jsonScripts = Array.from(doc.querySelectorAll('script[type="application/json"]'));
+  for (const sc of jsonScripts) {
+    const body = (sc.textContent || '').trim();
+    if (body.startsWith('{') || body.startsWith('[')) {
+      const loose = parseLooseJson(body);
+      if (loose.data && typeof loose.data === 'object') {
+        return {
+          kind: 'json',
+          text: body,
+          ...(zipMediaByName ? { zipMediaByName } : {}),
+          ...(zipPendingBlobs ? { zipPendingBlobs } : {}),
+        };
+      }
+    }
+  }
+
+  const images: ExtractedDocxImage[] = [];
+  let skippedImages = 0;
+
+  // Replace inline <svg> diagrams with rasterized PNG tokens
+  for (const svgEl of Array.from(doc.body.querySelectorAll('svg'))) {
+    const raster = await rasterizeSvgToPngBlob(svgEl.outerHTML);
+    if (raster) {
+      const token = `__QS_DOCX_IMG_${images.length}__`;
+      images.push({
+        token,
+        blob: raster.blob,
+        mime: 'image/png',
+        previewDataUrl: raster.previewDataUrl,
+      });
+      const imgPlaceholder = doc.createElement('img');
+      imgPlaceholder.setAttribute('src', token);
+      svgEl.replaceWith(imgPlaceholder);
+    } else {
+      skippedImages += 1;
+      svgEl.remove();
+    }
+  }
+
+  // Replace <img> tags (data:image/*, local zip image paths, or data:image/svg+xml) with tokens
+  for (const imgEl of Array.from(doc.body.querySelectorAll('img'))) {
+    const rawSrc = (imgEl.getAttribute('src') || '').trim();
+    if (!rawSrc) continue;
+    if (IMPORT_SVG_DATA_URL_RE.test(rawSrc)) {
+      const svgMarkup = decodeSvgDataUrl(rawSrc);
+      const raster = svgMarkup ? await rasterizeSvgToPngBlob(svgMarkup) : null;
+      if (raster) {
+        const token = `__QS_DOCX_IMG_${images.length}__`;
+        images.push({
+          token,
+          blob: raster.blob,
+          mime: 'image/png',
+          previewDataUrl: raster.previewDataUrl,
+        });
+        imgEl.setAttribute('src', token);
+      } else {
+        skippedImages += 1;
+        imgEl.remove();
+      }
+      continue;
+    }
+    const resolved = zipMediaByName ? resolveUploadedMediaSrc(rawSrc, zipMediaByName) : rawSrc;
+    const blobFromZip = zipPendingBlobs?.get(resolved);
+    if (blobFromZip) {
+      const token = `__QS_DOCX_IMG_${images.length}__`;
+      images.push({
+        token,
+        blob: blobFromZip,
+        mime: blobFromZip.type || 'image/png',
+        previewDataUrl: resolved,
+      });
+      imgEl.setAttribute('src', token);
+      continue;
+    }
+    const rasterBlob = dataUrlToBlob(resolved);
+    if (rasterBlob) {
+      const token = `__QS_DOCX_IMG_${images.length}__`;
+      images.push({
+        token,
+        blob: rasterBlob,
+        mime: rasterBlob.type || 'image/png',
+        previewDataUrl: resolved,
+      });
+      imgEl.setAttribute('src', token);
+      continue;
+    }
+    if (SAFE_IMG_URL_RE.test(resolved)) {
+      // Keep external https:// or /media/... as Markdown image so sanitizeImportedBank binds it
+      const alt = (imgEl.getAttribute('alt') || '配图').replace(/[\[\]()]/g, '');
+      imgEl.replaceWith(doc.createTextNode(` ![${alt}](${resolved}) `));
+    }
+  }
+
+  const structured = extractDocxHtmlStructured(doc.body.innerHTML);
+  return {
+    kind: 'text',
+    text: structured.text,
+    images,
+    tables: structured.tables,
+    skippedImages,
+  };
+}
+
+const MAX_ZIP_ENTRIES = 1000;
+const MAX_ZIP_UNCOMPRESSED_BYTES = 120 * 1024 * 1024;
+const MAX_ZIP_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_ZIP_SVG_BYTES = 512 * 1024;
+
+function registerZipImageLookup(
+  map: Record<string, string>,
+  fullPath: string,
+  previewUrl: string,
+): void {
+  const norm = fullPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const parts = norm.split('/').filter(Boolean);
+  const base = parts[parts.length - 1] || norm;
+  const variants = new Set<string>([norm, norm.toLowerCase(), base, base.toLowerCase()]);
+  // Also strip top-level wrapper folder (e.g. "my-bank/images/q1.png" -> "images/q1.png")
+  if (parts.length >= 2) {
+    const sub = parts.slice(1).join('/');
+    variants.add(sub);
+    variants.add(sub.toLowerCase());
+  }
+  for (const v of variants) {
+    if (!map[v]) map[v] = previewUrl;
+  }
+}
+
+function readFileAsArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === 'function') {
+    return blob.arrayBuffer();
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) resolve(reader.result);
+      else reject(new Error('无法读取文件二进制内容'));
+    };
+    reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+function readFileAsText(blob: Blob): Promise<string> {
+  if (typeof blob.text === 'function') {
+    return blob.text();
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(reader.error || new Error('读取文本失败'));
+    reader.readAsText(blob, 'utf-8');
+  });
+}
+
+async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
+  const JSZipMod = await import('jszip');
+  const JSZip = (JSZipMod.default || JSZipMod) as typeof JSZipMod.default;
+  const zip = await JSZip.loadAsync(await readFileAsArrayBuffer(file));
+
+  const allEntries = Object.values(zip.files).filter((entry) => {
+    if (entry.dir) return false;
+    const p = entry.name.replace(/\\/g, '/');
+    if (p.startsWith('__MACOSX/') || p.includes('/__MACOSX/')) return false;
+    const base = p.split('/').pop() || '';
+    if (!base || base.startsWith('.') || base === 'Thumbs.db') return false;
+    return true;
+  });
+
+  if (allEntries.length > MAX_ZIP_ENTRIES) {
+    throw new Error(`ZIP 压缩包内文件过多（${allEntries.length} > ${MAX_ZIP_ENTRIES}）`);
+  }
+
+  let totalBytes = 0;
+  const zipMediaByName: Record<string, string> = {};
+  const zipPendingBlobs = new Map<string, Blob>();
+  let skippedImages = 0;
+
+  const jsonEntries: typeof allEntries = [];
+  const docxEntries: typeof allEntries = [];
+  const htmlEntries: typeof allEntries = [];
+  const textEntries: typeof allEntries = [];
+
+  for (const entry of allEntries) {
+    const low = entry.name.toLowerCase();
+    const imgMime = mimeFromImageFilename(low);
+    if (imgMime) {
+      const bytes = await entry.async('uint8array');
+      totalBytes += bytes.byteLength;
+      if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+        throw new Error('ZIP 解压后体积超过 120MB 安全上限');
+      }
+      if (imgMime === 'image/svg+xml') {
+        if (bytes.byteLength > MAX_ZIP_SVG_BYTES) {
+          skippedImages += 1;
+          continue;
+        }
+        const svgText = new TextDecoder('utf-8').decode(bytes);
+        const raster = await rasterizeSvgToPngBlob(svgText);
+        if (raster) {
+          zipPendingBlobs.set(raster.previewDataUrl, raster.blob);
+          registerZipImageLookup(zipMediaByName, entry.name, raster.previewDataUrl);
+        } else {
+          skippedImages += 1;
+        }
+        continue;
+      }
+      if (bytes.byteLength <= 0 || bytes.byteLength > MAX_ZIP_IMAGE_BYTES) {
+        skippedImages += 1;
+        continue;
+      }
+      const b64 = uint8ToBase64(bytes);
+      const previewUrl = `data:${imgMime};base64,${b64}`;
+      const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
+        type: imgMime,
+      });
+      zipPendingBlobs.set(previewUrl, blob);
+      registerZipImageLookup(zipMediaByName, entry.name, previewUrl);
+      continue;
+    }
+
+    if (low.endsWith('.json')) jsonEntries.push(entry);
+    else if (low.endsWith('.docx')) docxEntries.push(entry);
+    else if (low.endsWith('.html') || low.endsWith('.htm')) htmlEntries.push(entry);
+    else if (low.endsWith('.md') || low.endsWith('.txt')) textEntries.push(entry);
+  }
+
+  // Priority 1: JSON bank(s) inside ZIP
+  if (jsonEntries.length > 0) {
+    const nonMetaJson = jsonEntries.filter(
+      (e) => !/(?:^|\/)(?:package|manifest|meta|metadata)\.json$/i.test(e.name),
+    );
+    const chosen = nonMetaJson.length > 0 ? nonMetaJson : jsonEntries;
+    chosen.sort((a, b) => {
+      const score = (n: string) =>
+        /(?:^|\/)(?:questions|bank|quiz|index)\.json$/i.test(n) ? 0 : 1;
+      return score(a.name) - score(b.name) || a.name.localeCompare(b.name);
+    });
+
+    if (chosen.length === 1) {
+      const text = await chosen[0].async('string');
+      return {
+        kind: 'json',
+        text,
+        skippedImages,
+        zipMediaByName,
+        zipPendingBlobs,
+        zipSourceSummary: chosen[0].name,
+      };
+    }
+
+    // Multiple JSON files inside ZIP: merge all into a unified flat list
+    const mergedList: unknown[] = [];
+    for (const entry of chosen) {
+      const text = await entry.async('string');
+      const loose = parseLooseJson(text);
+      if (loose.data && typeof loose.data === 'object') {
+        const subSan = sanitizeImportedBank(loose.data, '导入题目', '未分类', {
+          uploadedMediaByName: zipMediaByName,
+          allowSvgDataUrl: true,
+        });
+        mergedList.push(...subSan.questions);
+      }
+    }
+    return {
+      kind: 'json',
+      text: JSON.stringify(mergedList),
+      skippedImages,
+      zipMediaByName,
+      zipPendingBlobs,
+      zipSourceSummary: `${chosen.length} 个 JSON 文件`,
+    };
+  }
+
+  // Priority 2: Word (.docx) inside ZIP
+  if (docxEntries.length > 0) {
+    const bytes = await docxEntries[0].async('uint8array');
+    const docxFile = new File(
+      [bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer],
+      docxEntries[0].name.split('/').pop() || 'bank.docx',
+      { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+    );
+    return extractTextFromFile(docxFile);
+  }
+
+  // Priority 3: Self-contained HTML inside ZIP
+  if (htmlEntries.length > 0) {
+    const html = await htmlEntries[0].async('string');
+    return extractHtmlBankContent(html, zipMediaByName, zipPendingBlobs);
+  }
+
+  // Priority 4: Markdown / Plain text inside ZIP
+  if (textEntries.length > 0) {
+    textEntries.sort((a, b) => a.name.localeCompare(b.name));
+    const parts: string[] = [];
+    for (const entry of textEntries) {
+      parts.push(await entry.async('string'));
+    }
+    return {
+      kind: 'text',
+      text: parts.join('\n\n'),
+      skippedImages,
+      zipMediaByName,
+      zipPendingBlobs,
+      zipSourceSummary: textEntries.map((e) => e.name).join(', '),
+    };
+  }
+
+  throw new Error('ZIP 压缩包内未找到题库文件（支持 .json / .docx / .md / .txt / .html）');
+}
+
 export async function extractTextFromFile(file: File): Promise<ExtractedFileResult> {
   const name = file.name.toLowerCase();
+  if (name.endsWith('.zip')) {
+    return extractZipBankFile(file);
+  }
   if (name.endsWith('.json')) {
-    return { kind: 'json', text: await file.text() };
+    return { kind: 'json', text: await readFileAsText(file) };
+  }
+  if (name.endsWith('.html') || name.endsWith('.htm')) {
+    return extractHtmlBankContent(await readFileAsText(file));
   }
   if (name.endsWith('.docx')) {
     const mammothMod = await import('mammoth');
     const mammoth = (mammothMod.default || mammothMod) as typeof mammothMod;
-    const arrayBuffer = await file.arrayBuffer();
+    const arrayBuffer = await readFileAsArrayBuffer(file);
     const images: ExtractedDocxImage[] = [];
     let skippedImages = 0;
 
@@ -1334,10 +1937,6 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
           convertImage: mammoth.images.imgElement(async (image) => {
             const rawMime = String(image.contentType || '').toLowerCase();
             const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
-            if (!SUPPORTED_DOCX_IMG_MIMES.has(mime)) {
-              skippedImages += 1;
-              return { src: '' };
-            }
             const reader = image as unknown as {
               readAsBase64String?: () => Promise<string>;
               read?: (encoding: string) => Promise<string>;
@@ -1349,6 +1948,26 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
                   ? await reader.read('base64')
                   : '';
             if (!b64) {
+              skippedImages += 1;
+              return { src: '' };
+            }
+            if (mime === 'image/svg+xml') {
+              const svgMarkup = decodeSvgDataUrl(`data:image/svg+xml;base64,${b64}`);
+              const raster = svgMarkup ? await rasterizeSvgToPngBlob(svgMarkup) : null;
+              if (!raster) {
+                skippedImages += 1;
+                return { src: '' };
+              }
+              const token = `__QS_DOCX_IMG_${images.length}__`;
+              images.push({
+                token,
+                blob: raster.blob,
+                mime: 'image/png',
+                previewDataUrl: raster.previewDataUrl,
+              });
+              return { src: token };
+            }
+            if (!SUPPORTED_DOCX_IMG_MIMES.has(mime)) {
               skippedImages += 1;
               return { src: '' };
             }
@@ -1364,8 +1983,14 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
           }),
         },
       );
-      const text = extractDocxHtmlToStructuredText(res.value || '');
-      return { kind: 'text', text, images, skippedImages };
+      const structured = extractDocxHtmlStructured(res.value || '');
+      return {
+        kind: 'text',
+        text: structured.text,
+        images,
+        tables: structured.tables,
+        skippedImages,
+      };
     }
 
     const res = await mammoth.extractRawText({ arrayBuffer });
@@ -1375,7 +2000,7 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
     const pdfjs = await import('pdfjs-dist');
     const workerUrl = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url);
     pdfjs.GlobalWorkerOptions.workerSrc = workerUrl.toString();
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    const bytes = new Uint8Array(await readFileAsArrayBuffer(file));
     const doc = await pdfjs.getDocument({ data: bytes }).promise;
     const pages: string[] = [];
     for (let i = 1; i <= doc.numPages; i++) {
@@ -1388,7 +2013,7 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
     }
     return { kind: 'text', text: pages.join('\n\n') };
   }
-  const text = await file.text();
+  const text = await readFileAsText(file);
   const trimmed = text.trim();
   if (
     trimmed.startsWith('{') ||
@@ -1685,20 +2310,47 @@ export function buildAiFormatPrompt(
   return `${AI_IMPORT_PROMPT}\n\n以下是我已上传到本题库服务器的题目图片（请在整理 JSON 时，直接将对应站内路径填入对应题目的 media[].src）：\n${lines.join('\n')}`;
 }
 
-export const AI_IMPORT_PROMPT = `请把我提供的题目整理成标准 JSON 题库格式（严格还原原题内容，不要自行杜撰新题）。要求：
-1. 顶层结构为 { "科目名": { "章节名": [ 题目数组 ] } }（科目名、章节名均不超过 200 字）。
-2. 每道题包含字段：
-   - id: 唯一字符串（如 "subj-101"）
-   - type: "mcq"（单选）| "multi"（多选）| "tf"（判断）| "fill"（填空）| "qa"（问答/简答）
-   - q: 题干文本（不超过 20000 字）
-   - o: 选项字符串数组（mcq/multi 必填且至少 2 个非空选项，不带 A./B. 前缀；tf/fill/qa 填 []）
-   - a: 标准答案（mcq 填单个大写字母 "A"；multi 填按字母序拼接如 "AC"；tf 填 "T" 或 "F"；fill 单空同义词用 "|" 分隔，多空用 ";;" 分隔如 "TCP|传输控制协议;;443"；qa 填完整参考答案文本，支持换行）
-   - d: 详细解析（字符串，可空）
-   - psg: 关联阅读短文材料（可选字符串，有则作答时自动左右分栏）
-   - media: 富媒体数组（可选，支持图片与表格）
-3. 题目配图与表格规范（题干 q、选项 o、问答题答案 a、解析 d 均支持占位符）：
-   - 占位符格式：图片用 [图1]、[图2]…，表格用 [表1]、[表2]…；同一道题内所有位置共享同一个 media 数组且编号不重复（例如题干放 [图1]，解析放 [图2]）。
-   - media 图片项格式：{ "type": "img", "key": "图1", "src": "/media/u/...（优先填我上传到本题库服务器的站内路径，也支持 https:// 外部图片链接）", "alt": "图片简短说明" }（仅支持 PNG/JPEG/WebP/GIF，不支持 SVG）。
-   - media 表格项格式：{ "type": "table", "key": "表1", "caption": "表标题（可选）", "html": "<table>...</table>" }（优先把原题数据表转成纯净 HTML 表格，仅使用 table/thead/tbody/tr/th/td 及 colspan/rowspan）。
-   - 配图填写规则：若我在下方附上了已上传到服务器的图片清单，请直接把对应的 /media/u/... 路径填入对应题目的 media[].src；若我只提供了图片文件名（如 fig1.png），src 可先填原文件名（导入时随同名图片自动上传绑定）；若暂未提供图片或链接，严禁编造假 URL 或残缺 Base64，不要写无效 media 项，在对应位置写 "[待补图：简短描述]" 即可（导入预览中可一键补传图片到服务器）。
-4. 只输出合法 JSON，不要多余解释。`;
+export const AI_IMPORT_PROMPT = `请把我提供的题目资料（PDF、Word、图片、截图或文字）一条龙整理成可直接导入刷题平台的题库文件（严格还原原题内容，不要自行杜撰新题，不要编造假图片链接）。
+
+【一、根据题目是否含图，自动选择最省心的交付方式】
+1. 若题目带有配图（强烈推荐由你一条龙打包，我无需手动单独上传图片）：
+   - 首选方案 A（最精准，推荐）：输出 1 个可直接下载的 .zip 题库包，内部结构如下：
+     - questions.json（标准题库 JSON，见下方格式）
+     - images/ 目录（请用脚本从我发给你的 PDF/Word/图片中精准裁剪或提取每一张题干图、选项图、解析图，保存为 PNG/JPG/WebP，如 images/q1_stem.png、images/q1_exp.png；在 questions.json 对应题目的 media[].src 中直接写相对路径 "images/q1_stem.png" 即可，导入时系统会自动把所有图片存入服务器并绑定到对应题目！）
+   - 首选方案 B（若更适合导出文档）：输出 1 份可直接下载的 .docx Word 文档（或单文件 .html），按下方 Word/Markdown 排版规范直接把裁剪好的原图插入到对应题干、选项或解析位置即可，系统拖入后会自动抽图存服务器并分好科目章节。
+   - 兜底方案 C（仅当当前对话环境无法生成 .zip / .docx 下载文件时）：
+     - 若原图是数据表，优先转为 media 里的标准 HTML table；
+     - 若原图是几何图、电路图、坐标曲线、流程图、树结构等清晰示意图，可在 media[].src 直接内嵌简洁清晰的矢量图 data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 360">...</svg>（系统导入时会自动安全渲染成高清 PNG 存入服务器）；
+     - 若是复杂照片/扫描图且无法打包文件，有原始 https:// 链接可直接保留，否则在对应位置写 "[待补图：简短描述]"，严禁编造假 URL 或残缺 Base64。
+2. 若题目全部是纯文字（不带图）：
+   - 直接输出合法 JSON 代码块即可（无需多余解释，我一键复制粘贴就能导入）。
+
+【二、questions.json 标准结构（用于 .zip 包内或纯文字 JSON 输出）】
+顶层结构：{ "科目名": { "章节名": [ 题目数组 ] } }（科目名、章节名均不超过 200 字）。
+每道题包含字段：
+- id: 唯一字符串（如 "phys-101"）
+- type: "mcq"（单选）| "multi"（多选）| "tf"（判断）| "fill"（填空）| "qa"（问答/简答）
+- q: 题干文本（不超过 20000 字）
+- o: 选项字符串数组（mcq/multi 必填且至少 2 个非空选项，不带 A./B. 前缀；tf/fill/qa 填 []）
+- a: 标准答案（mcq 填单个大写字母 "A"；multi 填按字母序拼接如 "AC"；tf 填 "T" 或 "F"；fill 单空同义词用 "|" 分隔，多空用 ";;" 分隔如 "TCP|传输控制协议;;443"；qa 填完整参考答案，支持换行）
+- d: 详细解析（字符串，可空）
+- psg: 关联阅读短文材料（可选字符串，有则刷题时自动左右分栏）
+- media: 富媒体数组（可选，支持图片与表格；题干 q、选项 o、问答题答案 a、解析 d、阅读材料 psg 均可用 [图1]、[图2]、[表1] 占位，同一题内编号不重复）：
+  - 图片项：{ "type": "img", "key": "图1", "src": "images/q1_stem.png", "alt": "图片简短说明" }（支持 .zip 内相对路径、data:image/svg+xml 矢量图、Base64 或 https:// 链接）
+  - 表格项：{ "type": "table", "key": "表1", "caption": "表标题（可选）", "html": "<table>...</table>" }（仅用 table/thead/tbody/tr/th/td 与 colspan/rowspan）
+
+【三、.docx Word / .md / .html 规范排版（选方案 B 时严格遵循）】
+# 科目名
+## 第一章 章节名
+1. [单选] 如图所示电路，求电流 I 的大小：
+（此处直接插入题干图片）
+A. 1A
+B. 2A
+C. 3A
+D. 4A
+答案：B
+解析：
+（此处直接插入解析配图，如有）
+根据欧姆定律 I = U / R = 2A。
+
+（提示：题型标签支持 [单选]/[多选]/[判断]/[填空]/[问答]；如需阅读短文可在题干前加 "材料：..."；选项也可直接插图。）`;

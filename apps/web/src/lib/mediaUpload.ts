@@ -284,3 +284,210 @@ export async function uploadMediaBatch(
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
   return result;
 }
+
+const SVG_FORBIDDEN_TAGS = new Set([
+  'script',
+  'foreignobject',
+  'iframe',
+  'object',
+  'embed',
+  'audio',
+  'video',
+  'link',
+  'meta',
+  'base',
+  'handler',
+  'listener',
+]);
+
+function parseSvgNumericAttr(raw: string | null): number | null {
+  if (!raw) return null;
+  const m = raw.trim().match(/^([0-9]+(?:\.[0-9]+)?)(?:px)?$/i);
+  if (!m) return null;
+  const val = parseFloat(m[1]);
+  return Number.isFinite(val) && val > 0 ? val : null;
+}
+
+/**
+ * Strictly sanitizes an SVG markup string before client-side rasterization to PNG.
+ * Removes scripts, event handlers, foreignObject, and any external URLs (SSRF/XSS guard).
+ */
+export function sanitizeSvgForRaster(
+  rawSvg: string,
+): { svg: string; width: number; height: number } | null {
+  const src = String(rawSvg ?? '').trim();
+  if (!src || src.length > 512 * 1024 || !/<svg[\s>]/i.test(src)) return null;
+  if (typeof DOMParser === 'undefined') return null;
+
+  let doc: Document;
+  try {
+    doc = new DOMParser().parseFromString(src, 'image/svg+xml');
+  } catch {
+    return null;
+  }
+  if (doc.querySelector('parsererror')) return null;
+  const root = doc.documentElement;
+  if (!root || root.tagName.toLowerCase() !== 'svg') return null;
+
+  const walk = (el: Element) => {
+    for (const child of Array.from(el.children)) {
+      const tag = child.tagName.toLowerCase();
+      if (SVG_FORBIDDEN_TAGS.has(tag)) {
+        child.remove();
+        continue;
+      }
+      if (tag === 'style') {
+        const css = (child.textContent || '')
+          .replace(/@import[^;]*;?/gi, '')
+          .replace(/url\s*\([^)]*\)/gi, '')
+          .replace(/expression\s*\([^)]*\)/gi, '')
+          .replace(/javascript\s*:/gi, '');
+        child.textContent = css;
+      }
+      for (const attr of Array.from(child.attributes)) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim();
+        if (name.startsWith('on')) {
+          child.removeAttribute(attr.name);
+          continue;
+        }
+        if (name === 'href' || name === 'xlink:href' || name.endsWith(':href')) {
+          if (!val.startsWith('#')) {
+            child.removeAttribute(attr.name);
+          }
+          continue;
+        }
+        if (
+          name === 'style' &&
+          /(?:url\s*\(|@import|expression\s*\(|javascript\s*:)/i.test(val)
+        ) {
+          child.removeAttribute(attr.name);
+          continue;
+        }
+        if (/(?:javascript\s*:|data\s*:)/i.test(val)) {
+          child.removeAttribute(attr.name);
+        }
+      }
+      walk(child);
+    }
+  };
+
+  for (const attr of Array.from(root.attributes)) {
+    const name = attr.name.toLowerCase();
+    if (name.startsWith('on') || /(?:javascript\s*:|data\s*:)/i.test(attr.value)) {
+      root.removeAttribute(attr.name);
+    }
+  }
+  walk(root);
+
+  let width = parseSvgNumericAttr(root.getAttribute('width'));
+  let height = parseSvgNumericAttr(root.getAttribute('height'));
+  const vb = root.getAttribute('viewBox');
+  if ((!width || !height) && vb) {
+    const parts = vb
+      .trim()
+      .split(/[\s,]+/)
+      .map((n) => parseFloat(n));
+    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+      width = width || parts[2];
+      height = height || parts[3];
+    }
+  }
+  if (!width || !height) {
+    width = 800;
+    height = 500;
+  }
+
+  const maxSide = 1400;
+  const scale = Math.min(1, maxSide / Math.max(width, height));
+  const outW = Math.max(64, Math.round(width * scale));
+  const outH = Math.max(64, Math.round(height * scale));
+
+  if (!root.getAttribute('xmlns')) {
+    root.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  }
+  if (!vb) {
+    root.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  }
+  root.setAttribute('width', String(outW));
+  root.setAttribute('height', String(outH));
+
+  let serialized = '';
+  if (typeof XMLSerializer !== 'undefined') {
+    serialized = new XMLSerializer().serializeToString(root);
+  } else {
+    serialized = root.outerHTML || '';
+  }
+  if (!serialized || !/<svg[\s>]/i.test(serialized)) return null;
+  return { svg: serialized, width: outW, height: outH };
+}
+
+export function decodeSvgDataUrl(dataUrl: string): string | null {
+  const m = String(dataUrl ?? '')
+    .trim()
+    .match(/^data:image\/svg\+xml((?:;[^,]*)*),(.*)$/i);
+  if (!m) return null;
+  const params = (m[1] || '').toLowerCase();
+  const payload = m[2] || '';
+  try {
+    if (params.includes(';base64')) {
+      const bin = atob(payload.replace(/\s+/g, ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder('utf-8').decode(bytes);
+    }
+    return decodeURIComponent(payload);
+  } catch {
+    return payload;
+  }
+}
+
+/**
+ * Safely rasterizes an AI-generated SVG diagram into a crisp white-background PNG Blob
+ * so it can be uploaded to `/api/media/upload` (server remains strictly raster-only).
+ */
+export async function rasterizeSvgToPngBlob(
+  rawSvg: string,
+): Promise<{ blob: Blob; previewDataUrl: string } | null> {
+  const clean = sanitizeSvgForRaster(rawSvg);
+  if (!clean) return null;
+  if (
+    typeof window === 'undefined' ||
+    typeof document === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return null;
+  }
+
+  const svgBlob = new Blob([clean.svg], { type: 'image/svg+xml;charset=utf-8' });
+  const url = URL.createObjectURL(svgBlob);
+  try {
+    const img = await new Promise<HTMLImageElement | null>((resolve) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => resolve(null);
+      el.src = url;
+    });
+    if (!img) return null;
+
+    const dpr = clean.width * 2 <= 1600 && clean.height * 2 <= 1600 ? 2 : 1;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(clean.width * dpr));
+    canvas.height = Math.max(1, Math.round(clean.height * dpr));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    const pngBlob = await canvasToBlob(canvas, 'image/png', 0.95);
+    if (!pngBlob || pngBlob.size <= 0 || pngBlob.size > MAX_UPLOAD_IMAGE_BYTES) return null;
+    const previewDataUrl = canvas.toDataURL('image/png');
+    return { blob: pngBlob, previewDataUrl };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}

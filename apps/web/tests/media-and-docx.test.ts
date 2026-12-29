@@ -17,14 +17,21 @@ import {
   bindExtractedImagesToQuestions,
   buildAiFormatPrompt,
   dataUrlToBlob,
+  extractDocxHtmlStructured,
   extractDocxHtmlToStructuredText,
+  extractTextFromFile,
   openPrintableSheet,
   parseLooseJson,
   parsePlainTextQuestions,
   sanitizeImportedBank,
   type ExtractedDocxImage,
 } from '../src/lib/parsers';
-import { uploadMediaBatch } from '../src/lib/mediaUpload';
+import {
+  decodeSvgDataUrl,
+  sanitizeSvgForRaster,
+  uploadMediaBatch,
+} from '../src/lib/mediaUpload';
+import JSZip from 'jszip';
 import { mediaApi } from '../src/lib/api';
 
 const SAMPLE_PNG_DATA_URL =
@@ -227,9 +234,12 @@ describe('Question media upload, stem/explanation rendering, and Word (.docx) im
     expect(qaWithTable?.media?.[0]?.type).toBe('table');
 
     expect(AI_IMPORT_PROMPT).toContain('不要自行杜撰新题');
+    expect(AI_IMPORT_PROMPT).toContain('.zip');
+    expect(AI_IMPORT_PROMPT).toContain('.docx');
+    expect(AI_IMPORT_PROMPT).toContain('images/');
+    expect(AI_IMPORT_PROMPT).toContain('data:image/svg+xml');
     expect(AI_IMPORT_PROMPT).toContain('[图1]');
     expect(AI_IMPORT_PROMPT).toContain('[图2]');
-    expect(AI_IMPORT_PROMPT).toContain('/media/u/');
     expect(AI_IMPORT_PROMPT).toContain('https://');
     expect(AI_IMPORT_PROMPT).toContain('严禁编造假 URL');
 
@@ -372,5 +382,130 @@ describe('Question media upload, stem/explanation rendering, and Word (.docx) im
       { type: 'img', key: '图1', src: u1, alt: '电路图' },
       { type: 'img', key: '图2', src: u2, alt: '解析图' },
     ]);
+  });
+
+  it('extracts one-stop AI .zip pack (questions.json + images/) with automatic relative path binding and pending upload blobs', async () => {
+    const zip = new JSZip();
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52,
+    ]);
+    zip.file(
+      'exam_pack/questions.json',
+      JSON.stringify({
+        物理: {
+          第一章: [
+            {
+              id: 'zip-q1',
+              type: 'mcq',
+              q: '观察电路图 [图1]，求电流：',
+              o: ['1A', '2A'],
+              a: 'B',
+              d: '等效电路见 [图2]',
+              media: [
+                { type: 'img', key: '图1', src: 'images/q1_stem.png', alt: '电路图' },
+                { type: 'img', key: '图2', src: 'images/q1_exp.png', alt: '等效图' },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    zip.file('exam_pack/images/q1_stem.png', pngBytes);
+    zip.file('exam_pack/images/q1_exp.png', new Uint8Array([...pngBytes, 1, 2]));
+    zip.file('__MACOSX/exam_pack/._questions.json', 'junk');
+
+    const zipBytes = await zip.generateAsync({ type: 'arraybuffer' });
+    const zipFile = new File([zipBytes], 'physics_pack.zip', { type: 'application/zip' });
+
+    const extracted = await extractTextFromFile(zipFile);
+    expect(extracted.kind).toBe('json');
+    expect(extracted.zipMediaByName?.['images/q1_stem.png']).toMatch(/^data:image\/png;base64,/);
+    expect(extracted.zipPendingBlobs?.size).toBe(2);
+
+    const loose = parseLooseJson(extracted.text);
+    const san = sanitizeImportedBank(loose.data, '默认', '默认', {
+      uploadedMediaByName: extracted.zipMediaByName,
+      allowSvgDataUrl: true,
+    });
+    expect(san.questions).toHaveLength(1);
+    expect(san.questions[0].media).toHaveLength(2);
+    expect(san.stats.missingMediaNames).toBeUndefined();
+    for (const m of san.questions[0].media!) {
+      if (m.type !== 'table') {
+        expect(extracted.zipPendingBlobs?.has(m.src)).toBe(true);
+      }
+    }
+  });
+
+  it('parses multi-subject/chapter headings, explicit type tags, reading passages, tables, and image-only options from DOCX/HTML/Markdown', async () => {
+    const html = `
+      <h1>物理</h1>
+      <h2>第一章 力学</h2>
+      <p>1. [单选] 根据下表数据，哪项正确？</p>
+      <table><tr><th>时间(s)</th><th>位移(m)</th></tr><tr><td>1</td><td>5</td></tr></table>
+      <p>A.</p><p><img src="${SAMPLE_PNG_DATA_URL}" /></p>
+      <p>B. 10m</p>
+      <p>答案：A</p>
+      <p>解析：从表可知首秒位移 5m。</p>
+      <h2>第二章 电磁</h2>
+      <p>2. [问答] 阅读材料后作答。</p>
+      <p>材料：导体在磁场中做切割磁感线运动会产生感应电动势。</p>
+      <p>答案：产生感应电流。</p>
+    `;
+    const htmlFile = new File([html], 'physics.html', { type: 'text/html' });
+    const extracted = await extractTextFromFile(htmlFile);
+    expect(extracted.kind).toBe('text');
+    expect(extracted.images?.length).toBe(1);
+    expect(extracted.tables?.length).toBe(1);
+
+    const parsed = parsePlainTextQuestions(extracted.text, '默认', '默认');
+    const bound = bindExtractedImagesToQuestions(
+      parsed.questions,
+      extracted.images || [],
+      extracted.tables || [],
+    );
+    expect(bound.questions).toHaveLength(2);
+    expect(bound.questions[0].sub).toBe('物理');
+    expect(bound.questions[0].chap).toBe('第一章 力学');
+    expect(bound.questions[0].type).toBe('mcq');
+    expect(bound.questions[0].q).toContain('[表1]');
+    expect(bound.questions[0].o[0]).toContain('[图1]');
+    expect(bound.questions[0].media?.map((m) => m.type).sort()).toEqual(['img', 'table']);
+
+    expect(bound.questions[1].sub).toBe('物理');
+    expect(bound.questions[1].chap).toBe('第二章 电磁');
+    expect(bound.questions[1].type).toBe('qa');
+    expect(bound.questions[1].psg).toContain('切割磁感线');
+  });
+
+  it('sanitizeSvgForRaster strips scripts, event handlers, foreignObject, and external hrefs while preserving clean geometry', () => {
+    const evilSvg = `
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 200" onload="alert(1)">
+        <script>alert('xss')</script>
+        <foreignObject width="100" height="100"><div>bad</div></foreignObject>
+        <image href="https://evil.example/track.png" width="10" height="10" />
+        <line x1="10" y1="10" x2="200" y2="100" stroke="#000" onclick="steal()" />
+      </svg>
+    `;
+    const clean = sanitizeSvgForRaster(evilSvg);
+    expect(clean).not.toBeNull();
+    expect(clean!.svg).not.toMatch(/script/i);
+    expect(clean!.svg).not.toMatch(/foreignobject/i);
+    expect(clean!.svg).not.toMatch(/onload|onclick/i);
+    expect(clean!.svg).not.toContain('evil.example');
+    expect(clean!.svg).toContain('<line');
+    expect(clean!.width).toBe(300);
+    expect(clean!.height).toBe(200);
+
+    const decoded = decodeSvgDataUrl(
+      'data:image/svg+xml;utf8,' + encodeURIComponent('<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40"/></svg>'),
+    );
+    expect(decoded).toContain('<circle');
+
+    // Verify extractDocxHtmlStructured preserves headings and tables
+    const structured = extractDocxHtmlStructured('<h1>化学</h1><h2>第一章</h2>');
+    expect(structured.text).toContain('# 化学');
+    expect(structured.text).toContain('## 第一章');
   });
 });
