@@ -280,10 +280,33 @@ function hashId(s: string): string {
   return 'auto-' + (h >>> 0).toString(36);
 }
 
+export interface SanitizeBankOptions {
+  uploadedMediaByName?: Record<string, string>;
+}
+
+function resolveUploadedMediaSrc(
+  rawSrc: string,
+  uploadedMediaByName?: Record<string, string>,
+): string {
+  const clean = rawSrc.trim();
+  if (!clean || !uploadedMediaByName) return clean;
+  if (SAFE_IMG_URL_RE.test(clean)) return clean;
+
+  const normalized = clean.replace(/\\/g, '/').replace(/^\.\//, '');
+  const base = normalized.split('/').pop() || normalized;
+  const candidates = [clean, clean.toLowerCase(), normalized, normalized.toLowerCase(), base, base.toLowerCase()];
+  for (const key of candidates) {
+    const hit = uploadedMediaByName[key];
+    if (hit && SAFE_IMG_URL_RE.test(hit)) return hit;
+  }
+  return clean;
+}
+
 export function sanitizeImportedBank(
   obj: unknown,
   defaultSub = '导入题目',
   defaultChap = '未分类',
+  sanitizeOpts?: SanitizeBankOptions,
 ): SanitizedImportResult {
   const allowed = new Set<QuestionType>(['mcq', 'multi', 'tf', 'fill', 'qa']);
   const grouped: Record<string, Record<string, Question[]>> = {};
@@ -655,17 +678,39 @@ export function sanitizeImportedBank(
         };
 
         if (Array.isArray(copy.media)) {
-          const validMedia = copy.media.filter((m) => {
-            if (!m || typeof m !== 'object') return false;
+          const validMedia: MediaItem[] = [];
+          for (const m of copy.media) {
+            if (!m || typeof m !== 'object') continue;
             const mr = m as Record<string, unknown>;
-            if (typeof mr.key !== 'string' || !mr.key.trim()) return false;
+            if (typeof mr.key !== 'string' || !mr.key.trim()) continue;
             const mt = mr.type || 'img';
             if (mt === 'table') {
-              return typeof mr.html === 'string' && /<table[\s>]/i.test(mr.html) && mr.html.length <= 50000;
+              if (typeof mr.html === 'string' && /<table[\s>]/i.test(mr.html) && mr.html.length <= 50000) {
+                validMedia.push({
+                  type: 'table',
+                  key: mr.key.trim(),
+                  html: mr.html,
+                  ...(typeof mr.caption === 'string' && mr.caption ? { caption: mr.caption } : {}),
+                });
+              }
+              continue;
             }
-            return typeof mr.src === 'string' && SAFE_IMG_URL_RE.test(mr.src) && mr.src.length <= 500000;
-          });
-          if (validMedia.length > 0) qObj.media = validMedia as Question['media'];
+            if (typeof mr.src === 'string') {
+              const resolvedSrc = resolveUploadedMediaSrc(
+                mr.src,
+                sanitizeOpts?.uploadedMediaByName,
+              );
+              if (SAFE_IMG_URL_RE.test(resolvedSrc) && resolvedSrc.length <= 500000) {
+                validMedia.push({
+                  type: 'img',
+                  key: mr.key.trim(),
+                  src: resolvedSrc,
+                  ...(typeof mr.alt === 'string' && mr.alt ? { alt: mr.alt } : {}),
+                });
+              }
+            }
+          }
+          if (validMedia.length > 0) qObj.media = validMedia;
         }
         if (typeof copy.psg === 'string' && copy.psg) qObj.psg = copy.psg;
         if (typeof copy._editedAt === 'number' && Number.isFinite(copy._editedAt)) {
@@ -1478,7 +1523,29 @@ export const BANK_TEMPLATE_JSON = JSON.stringify(
   2,
 );
 
-export const AI_IMPORT_PROMPT = `请把下面的题目转换成标准 JSON 题库格式。要求：
+export function dataUrlToBlob(dataUrl: string): Blob | null {
+  const m = dataUrl.match(/^data:(image\/(?:png|jpe?g|gif|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!m) return null;
+  const rawMime = m[1].toLowerCase();
+  const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+  try {
+    return base64ToBlob(m[2].replace(/\s+/g, ''), mime);
+  } catch {
+    return null;
+  }
+}
+
+export function buildAiFormatPrompt(
+  uploadedImages?: Array<{ name: string; url: string }>,
+): string {
+  if (!uploadedImages || uploadedImages.length === 0) {
+    return AI_IMPORT_PROMPT;
+  }
+  const lines = uploadedImages.map((img, i) => `${i + 1}. ${img.name} -> ${img.url}`);
+  return `${AI_IMPORT_PROMPT}\n\n以下是我已上传到本题库服务器的题目图片（请在整理 JSON 时，直接将对应站内路径填入对应题目的 media[].src）：\n${lines.join('\n')}`;
+}
+
+export const AI_IMPORT_PROMPT = `请把我提供的题目整理成标准 JSON 题库格式（严格还原原题内容，不要自行杜撰新题）。要求：
 1. 顶层结构为 { "科目名": { "章节名": [ 题目数组 ] } }（科目名、章节名均不超过 200 字）。
 2. 每道题包含字段：
    - id: 唯一字符串（如 "subj-101"）
@@ -1491,7 +1558,7 @@ export const AI_IMPORT_PROMPT = `请把下面的题目转换成标准 JSON 题�
    - media: 富媒体数组（可选，支持图片与表格）
 3. 题目配图与表格规范（题干 q、选项 o、问答题答案 a、解析 d 均支持占位符）：
    - 占位符格式：图片用 [图1]、[图2]…，表格用 [表1]、[表2]…；同一道题内所有位置共享同一个 media 数组且编号不重复（例如题干放 [图1]，解析放 [图2]）。
-   - media 图片项格式：{ "type": "img", "key": "图1", "src": "https://... 或 /media/u/...", "alt": "图片简短说明" }（仅支持 PNG/JPEG/WebP/GIF，不支持 SVG）。
+   - media 图片项格式：{ "type": "img", "key": "图1", "src": "/media/u/...（优先填我上传到本题库服务器的站内路径，也支持 https:// 外部图片链接）", "alt": "图片简短说明" }（仅支持 PNG/JPEG/WebP/GIF，不支持 SVG）。
    - media 表格项格式：{ "type": "table", "key": "表1", "caption": "表标题（可选）", "html": "<table>...</table>" }（优先把原题数据表转成纯净 HTML 表格，仅使用 table/thead/tbody/tr/th/td 及 colspan/rowspan）。
-   - 重要防出错规则：若原题有配图但你手头没有真实可访问的图片 URL，严禁编造假链接或输出残缺的 Base64！此时不要写无效的 media 图片项，只需在题干或解析对应位置保留提示文字（例如 "[待补图：电路示意图]"），导入后用户可在编辑器内直接 Ctrl+V 粘贴截图自动上传，或直接用含图片的 Word (.docx) 文件一键自动抽图导入。
-4. 只输出合法 JSON，不要多余解释或 Markdown 以外的闲聊。`;
+   - 配图填写规则：若我在下方附上了已上传到服务器的图片清单，请直接把对应的 /media/u/... 路径填入对应题目的 media[].src；若我只提供了图片文件名（如 fig1.png），src 可先填原文件名（导入时随同名图片自动上传绑定）；若暂未提供图片或链接，严禁编造假 URL 或残缺 Base64，不要写无效 media 项，在对应位置写 "[待补图：简短描述]" 即可（导入预览中可一键补传图片到服务器）。
+4. 只输出合法 JSON，不要多余解释。`;

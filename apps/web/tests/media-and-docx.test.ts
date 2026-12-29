@@ -10,6 +10,8 @@ import {
   AI_IMPORT_PROMPT,
   BANK_TEMPLATE_JSON,
   bindExtractedImagesToQuestions,
+  buildAiFormatPrompt,
+  dataUrlToBlob,
   extractDocxHtmlToStructuredText,
   openPrintableSheet,
   parseLooseJson,
@@ -219,10 +221,54 @@ describe('Question media upload, stem/explanation rendering, and Word (.docx) im
     const qaWithTable = san.questions.find((q) => q.id === 'net-105');
     expect(qaWithTable?.media?.[0]?.type).toBe('table');
 
+    expect(AI_IMPORT_PROMPT).toContain('不要自行杜撰新题');
     expect(AI_IMPORT_PROMPT).toContain('[图1]');
     expect(AI_IMPORT_PROMPT).toContain('[图2]');
     expect(AI_IMPORT_PROMPT).toContain('/media/u/');
-    expect(AI_IMPORT_PROMPT).toContain('严禁编造假链接');
-    expect(AI_IMPORT_PROMPT).toContain('.docx');
+    expect(AI_IMPORT_PROMPT).toContain('https://');
+    expect(AI_IMPORT_PROMPT).toContain('严禁编造假 URL');
+
+    const withImgs = buildAiFormatPrompt([
+      { name: 'fig1.png', url: '/media/u/0123456789abcdef/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.webp' },
+    ]);
+    expect(withImgs).toContain('1. fig1.png -> /media/u/0123456789abcdef/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.webp');
+  });
+
+  it('sanitizeImportedBank auto-binds uploaded local filenames to /media/u/... while preserving https:// and rejecting unknown names', () => {
+    const raw = {
+      物理: {
+        第一章: [
+          {
+            id: 'q-bind-1',
+            type: 'mcq',
+            q: '如图 [图1]，外链 [图2]，未知 [图3]',
+            o: ['A', 'B'],
+            a: 'A',
+            d: '解析 [图4]',
+            media: [
+              { type: 'img', key: '图1', src: 'fig1.png' },
+              { type: 'img', key: '图2', src: 'https://cdn.example.com/ok.png' },
+              { type: 'img', key: '图3', src: 'not-uploaded.png' },
+              { type: 'img', key: '图4', src: './images/EXP_2.JPG' },
+            ],
+          },
+        ],
+      },
+    };
+    const san = sanitizeImportedBank(raw, '默认', '默认', {
+      uploadedMediaByName: {
+        'fig1.png': '/media/u/0123456789abcdef/11111111111111111111111111111111.webp',
+        'exp_2.jpg': '/media/u/0123456789abcdef/22222222222222222222222222222222.webp',
+      },
+    });
+    expect(san.questions).toHaveLength(1);
+    expect(san.questions[0].media).toEqual([
+      { type: 'img', key: '图1', src: '/media/u/0123456789abcdef/11111111111111111111111111111111.webp' },
+      { type: 'img', key: '图2', src: 'https://cdn.example.com/ok.png' },
+      { type: 'img', key: '图4', src: '/media/u/0123456789abcdef/22222222222222222222222222222222.webp' },
+    ]);
+
+    expect(dataUrlToBlob(SAMPLE_PNG_DATA_URL)?.type).toBe('image/png');
+    expect(dataUrlToBlob('data:image/svg+xml;base64,PHN2Zz4=')).toBeNull();
   });
 });

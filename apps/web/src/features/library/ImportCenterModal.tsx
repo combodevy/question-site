@@ -6,16 +6,19 @@ import {
   Download,
   FileUp,
   Image as ImageIcon,
+  ImagePlus,
   Play,
   Sparkles,
+  X,
 } from 'lucide-react';
-import type { Question } from '@qs/shared';
+import type { MediaItem, Question } from '@qs/shared';
 import type { LocalQuestion } from '@/db';
 import {
-  AI_IMPORT_PROMPT,
   BANK_TEMPLATE_JSON,
   areQuestionsContentEqual,
   bindExtractedImagesToQuestions,
+  buildAiFormatPrompt,
+  dataUrlToBlob,
   extractTextFromFile,
   findSimilarPairs,
   parseLooseJson,
@@ -25,8 +28,8 @@ import {
   type JsonSyntaxDiag,
   type SanitizeStats,
 } from '@/lib/parsers';
-import { uploadMediaBatch } from '@/lib/mediaUpload';
-import { isChapterListOutOfOrder, naturalCompare } from '@/lib/text';
+import { uploadMediaBatch, uploadMediaImage } from '@/lib/mediaUpload';
+import { allocateNextMediaKey, isChapterListOutOfOrder, naturalCompare } from '@/lib/text';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 import { getSyncEngine } from '@/sync/engine';
 import { useQuizStore } from '@/store/useQuizStore';
@@ -53,6 +56,9 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
   const { pushToast } = useUiStore();
   const startSession = useQuizStore((s) => s.startSession);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const imgUploadRef = useRef<HTMLInputElement | null>(null);
+  const quickAttachRef = useRef<HTMLInputElement | null>(null);
+  const quickAttachTargetRef = useRef<{ qId: string; field: 'q' | 'd' } | null>(null);
 
   const [sourceLabel, setSourceLabel] = useState('');
   const [pasteMode, setPasteMode] = useState(false);
@@ -75,11 +81,23 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
   const [docxImages, setDocxImages] = useState<ExtractedDocxImage[]>([]);
   const [skippedDocxImages, setSkippedDocxImages] = useState(0);
   const [previewImageCount, setPreviewImageCount] = useState(0);
+  const [sessionUploadedImages, setSessionUploadedImages] = useState<
+    Array<{ name: string; url: string }>
+  >([]);
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const pendingBlobsRef = useRef<Map<string, Blob>>(new Map());
   const parseSeqRef = useRef(0);
 
   const isPreviewStale = Boolean(previewQs) && previewRevision !== inputRevision;
+
+  const buildUploadedMap = (list: Array<{ name: string; url: string }>): Record<string, string> => {
+    const map: Record<string, string> = {};
+    for (const item of list) {
+      map[item.name] = item.url;
+      map[item.name.toLowerCase()] = item.url;
+    }
+    return map;
+  };
 
   const markInputDirty = () => {
     setInputRevision((r) => r + 1);
@@ -101,8 +119,10 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     setDocxImages([]);
     setSkippedDocxImages(0);
     setPreviewImageCount(0);
+    setSessionUploadedImages([]);
     setUploadProgress(null);
     pendingBlobsRef.current = new Map();
+    quickAttachTargetRef.current = null;
   };
 
   const handleClose = () => {
@@ -116,6 +136,7 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     label: string,
     revisionForPreview: number,
     extractedImages: ExtractedDocxImage[] = docxImages,
+    uploadedList: Array<{ name: string; url: string }> = sessionUploadedImages,
   ) => {
     setRawText(text);
     setSourceLabel(label);
@@ -152,12 +173,12 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     }
 
     pendingBlobsRef.current = new Map();
-    setPreviewImageCount(0);
 
     const loose = parseLooseJson(text);
     if (loose.data === null) {
       setPreviewQs(null);
       setStats(null);
+      setPreviewImageCount(0);
       setPreviewRevision(-1);
       setSyntaxDiag(loose.diag || null);
       return;
@@ -168,13 +189,137 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
       loose.data,
       defaultSub.trim() || '导入题目',
       defaultChap.trim() || '未分类',
+      uploadedList.length > 0 ? { uploadedMediaByName: buildUploadedMap(uploadedList) } : undefined,
     );
+    const imgCount = san.questions.reduce(
+      (acc, q) => acc + (Array.isArray(q.media) ? q.media.filter((m) => m.type !== 'table').length : 0),
+      0,
+    );
+    setPreviewImageCount(imgCount);
     setPreviewQs(san.questions);
     setStats(san.stats);
     setPreviewRevision(revisionForPreview);
   };
 
-  const handleFile = async (file: File) => {
+  const isImageFile = (f: File) =>
+    f.type.startsWith('image/') || /\.(?:png|jpe?g|webp|gif)$/i.test(f.name);
+
+  const uploadImagesToServer = async (imageFiles: File[]): Promise<Array<{ name: string; url: string }>> => {
+    if (!imageFiles.length) return sessionUploadedImages;
+    const engine = getSyncEngine();
+    const seq = parseSeqRef.current;
+    setBusy(true);
+    try {
+      const items = imageFiles.map((f, idx) => ({
+        id: `${idx}:${f.name}`,
+        blob: f,
+        filename: f.name,
+      }));
+      const urlMap = await uploadMediaBatch(items, {
+        concurrency: 4,
+        expectedUserId: engine?.userId,
+        onProgress: (done, total) => setUploadProgress({ done, total }),
+      });
+      if (seq !== parseSeqRef.current) return sessionUploadedImages;
+      const merged = [...sessionUploadedImages];
+      for (let i = 0; i < imageFiles.length; i += 1) {
+        const f = imageFiles[i];
+        const url = urlMap.get(`${i}:${f.name}`);
+        if (!url) continue;
+        const idx = merged.findIndex((x) => x.name.toLowerCase() === f.name.toLowerCase());
+        if (idx >= 0) merged[idx] = { name: f.name, url };
+        else merged.push({ name: f.name, url });
+      }
+      setSessionUploadedImages(merged);
+      pushToast(
+        bi(
+          `已上传 ${imageFiles.length} 张图片到本服务器，可直接复制 AI 整理提示词或自动绑定同名 JSON`,
+          `Uploaded ${imageFiles.length} image(s) to server`,
+        ),
+        'success',
+      );
+      return merged;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast(bi(`图片上传失败：${msg}`, `Image upload failed: ${msg}`), 'error');
+      return sessionUploadedImages;
+    } finally {
+      setUploadProgress(null);
+      setBusy(false);
+    }
+  };
+
+  const handleFiles = async (fileList: File[]) => {
+    if (!fileList.length) return;
+    const imgFiles = fileList.filter(isImageFile);
+    const docFiles = fileList.filter((f) => !isImageFile(f));
+
+    let latestUploaded = sessionUploadedImages;
+    if (imgFiles.length > 0) {
+      latestUploaded = await uploadImagesToServer(imgFiles);
+      // If a JSON/text bank is already loaded with no new doc file, re-parse to auto-bind newly uploaded filenames
+      if (docFiles.length === 0 && rawText.trim() && parseKind === 'json') {
+        processInput(rawText, 'json', sourceLabel || bi('粘贴内容', 'Pasted input'), inputRevision, docxImages, latestUploaded);
+      }
+    }
+
+    if (docFiles.length > 0) {
+      await handleFile(docFiles[0], latestUploaded);
+    }
+  };
+
+  const handleQuickAttachImage = async (file: File) => {
+    const target = quickAttachTargetRef.current;
+    quickAttachTargetRef.current = null;
+    if (!target || !previewQs) return;
+    const engine = getSyncEngine();
+    setBusy(true);
+    try {
+      const uploaded = await uploadMediaImage(file, {
+        filename: file.name,
+        expectedUserId: engine?.userId,
+      });
+      setPreviewQs((prev) => {
+        if (!prev) return prev;
+        return prev.map((q) => {
+          if (q.id !== target.qId) return q;
+          const nextMedia: MediaItem[] = Array.isArray(q.media) ? [...q.media] : [];
+          const key = allocateNextMediaKey(nextMedia, '图');
+          nextMedia.push({ type: 'img', key, src: uploaded.url, alt: key });
+          const placeholder = `[${key}]`;
+          const inject = (txt: string) => {
+            if (/\[待补图[^\]]*\]/.test(txt)) {
+              return txt.replace(/\[待补图[^\]]*\]/, placeholder);
+            }
+            return txt.trim() ? `${txt.trimEnd()}\n${placeholder}` : placeholder;
+          };
+          return {
+            ...q,
+            ...(target.field === 'q' ? { q: inject(q.q) } : { d: inject(q.d || '') }),
+            media: nextMedia,
+          };
+        });
+      });
+      setPreviewImageCount((c) => c + 1);
+      pushToast(
+        bi(
+          `图片已上传到服务器并自动绑定到${target.field === 'q' ? '题干' : '解析'}`,
+          `Image uploaded and attached to ${target.field === 'q' ? 'stem' : 'explanation'}`,
+        ),
+        'success',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast(bi(`补图上传失败：${msg}`, `Upload failed: ${msg}`), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFile = async (
+    file: File,
+    uploadedList: Array<{ name: string; url: string }> = sessionUploadedImages,
+  ) => {
     const isDocx = file.name.toLowerCase().endsWith('.docx');
     const maxBytes = isDocx ? 20 * 1024 * 1024 : 10 * 1024 * 1024;
     if (file.size > maxBytes) {
@@ -199,7 +344,7 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
       setDocxImages(imgs);
       setSkippedDocxImages(extracted.skippedImages || 0);
       setParseKind(extracted.kind);
-      processInput(extracted.text, extracted.kind, file.name, nextRev, imgs);
+      processInput(extracted.text, extracted.kind, file.name, nextRev, imgs, uploadedList);
     } catch (err) {
       if (seq !== parseSeqRef.current) return;
       pushToast(
@@ -284,39 +429,44 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
       let finalChangedQs = changedQs;
       const pendingMap = pendingBlobsRef.current;
 
-      // Upload extracted .docx images to /api/media/upload before persisting questions
-      if (pendingMap.size > 0) {
-        const uploadItems: Array<{ id: string; blob: Blob }> = [];
-        const queuedSrcs = new Set<string>();
-        for (const q of changedQs) {
-          if (!Array.isArray(q.media)) continue;
-          for (const m of q.media) {
-            if (m.type !== 'table' && pendingMap.has(m.src) && !queuedSrcs.has(m.src)) {
+      // Upload extracted .docx images AND any inline Base64 data:image URLs to /api/media/upload
+      const uploadItems: Array<{ id: string; blob: Blob }> = [];
+      const queuedSrcs = new Set<string>();
+      for (const q of changedQs) {
+        if (!Array.isArray(q.media)) continue;
+        for (const m of q.media) {
+          if (m.type === 'table' || queuedSrcs.has(m.src)) continue;
+          if (pendingMap.has(m.src)) {
+            queuedSrcs.add(m.src);
+            uploadItems.push({ id: m.src, blob: pendingMap.get(m.src)! });
+          } else if (m.src.startsWith('data:image/')) {
+            const blob = dataUrlToBlob(m.src);
+            if (blob) {
               queuedSrcs.add(m.src);
-              uploadItems.push({ id: m.src, blob: pendingMap.get(m.src)! });
+              uploadItems.push({ id: m.src, blob });
             }
           }
         }
-        if (uploadItems.length > 0) {
-          const uploadedUrlByPreview = await uploadMediaBatch(uploadItems, {
-            concurrency: 4,
-            expectedUserId: engine.userId,
-            onProgress: (done, total) => setUploadProgress({ done, total }),
-          });
-          const rewriteQuestionMedia = (q: Question): Question => {
-            if (!Array.isArray(q.media)) return q;
-            return {
-              ...q,
-              media: q.media.map((m) =>
-                m.type !== 'table' && uploadedUrlByPreview.has(m.src)
-                  ? { ...m, src: uploadedUrlByPreview.get(m.src)! }
-                  : m,
-              ),
-            };
+      }
+      if (uploadItems.length > 0) {
+        const uploadedUrlByPreview = await uploadMediaBatch(uploadItems, {
+          concurrency: 4,
+          expectedUserId: engine.userId,
+          onProgress: (done, total) => setUploadProgress({ done, total }),
+        });
+        const rewriteQuestionMedia = (q: Question): Question => {
+          if (!Array.isArray(q.media)) return q;
+          return {
+            ...q,
+            media: q.media.map((m) =>
+              m.type !== 'table' && uploadedUrlByPreview.has(m.src)
+                ? { ...m, src: uploadedUrlByPreview.get(m.src)! }
+                : m,
+            ),
           };
-          finalChangedQs = changedQs.map(rewriteQuestionMedia);
-          setPreviewQs((prev) => (prev ? prev.map(rewriteQuestionMedia) : prev));
-        }
+        };
+        finalChangedQs = changedQs.map(rewriteQuestionMedia);
+        setPreviewQs((prev) => (prev ? prev.map(rewriteQuestionMedia) : prev));
       }
 
       await engine.upsertQuestions(finalChangedQs, false);
@@ -342,8 +492,20 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
 
   const copyPrompt = async () => {
     try {
-      await navigator.clipboard.writeText(AI_IMPORT_PROMPT);
-      pushToast(bi('AI 格式化提示词已复制到剪贴板', 'AI prompt copied'), 'success');
+      const promptText = buildAiFormatPrompt(sessionUploadedImages);
+      await navigator.clipboard.writeText(promptText);
+      pushToast(
+        sessionUploadedImages.length > 0
+          ? bi(
+              `AI 整理提示词（已附带 ${sessionUploadedImages.length} 张服务器图片路径）已复制，直接发给你的 AI 即可`,
+              `AI format prompt with ${sessionUploadedImages.length} server image URL(s) copied`,
+            )
+          : bi(
+              'AI 整理提示词已复制到剪贴板，发给你的 AI 把题目整理成 JSON 即可',
+              'AI format prompt copied; send it to your AI to convert questions to JSON',
+            ),
+        'success',
+      );
     } catch {
       pushToast(bi('复制失败，请检查剪贴板权限', 'Clipboard unavailable'), 'warning');
     }
@@ -375,7 +537,12 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
           <div className="flex items-center gap-2">
             <Button size="sm" variant="ghost" onClick={copyPrompt}>
               <ClipboardCopy className="w-3.5 h-3.5" />
-              {bi('复制 AI 出题提示词', 'Copy AI Prompt')}
+              {sessionUploadedImages.length > 0
+                ? bi(
+                    `复制 AI 整理提示词（含 ${sessionUploadedImages.length} 图）`,
+                    `Copy AI Format Prompt (${sessionUploadedImages.length} imgs)`,
+                  )
+                : bi('复制 AI 整理提示词', 'Copy AI Format Prompt')}
             </Button>
             <Button size="sm" variant="ghost" onClick={downloadTemplate}>
               <Download className="w-3.5 h-3.5" />
@@ -452,8 +619,27 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
           onDrop={(e) => {
             e.preventDefault();
             setDragging(false);
-            const file = e.dataTransfer.files[0];
-            if (file) void handleFile(file);
+            const files = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+            if (files.length > 0) void handleFiles(files);
+          }}
+          onPaste={(e) => {
+            const targetEl = e.target as HTMLElement | null;
+            if (targetEl && (targetEl.tagName === 'TEXTAREA' || targetEl.tagName === 'INPUT')) {
+              return;
+            }
+            const items = e.clipboardData?.items;
+            if (!items) return;
+            const pastedImgs: File[] = [];
+            for (let i = 0; i < items.length; i += 1) {
+              if (items[i].kind === 'file' && items[i].type.startsWith('image/')) {
+                const f = items[i].getAsFile();
+                if (f && f.size > 0) pastedImgs.push(f);
+              }
+            }
+            if (pastedImgs.length > 0) {
+              e.preventDefault();
+              void handleFiles(pastedImgs);
+            }
           }}
           className={`p-5 rounded-2xl border-2 border-dashed text-center transition-colors ${
             dragging ? 'border-accent bg-accent-soft/50' : 'border-line bg-canvas/50'
@@ -462,12 +648,36 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
           <input
             ref={fileRef}
             type="file"
-            accept=".json,.txt,.docx,.pdf"
+            accept=".json,.txt,.docx,.pdf,image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = e.target.files ? Array.from(e.target.files) : [];
+              e.target.value = '';
+              if (files.length > 0) void handleFiles(files);
+            }}
+          />
+          <input
+            ref={imgUploadRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = e.target.files ? Array.from(e.target.files) : [];
+              e.target.value = '';
+              if (files.length > 0) void handleFiles(files);
+            }}
+          />
+          <input
+            ref={quickAttachRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
-              if (f) void handleFile(f);
               e.target.value = '';
+              if (f) void handleQuickAttachImage(f);
             }}
           />
           <div className="flex flex-col items-center gap-2">
@@ -475,11 +685,30 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
             <div className="text-sm font-medium text-ink">
               {sourceLabel
                 ? bi(`已加载：${sourceLabel}`, `Loaded: ${sourceLabel}`)
-                : bi('拖拽 .json / .txt / .docx / .pdf 到这里，或点击选择文件', 'Drop .json / .txt / .docx / .pdf here')}
+                : bi(
+                    '拖拽 .json / .txt / .docx / .pdf 或题目图片到这里（支持与 JSON 一起拖入）',
+                    'Drop .json / .txt / .docx / .pdf or question images here',
+                  )}
+            </div>
+            <div className="text-[11px] text-ink-muted">
+              {bi(
+                '含图题目可先上传图片到本服务器，再点左下角复制 AI 整理提示词交给你的 AI 整理成 JSON；也可直接导入含图 Word',
+                'Upload images to this server first, copy the AI format prompt for your own AI, or drop a .docx directly',
+              )}
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               <Button size="sm" variant="outline" loading={busy} onClick={() => fileRef.current?.click()}>
-                {bi('选择文件', 'Choose File')}
+                {bi('选择题目文件', 'Choose File')}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                loading={busy && Boolean(uploadProgress)}
+                data-testid="import-upload-images-btn"
+                onClick={() => imgUploadRef.current?.click()}
+              >
+                <ImagePlus className="w-3.5 h-3.5 text-accent" />
+                {bi('上传题目图片到服务器', 'Upload Images')}
               </Button>
               <Button size="sm" variant="secondary" onClick={() => setPasteMode((v) => !v)}>
                 {pasteMode ? bi('收起文本框', 'Hide Paste Box') : bi('粘贴 JSON / 文本', 'Paste Text / JSON')}
@@ -487,6 +716,66 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Compact Session Uploaded Images Strip (auto-binds to JSON & AI format prompt) */}
+        {sessionUploadedImages.length > 0 && (
+          <div className="p-3 rounded-xl border border-accent/30 bg-accent-soft/20 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-ink">
+                {bi(
+                  `本次已上传 ${sessionUploadedImages.length} 张图片到服务器（点复制提示词自动附带路径，同名 JSON 自动绑定）`,
+                  `${sessionUploadedImages.length} image(s) uploaded to server (included in AI prompt & auto-bound to JSON)`,
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSessionUploadedImages([])}
+                className="text-[11px] text-ink-muted hover:text-red-500"
+              >
+                {bi('清空本次图片', 'Clear')}
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {sessionUploadedImages.map((img) => (
+                <div
+                  key={img.name}
+                  className="inline-flex items-center gap-1.5 pl-1 pr-2 py-1 rounded-lg bg-surface border border-line text-[11px]"
+                >
+                  <img
+                    src={img.url}
+                    alt={img.name}
+                    className="w-5 h-5 rounded object-cover bg-white border border-line/60 flex-shrink-0"
+                  />
+                  <button
+                    type="button"
+                    className="text-ink hover:text-accent max-w-[140px] truncate"
+                    title={bi(`点击复制站内路径：${img.url}`, `Copy server path: ${img.url}`)}
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(img.url);
+                        pushToast(bi(`已复制路径：${img.url}`, `Copied: ${img.url}`), 'success');
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                  >
+                    {img.name}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${img.name}`}
+                    onClick={() =>
+                      setSessionUploadedImages((prev) => prev.filter((x) => x.name !== img.name))
+                    }
+                    className="text-ink-muted hover:text-red-500"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Paste box */}
         {pasteMode && (
@@ -611,7 +900,9 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
               {previewImageCount > 0 && (
                 <Badge tone="accent">
                   <ImageIcon className="w-3 h-3 inline mr-1" />
-                  {bi(`自动提取 ${previewImageCount} 张配图（导入时上传）`, `${previewImageCount} extracted image(s)`)}
+                  {docxImages.length > 0
+                    ? bi(`自动提取 ${previewImageCount} 张配图（导入时上传）`, `${previewImageCount} extracted image(s)`)
+                    : bi(`已关联 ${previewImageCount} 张配图`, `${previewImageCount} bound image(s)`)}
                 </Badge>
               )}
             </div>
@@ -670,9 +961,40 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
                   <div className="flex items-center justify-between gap-2 text-ink-muted">
                     <span className="font-mono">
                       #{idx + 1} / {q.type}
-                      {q.media && q.media.length > 0 ? ` (${bi(`${q.media.length} 图`, `${q.media.length} img`)})` : ''}
+                      {(() => {
+                        const imgCnt = q.media
+                          ? q.media.filter((m) => m.type !== 'table').length
+                          : 0;
+                        return imgCnt > 0 ? ` (${bi(`${imgCnt} 图`, `${imgCnt} img`)})` : '';
+                      })()}
                     </span>
-                    <span className="truncate">{q.sub} / {q.chap}</span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="truncate">{q.sub} / {q.chap}</span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          quickAttachTargetRef.current = { qId: q.id, field: 'q' };
+                          quickAttachRef.current?.click();
+                        }}
+                        className="flex-shrink-0 px-1.5 py-0.5 rounded border border-line bg-surface text-[10px] text-ink-muted hover:text-accent hover:border-accent"
+                        title={bi('上传图片到服务器并绑定到本题题干', 'Upload image & bind to stem')}
+                      >
+                        {bi('+题干图', '+Stem Img')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          quickAttachTargetRef.current = { qId: q.id, field: 'd' };
+                          quickAttachRef.current?.click();
+                        }}
+                        className="flex-shrink-0 px-1.5 py-0.5 rounded border border-line bg-surface text-[10px] text-ink-muted hover:text-accent hover:border-accent"
+                        title={bi('上传图片到服务器并绑定到本题解析', 'Upload image & bind to explanation')}
+                      >
+                        {bi('+解析图', '+Exp Img')}
+                      </button>
+                    </div>
                   </div>
                   <div className="text-ink font-bold">
                     <MediaContent text={q.q} media={q.media} compact />
