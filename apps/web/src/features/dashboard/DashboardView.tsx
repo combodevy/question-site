@@ -3,7 +3,6 @@ import {
   ArrowRight,
   BookOpen,
   Bookmark,
-  Brain,
   CalendarDays,
   Flame,
   FolderPlus,
@@ -26,9 +25,12 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { localDayKey } from '@/lib/text';
+import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
+import { samplePracticeQuestions } from '@/lib/sampler';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 import { RollingNumber } from '@/components/ui/RollingNumber';
 import { Modal } from '@/components/ui/Modal';
 import type { NavTab } from '@/components/layout/ShellLayout';
@@ -53,6 +55,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const [unfinishedSnap, setUnfinishedSnap] = useState<UnfinishedQuizSnapshot | null>(null);
   const [resumeDismissed, setResumeDismissed] = useState(false);
+
+  const subjectNames = useMemo(() => stats.subjectTree.map((s) => s.sub), [stats.subjectTree]);
+  const [selectedSub, setSelectedSub] = useState<string>(() =>
+    readSelectMemory('dashboard_practice_subject', 'all'),
+  );
+
+  // If the remembered subject no longer exists in the current account/bank, reset cleanly to 'all'
+  const effectiveSub =
+    selectedSub === 'all' || subjectNames.includes(selectedSub) ? selectedSub : 'all';
+
+  useEffect(() => {
+    if (selectedSub !== 'all' && subjectNames.length > 0 && !subjectNames.includes(selectedSub)) {
+      setSelectedSub('all');
+    }
+  }, [selectedSub, subjectNames]);
+
+  const scopedQuestions = useMemo(
+    () =>
+      effectiveSub === 'all'
+        ? data.questions
+        : data.questions.filter((q) => q.sub === effectiveSub),
+    [data.questions, effectiveSub],
+  );
+
+  const scopedDueQuestions = useMemo(() => {
+    const byId = new Map(scopedQuestions.map((q) => [q.id, q]));
+    const ordered: typeof data.questions = [];
+    for (const qid of stats.dueQuestionIds) {
+      const q = byId.get(qid);
+      if (q) ordered.push(q);
+    }
+    return ordered;
+  }, [scopedQuestions, stats.dueQuestionIds]);
+
+  const scopedMistakeQuestions = useMemo(
+    () => scopedQuestions.filter((q) => stats.visibleMistakeIds.has(q.id)),
+    [scopedQuestions, stats.visibleMistakeIds],
+  );
+
+  const targetPracticeCount = useMemo(() => {
+    if (!scopedQuestions.length) return 0;
+    const rawLimit = defaultLimit === 'all' ? scopedQuestions.length : Math.max(1, Number(defaultLimit) || 20);
+    return Math.min(scopedQuestions.length, rawLimit);
+  }, [scopedQuestions.length, defaultLimit]);
 
   useEffect(() => {
     setUnfinishedSnap(null);
@@ -115,42 +161,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const maxDayTotal = Math.max(1, ...last7Days.map((d) => d.total));
 
   const launchDueReview = () => {
-    const idSet = new Set(stats.dueQuestionIds);
-    const ordered: typeof data.questions = [];
-    const byId = new Map(data.questions.map((q) => [q.id, q]));
-    for (const qid of stats.dueQuestionIds) {
-      const q = byId.get(qid);
-      if (q && idSet.has(q.id)) ordered.push(q);
-    }
-    if (!ordered.length) return;
-    startSession({ mode: 'review', questions: ordered, title: bi('今日到期复习', 'SM-2 Due Review') });
+    if (!scopedDueQuestions.length) return;
+    startSession({
+      mode: 'review',
+      questions: scopedDueQuestions,
+      title:
+        effectiveSub === 'all'
+          ? bi('到期复习', 'Due Review')
+          : `${effectiveSub} - ${bi('复习', 'Review')}`,
+    });
   };
 
   const launchRandom = (sub?: string) => {
-    const pool = sub ? data.questions.filter((q) => q.sub === sub) : [...data.questions];
+    const targetSub = sub ?? (effectiveSub === 'all' ? undefined : effectiveSub);
+    const pool = targetSub ? data.questions.filter((q) => q.sub === targetSub) : data.questions;
     if (!pool.length) return;
-    for (let i = pool.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [pool[i], pool[j]] = [pool[j], pool[i]];
-    }
-    const maxCount = defaultLimit === 'all' ? pool.length : Math.max(1, Number(defaultLimit) || 20);
+    const maxCount =
+      defaultLimit === 'all' ? pool.length : Math.max(1, Number(defaultLimit) || 20);
+    const picked = samplePracticeQuestions(pool, data.history, maxCount);
+    if (!picked.length) return;
     startSession({
       mode: 'random',
-      questions: pool.slice(0, maxCount),
-      title: sub ? `${sub}` : bi('随机刷题', 'Quick Practice'),
+      questions: picked,
+      title: targetSub ? targetSub : bi('综合练习', 'Practice'),
     });
   };
 
   const launchMistakes = () => {
-    const pool = data.questions.filter((q) => stats.visibleMistakeIds.has(q.id));
-    if (!pool.length) return;
-    startSession({ mode: 'mistakes', questions: pool, title: bi('错题攻坚', 'Mistakes Drill') });
+    if (!scopedMistakeQuestions.length) return;
+    startSession({
+      mode: 'mistakes',
+      questions: scopedMistakeQuestions,
+      title:
+        effectiveSub === 'all'
+          ? bi('错题练习', 'Mistakes Practice')
+          : `${effectiveSub} - ${bi('错题', 'Mistakes')}`,
+    });
   };
 
   const launchStarred = () => {
     const pool = data.questions.filter((q) => stats.starredIds.has(q.id));
     if (!pool.length) return;
-    startSession({ mode: 'starred', questions: pool, title: bi('收藏专练', 'Starred Practice') });
+    startSession({ mode: 'starred', questions: pool, title: bi('收藏练习', 'Starred Practice') });
   };
 
   return (
@@ -181,92 +233,102 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* Focus Hero */}
       {stats.totalQuestions === 0 ? (
-        <Card padding="lg" className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
-          <div className="space-y-2 max-w-xl">
-            <Badge tone="accent">{bi('第一步', 'Getting Started')}</Badge>
-            <h2 className="text-lg font-semibold text-ink">
-              {bi('导入你的第一份题库，或前往英语真题实战', 'Import your first question bank or open English Past Papers')}
-            </h2>
-            <p className="text-sm text-ink-muted leading-relaxed">
-              {bi(
-                '支持 JSON、TXT、Word (.docx) 与 PDF 解析导入，也可以复制内置 AI 提示词一键把笔记转为标准题库。',
-                'Supports JSON, TXT, Word (.docx), and PDF parsing — or copy our AI prompt to convert notes into a bank.',
-              )}
-            </p>
-          </div>
+        <Card padding="lg" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <h2 className="text-lg font-semibold text-ink">
+            {bi('导入题库开始练习', 'Import a question bank to get started')}
+          </h2>
           <div className="flex flex-wrap items-center gap-2.5 flex-shrink-0">
             <Button variant="primary" size="lg" onClick={onOpenImport}>
               <FolderPlus className="w-4 h-4" />
               {bi('导入题库', 'Import Bank')}
             </Button>
             <Button variant="outline" size="lg" onClick={() => onNavigate('english')}>
-              {bi('浏览英语真题', 'English Papers')}
+              {bi('英语真题', 'English Papers')}
             </Button>
           </div>
         </Card>
       ) : (
         <Card padding="lg" className="border-accent/25">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
-            <div className="space-y-2">
-              <div className="flex items-center gap-2">
-                <span className="w-7 h-7 rounded-lg bg-accent-soft text-accent inline-flex items-center justify-center">
-                  <Brain className="w-4 h-4" />
-                </span>
-                <span className="text-xs font-medium text-ink-muted">
-                  {bi('SM-2 间隔记忆调度', 'SM-2 Spaced Repetition')}
-                </span>
-                {stats.streakDays > 0 && (
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1.5 min-w-0">
+              {stats.streakDays > 0 && (
+                <div className="flex items-center gap-2">
                   <Badge tone="warning">
                     <Flame className="w-3 h-3" />
                     {bi(`连续 ${stats.streakDays} 天`, `${stats.streakDays}d streak`)}
                   </Badge>
-                )}
-              </div>
+                </div>
+              )}
 
-              {stats.dueCount > 0 ? (
+              {scopedDueQuestions.length > 0 ? (
                 <h2 className="text-xl sm:text-2xl font-semibold text-ink tabular-nums">
-                  {bi(`今日有 ${stats.dueCount} 道题到达复习节点`, `${stats.dueCount} questions due for review today`)}
+                  {bi(`今日待复习 ${scopedDueQuestions.length} 题`, `${scopedDueQuestions.length} due for review`)}
                 </h2>
               ) : (
-                <>
-                  <h2 className="text-xl sm:text-2xl font-semibold text-ink">
-                    {bi('今日到期复习已完成', 'All scheduled reviews cleared')}
-                  </h2>
-                  <p className="text-sm text-ink-muted">
-                    {defaultLimit === 'all'
-                      ? bi(
-                          `当前题库共 ${stats.totalQuestions} 题，可以随时开始随机练习保持手感。`,
-                          `${stats.totalQuestions} active questions ready for a fresh random set.`,
-                        )
-                      : bi(
-                          `当前题库共 ${stats.totalQuestions} 题，可以再来一组 ${Math.max(1, Number(defaultLimit) || 20)} 题随机练习保持手感。`,
-                          `${stats.totalQuestions} active questions ready for a fresh ${Math.max(1, Number(defaultLimit) || 20)}-question set.`,
-                        )}
-                  </p>
-                </>
+                <h2 className="text-xl sm:text-2xl font-semibold text-ink">
+                  {bi('今日到期复习已完成', 'Scheduled reviews completed')}
+                </h2>
               )}
+              <p className="text-xs sm:text-sm text-ink-muted tabular-nums">
+                {bi(`当前范围共 ${scopedQuestions.length} 题`, `${scopedQuestions.length} questions available`)}
+              </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 flex-shrink-0">
-              {stats.dueCount > 0 ? (
-                <Button variant="primary" size="lg" onClick={launchDueReview}>
-                  <Sparkles className="w-4 h-4" />
-                  {bi(`立即复习 (${stats.dueCount})`, `Start Review (${stats.dueCount})`)}
-                </Button>
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 flex-shrink-0">
+              {subjectNames.length > 0 && (
+                <div className="w-full sm:w-60">
+                  <CustomSelect
+                    fullWidth
+                    ariaLabel={bi('选择练习科目', 'Select Practice Subject')}
+                    testId="dashboard-subject-select"
+                    value={effectiveSub}
+                    onChange={(val) => {
+                      setSelectedSub(val);
+                      writeSelectMemory('dashboard_practice_subject', val);
+                    }}
+                    triggerClassName="h-11 rounded-xl bg-canvas"
+                    options={[
+                      { value: 'all', label: bi('全部科目', 'All Subjects') },
+                      ...stats.subjectTree.map((s) => ({
+                        value: s.sub,
+                        label: s.sub,
+                      })),
+                    ]}
+                  />
+                </div>
+              )}
+
+              {scopedDueQuestions.length > 0 ? (
+                <>
+                  <Button variant="primary" size="lg" onClick={launchDueReview}>
+                    <Sparkles className="w-4 h-4" />
+                    {bi(`开始复习 (${scopedDueQuestions.length})`, `Review (${scopedDueQuestions.length})`)}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="lg"
+                    disabled={targetPracticeCount === 0}
+                    onClick={() => launchRandom()}
+                  >
+                    <Play className="w-4 h-4" />
+                    {bi(`开始练习 (${targetPracticeCount} 题)`, `Practice (${targetPracticeCount})`)}
+                  </Button>
+                </>
               ) : (
-                <Button variant="primary" size="lg" onClick={() => launchRandom()}>
+                <Button
+                  variant="primary"
+                  size="lg"
+                  disabled={targetPracticeCount === 0}
+                  onClick={() => launchRandom()}
+                >
                   <Play className="w-4 h-4" />
-                  {defaultLimit === 'all'
-                    ? bi('随机练习', 'Quick Practice')
-                    : bi(
-                        `随机来 ${Math.max(1, Number(defaultLimit) || 20)} 题`,
-                        `Quick ${Math.max(1, Number(defaultLimit) || 20)}-Q Practice`,
-                      )}
+                  {bi(`开始练习 (${targetPracticeCount} 题)`, `Practice (${targetPracticeCount})`)}
                 </Button>
               )}
-              {stats.visibleMistakeIds.size > 0 && (
+
+              {scopedMistakeQuestions.length > 0 && (
                 <Button variant="outline" size="lg" onClick={launchMistakes}>
-                  {bi(`攻克错题 (${stats.visibleMistakeIds.size})`, `Mistakes (${stats.visibleMistakeIds.size})`)}
+                  {bi(`错题练习 (${scopedMistakeQuestions.length})`, `Mistakes (${scopedMistakeQuestions.length})`)}
                 </Button>
               )}
             </div>
@@ -558,12 +620,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <span>{bi(`剩余 ${Math.max(0, validIds.length - answeredValid)} 题`, `${Math.max(0, validIds.length - answeredValid)} left`)}</span>
                 </div>
               </div>
-              <p className="text-xs text-ink-muted leading-relaxed">
-                {bi(
-                  '系统为你自动暂存了上次离开前的作答队列与答题记录，点击继续即可无缝接力；如不需要可直接点击右上角关闭或放弃。',
-                  'Your progress was saved automatically. Resume right where you left off, or dismiss to clear it.',
-                )}
-              </p>
             </div>
           </Modal>
         );

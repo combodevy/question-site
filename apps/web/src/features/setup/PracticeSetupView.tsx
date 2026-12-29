@@ -21,6 +21,7 @@ import { useQuizStore } from '@/store/useQuizStore';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { naturalCompare } from '@/lib/text';
+import { samplePracticeQuestions } from '@/lib/sampler';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -260,19 +261,20 @@ export const PracticeSetupView: React.FC<PracticeSetupViewProps> = ({
       return;
     }
 
+    const lim = limit === 'all' ? pool.length : Math.min(pool.length, parseInt(limit, 10));
+    let finalQuestions: typeof pool;
     if (mode === 'natural') {
       pool.sort((a, b) => naturalCompare(a.sub, b.sub) || naturalCompare(a.chap, b.chap));
-    } else if (mode !== 'review') {
-      for (let i = pool.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [pool[i], pool[j]] = [pool[j], pool[i]];
-      }
+      finalQuestions = pool.slice(0, lim);
+    } else if (mode === 'review') {
+      finalQuestions = pool.slice(0, lim);
+    } else {
+      finalQuestions = samplePracticeQuestions(pool, data.history, lim);
     }
 
-    const lim = limit === 'all' ? pool.length : Math.min(pool.length, parseInt(limit, 10));
     startSession({
       mode: mode === 'natural' ? 'custom' : mode,
-      questions: pool.slice(0, lim),
+      questions: finalQuestions,
       title: overrideTitle || (overrideChaps ? overrideChaps[0].split('\u0001')[1] : undefined),
     });
   };
