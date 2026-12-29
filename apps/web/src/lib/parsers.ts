@@ -9,7 +9,15 @@ import {
   type Question,
   type QuestionType,
 } from '@qs/shared';
-import { escapeHtml, naturalCompare, normalizeQuestionText, sanitizeTableHTML, SAFE_IMG_URL_RE } from './text';
+import {
+  allocateNextMediaKey,
+  escapeHtml,
+  naturalCompare,
+  normalizeQuestionText,
+  parseMediaSegments,
+  sanitizeTableHTML,
+  SAFE_IMG_URL_RE,
+} from './text';
 
 export interface JsonSyntaxDiag {
   rawError: string;
@@ -808,29 +816,38 @@ export function parsePlainTextQuestions(
     let answer = '';
     let explanation = '';
     let inAnswer = false;
+    let inExplanation = false;
     const opts: string[] = [];
     const stemParts: string[] = [];
 
     for (let li = 0; li < bLines.length; li++) {
       const l = bLines[li];
-      const ansMatch = l.match(/^(?:【?答案】?|参考答案|正确答案|Answer)\s*[:：]?\s*(.+)$/i);
-      if (ansMatch) {
-        answer = ansMatch[1].trim();
+      const ansColonMatch = l.match(/^(?:【?答案】?|参考答案|正确答案|Answer)\s*[:：]\s*(.*)$/i);
+      const ansSpaceMatch = !ansColonMatch
+        ? l.match(/^(?:【?答案】?|参考答案|正确答案|Answer)\s+(.+)$/i)
+        : null;
+      if (ansColonMatch || ansSpaceMatch) {
+        answer = ((ansColonMatch ? ansColonMatch[1] : ansSpaceMatch?.[1]) || '').trim();
         inAnswer = true;
+        inExplanation = false;
         continue;
       }
-      const expMatch = l.match(/^(?:【?解析】?|答案解析|详解|Explanation|Analysis)\s*[:：]?\s*(.+)$/i);
-      if (expMatch) {
-        explanation = expMatch[1].trim();
+      const expColonMatch = l.match(/^(?:【?解析】?|答案解析|详解|Explanation|Analysis)\s*[:：]\s*(.*)$/i);
+      const expSpaceMatch = !expColonMatch
+        ? l.match(/^(?:【?解析】?|答案解析|详解|Explanation|Analysis)\s+(.+)$/i)
+        : null;
+      if (expColonMatch || expSpaceMatch) {
+        explanation = ((expColonMatch ? expColonMatch[1] : expSpaceMatch?.[1]) || '').trim();
+        inExplanation = true;
         inAnswer = false;
         continue;
       }
       const punctOptMatch = l.match(/^([A-P])[.．、)\）]\s*(.+)$/);
-      if (punctOptMatch && !inAnswer) {
+      if (punctOptMatch && !inAnswer && !inExplanation) {
         opts.push(punctOptMatch[2].trim());
         continue;
       }
-      if (!inAnswer && !explanation && stemParts.length > 0) {
+      if (!inAnswer && !inExplanation && stemParts.length > 0) {
         const spaceOptMatch = l.match(/^([A-P])\s+(.+)$/);
         if (spaceOptMatch) {
           const expectedLetter = String.fromCharCode(65 + opts.length);
@@ -843,13 +860,13 @@ export function parsePlainTextQuestions(
           }
         }
       }
-      if (!opts.length && !answer && !explanation) {
-        stemParts.push(l);
-      } else if (explanation) {
-        explanation += '\n' + l;
+      if (inExplanation) {
+        explanation = explanation ? `${explanation}\n${l}` : l;
       } else if (inAnswer) {
-        answer += '\n' + l;
-      } else if (opts.length) {
+        answer = answer ? `${answer}\n${l}` : l;
+      } else if (!opts.length) {
+        stemParts.push(l);
+      } else {
         opts[opts.length - 1] += ' ' + l;
       }
     }
@@ -898,16 +915,272 @@ export function parsePlainTextQuestions(
   return sanitizeImportedBank(parsedItems, defaultSub, defaultChap);
 }
 
-export async function extractTextFromFile(file: File): Promise<{ kind: 'json' | 'text'; text: string }> {
+export interface ExtractedDocxImage {
+  token: string;
+  blob: Blob;
+  mime: string;
+  previewDataUrl: string;
+}
+
+export interface ExtractedFileResult {
+  kind: 'json' | 'text';
+  text: string;
+  images?: ExtractedDocxImage[];
+  skippedImages?: number;
+}
+
+const DOCX_IMG_TOKEN_RE = /__QS_DOCX_IMG_(\d+)__/g;
+const SUPPORTED_DOCX_IMG_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+function base64ToBlob(base64: string, mime: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+/**
+ * Converts mammoth HTML output into structured plain text while preserving
+ * embedded `__QS_DOCX_IMG_N__` tokens and Word auto-numbered `<ol>` question/option lists.
+ */
+export function extractDocxHtmlToStructuredText(html: string): string {
+  if (!html) return '';
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const out: string[] = [];
+
+  const emitNode = (node: Node, olDepth: number): void => {
+    if (node.nodeType === 3) {
+      const txt = (node.textContent || '').replace(/\r/g, '');
+      if (txt) out.push(txt);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const el = node as Element;
+    const tag = el.tagName;
+
+    if (tag === 'BR') {
+      out.push('\n');
+      return;
+    }
+
+    if (tag === 'IMG') {
+      const src = (el.getAttribute('src') || '').trim();
+      if (/^__QS_DOCX_IMG_\d+__$/.test(src)) {
+        out.push(` ${src} `);
+      }
+      return;
+    }
+
+    if (tag === 'OL') {
+      const startAttr = parseInt(el.getAttribute('start') || '1', 10);
+      const startNum = Number.isFinite(startAttr) ? startAttr : 1;
+      const items = Array.from(el.children).filter((c) => c.tagName === 'LI');
+      items.forEach((li, idx) => {
+        const bufStart = out.length;
+        for (const child of Array.from(li.childNodes)) {
+          emitNode(child, olDepth + 1);
+        }
+        const itemText = out.slice(bufStart).join('').trim();
+        out.length = bufStart;
+        if (!itemText) return;
+
+        const alreadyPrefixed =
+          /^(?:\d{1,4}[.、．)\）]|[(（]\d{1,4}[)）]|第\d{1,4}题|[A-P][.．、)\）]|(?:【?答案】?|参考答案|正确答案|Answer|【?解析】?|答案解析|详解|Explanation|Analysis)\s*[:：]?)/i.test(
+            itemText,
+          );
+        if (!alreadyPrefixed) {
+          if (olDepth === 0) {
+            out.push(`\n${startNum + idx}. ${itemText}\n`);
+            return;
+          }
+          if (olDepth === 1 && items.length >= 2 && items.length <= 16 && idx < 16) {
+            out.push(`\n${String.fromCharCode(65 + idx)}. ${itemText}\n`);
+            return;
+          }
+        }
+        out.push(`\n${itemText}\n`);
+      });
+      return;
+    }
+
+    if (tag === 'UL') {
+      for (const child of Array.from(el.children)) {
+        out.push('\n');
+        emitNode(child, olDepth);
+        out.push('\n');
+      }
+      return;
+    }
+
+    if (tag === 'TR') {
+      const cells = Array.from(el.children).filter((c) => c.tagName === 'TD' || c.tagName === 'TH');
+      const cellTexts: string[] = [];
+      for (const cell of cells) {
+        const bufStart = out.length;
+        for (const child of Array.from(cell.childNodes)) {
+          emitNode(child, olDepth);
+        }
+        const t = out.slice(bufStart).join('').replace(/\s+/g, ' ').trim();
+        out.length = bufStart;
+        if (t) cellTexts.push(t);
+      }
+      if (cellTexts.length) {
+        out.push(`\n${cellTexts.join('  ')}\n`);
+      }
+      return;
+    }
+
+    const isBlock =
+      tag === 'P' ||
+      tag === 'DIV' ||
+      tag === 'LI' ||
+      tag === 'BLOCKQUOTE' ||
+      tag === 'SECTION' ||
+      tag === 'ARTICLE' ||
+      /^H[1-6]$/.test(tag);
+
+    if (isBlock) out.push('\n');
+    for (const child of Array.from(el.childNodes)) {
+      emitNode(child, olDepth);
+    }
+    if (isBlock) out.push('\n');
+  };
+
+  for (const child of Array.from(doc.body.childNodes)) {
+    emitNode(child, 0);
+  }
+
+  return out
+    .join('')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Replaces `__QS_DOCX_IMG_N__` tokens across stem, options, answer, and explanation with
+ * per-question `[图1]`, `[图2]`, ... placeholders and attaches preview `MediaItem` entries.
+ */
+export function bindExtractedImagesToQuestions(
+  questions: Question[],
+  images: ExtractedDocxImage[],
+): {
+  questions: Question[];
+  pendingBlobBySrc: Map<string, Blob>;
+  boundImageCount: number;
+} {
+  const byToken = new Map<string, ExtractedDocxImage>();
+  for (const img of images) {
+    byToken.set(img.token, img);
+  }
+  const pendingBlobBySrc = new Map<string, Blob>();
+  let boundImageCount = 0;
+
+  const updated = questions.map((q) => {
+    const tokenToKey = new Map<string, string>();
+    const nextMedia: MediaItem[] = Array.isArray(q.media) ? [...q.media] : [];
+
+    const replaceTokens = (raw: string): string => {
+      if (!raw || !raw.includes('__QS_DOCX_IMG_')) return raw;
+      return raw
+        .replace(DOCX_IMG_TOKEN_RE, (fullToken) => {
+          const img = byToken.get(fullToken);
+          if (!img) return '';
+          let key = tokenToKey.get(fullToken);
+          if (!key) {
+            key = allocateNextMediaKey(nextMedia, '图');
+            tokenToKey.set(fullToken, key);
+            nextMedia.push({
+              type: 'img',
+              key,
+              src: img.previewDataUrl,
+              alt: key,
+            });
+            pendingBlobBySrc.set(img.previewDataUrl, img.blob);
+            boundImageCount += 1;
+          }
+          return `[${key}]`;
+        })
+        .replace(/[ \t]{2,}/g, ' ')
+        .trim();
+    };
+
+    const nextQText = replaceTokens(q.q);
+    const nextOpts = q.o.map((opt) => replaceTokens(opt));
+    const nextAns = replaceTokens(q.a);
+    const nextExp = replaceTokens(q.d || '');
+
+    return {
+      ...q,
+      q: nextQText,
+      o: nextOpts,
+      a: nextAns,
+      d: nextExp,
+      ...(nextMedia.length > 0 ? { media: nextMedia } : {}),
+    };
+  });
+
+  return { questions: updated, pendingBlobBySrc, boundImageCount };
+}
+
+export async function extractTextFromFile(file: File): Promise<ExtractedFileResult> {
   const name = file.name.toLowerCase();
   if (name.endsWith('.json')) {
     return { kind: 'json', text: await file.text() };
   }
   if (name.endsWith('.docx')) {
-    const mammoth = await import('mammoth');
+    const mammothMod = await import('mammoth');
+    const mammoth = (mammothMod.default || mammothMod) as typeof mammothMod;
     const arrayBuffer = await file.arrayBuffer();
+    const images: ExtractedDocxImage[] = [];
+    let skippedImages = 0;
+
+    if (typeof mammoth.convertToHtml === 'function' && mammoth.images?.imgElement) {
+      const res = await mammoth.convertToHtml(
+        { arrayBuffer },
+        {
+          convertImage: mammoth.images.imgElement(async (image) => {
+            const rawMime = String(image.contentType || '').toLowerCase();
+            const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+            if (!SUPPORTED_DOCX_IMG_MIMES.has(mime)) {
+              skippedImages += 1;
+              return { src: '' };
+            }
+            const reader = image as unknown as {
+              readAsBase64String?: () => Promise<string>;
+              read?: (encoding: string) => Promise<string>;
+            };
+            const b64 =
+              typeof reader.readAsBase64String === 'function'
+                ? await reader.readAsBase64String()
+                : typeof reader.read === 'function'
+                  ? await reader.read('base64')
+                  : '';
+            if (!b64) {
+              skippedImages += 1;
+              return { src: '' };
+            }
+            const token = `__QS_DOCX_IMG_${images.length}__`;
+            const blob = base64ToBlob(b64, mime);
+            images.push({
+              token,
+              blob,
+              mime,
+              previewDataUrl: `data:${mime};base64,${b64}`,
+            });
+            return { src: token };
+          }),
+        },
+      );
+      const text = extractDocxHtmlToStructuredText(res.value || '');
+      return { kind: 'text', text, images, skippedImages };
+    }
+
     const res = await mammoth.extractRawText({ arrayBuffer });
-    return { kind: 'text', text: res.value || '' };
+    return { kind: 'text', text: res.value || '', images: [], skippedImages: 0 };
   }
   if (name.endsWith('.pdf')) {
     const pdfjs = await import('pdfjs-dist');
@@ -1018,6 +1291,20 @@ export function openPrintableSheet(
     qa: '问答',
   };
 
+  const renderInlineMediaHtml = (text: string, media?: MediaItem[]): string => {
+    const segs = parseMediaSegments(text, media);
+    return segs
+      .map((seg) => {
+        if (seg.kind === 'text') return escapeHtml(seg.text);
+        if (seg.kind === 'table') {
+          const cap = seg.caption ? `<div class="media-cap">${escapeHtml(seg.caption)}</div>` : '';
+          return `<div class="media-table">${cap}${seg.html}</div>`;
+        }
+        return `<div><img class="media-img" src="${escapeHtml(seg.src)}" alt="${escapeHtml(seg.alt)}"></div>`;
+      })
+      .join('');
+  };
+
   let n = 0;
   const parts: string[] = [];
   for (const sub of Object.keys(grouped).sort(naturalCompare)) {
@@ -1029,40 +1316,54 @@ export function openPrintableSheet(
       parts.push(`<h3>${escapeHtml(chap)} <span>(${arr.length})</span></h3>`);
       for (const q of arr) {
         n++;
-        const mediaHtml = Array.isArray(q.media)
+        const allFieldText = [q.q, ...(q.o || []), q.a, q.d || ''].join('\n');
+        const referencedKeys = new Set<string>();
+        for (const seg of parseMediaSegments(allFieldText, q.media)) {
+          if (seg.kind !== 'text') referencedKeys.add(seg.key);
+        }
+        // Only append unreferenced legacy media below stem; explanation-only images stay inside explanation
+        const legacyMediaHtml = Array.isArray(q.media)
           ? q.media
+              .filter((m) => !referencedKeys.has(m.key))
               .map((m) =>
                 m.type === 'table'
                   ? `<div class="media-table">${sanitizeTableHTML(m.html)}</div>`
                   : SAFE_IMG_URL_RE.test(m.src)
-                    ? `<img class="media-img" src="${escapeHtml(m.src)}" alt="${escapeHtml(m.alt || m.key)}">`
+                    ? `<div><img class="media-img" src="${escapeHtml(m.src)}" alt="${escapeHtml(m.alt || m.key)}"></div>`
                     : '',
               )
               .join('')
           : '';
+        const stemHtml = renderInlineMediaHtml(q.q, q.media);
         const optsHtml =
           q.type === 'mcq' || q.type === 'multi'
             ? (q.o || [])
-                .map((o, i) => `<div class="opt">${String.fromCharCode(65 + i)}. ${escapeHtml(o)}</div>`)
+                .map(
+                  (o, i) =>
+                    `<div class="opt">${String.fromCharCode(65 + i)}. ${renderInlineMediaHtml(o, q.media)}</div>`,
+                )
                 .join('')
             : '';
-        const ansText =
+        const ansHtmlBody =
           q.type === 'tf'
-            ? q.a === 'T'
-              ? '√ 正确'
-              : '× 错误'
+            ? escapeHtml(q.a === 'T' ? '√ 正确' : '× 错误')
             : q.type === 'fill'
-              ? formatFillAnswerDisplay(q.a)
-              : q.a;
+              ? escapeHtml(formatFillAnswerDisplay(q.a))
+              : q.type === 'qa'
+                ? renderInlineMediaHtml(q.a, q.media)
+                : escapeHtml(q.a);
         const ansHtml = opts.showAnswers
-          ? `<div class="ans"><b>答案：</b><span style="white-space:pre-wrap">${escapeHtml(ansText)}</span>${
-              opts.showExplanations && q.d ? `<div class="exp"><b>解析：</b>${escapeHtml(q.d)}</div>` : ''
+          ? `<div class="ans"><b>答案：</b><span style="white-space:pre-wrap">${ansHtmlBody}</span>${
+              opts.showExplanations && q.d
+                ? `<div class="exp"><b>解析：</b><span style="white-space:pre-wrap">${renderInlineMediaHtml(
+                    q.d,
+                    q.media,
+                  )}</span></div>`
+                : ''
             }</div>`
           : `<div class="myans">作答：________________________</div>`;
         parts.push(
-          `<div class="q"><div class="stem"><b>${n}. [${typeLabel[q.type] || q.type}]</b> ${escapeHtml(
-            q.q,
-          )}</div>${mediaHtml}${optsHtml}${ansHtml}</div>`,
+          `<div class="q"><div class="stem"><b>${n}. [${escapeHtml(typeLabel[q.type] || q.type)}]</b> <span style="white-space:pre-wrap">${stemHtml}</span></div>${legacyMediaHtml}${optsHtml}${ansHtml}</div>`,
         );
       }
     }

@@ -8,6 +8,7 @@ export interface MediaContentProps {
   media?: MediaItem[];
   highlightQuery?: string;
   className?: string;
+  compact?: boolean;
 }
 
 export const MediaContent: React.FC<MediaContentProps> = ({
@@ -15,6 +16,7 @@ export const MediaContent: React.FC<MediaContentProps> = ({
   media,
   highlightQuery = '',
   className = '',
+  compact = false,
 }) => {
   const [zoomSrc, setZoomSrc] = useState<{ src: string; alt: string } | null>(null);
   const lightboxRef = useRef<HTMLDivElement | null>(null);
@@ -45,16 +47,19 @@ export const MediaContent: React.FC<MediaContentProps> = ({
           }
           if (seg.kind === 'img') {
             return (
-              <div key={i} className="my-2.5">
+              <div key={i} className={compact ? 'my-1.5' : 'my-2.5'}>
                 <img
                   src={seg.src}
                   alt={seg.alt}
                   loading="lazy"
                   onClick={(e) => {
+                    e.preventDefault();
                     e.stopPropagation();
                     setZoomSrc({ src: seg.src, alt: seg.alt });
                   }}
-                  className="max-w-full max-h-72 rounded-xl border border-line bg-white object-contain cursor-zoom-in"
+                  className={`max-w-full ${
+                    compact ? 'max-h-40' : 'max-h-72'
+                  } rounded-xl border border-line bg-white object-contain cursor-zoom-in`}
                 />
               </div>
             );

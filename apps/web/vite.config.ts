@@ -124,6 +124,20 @@ export default defineConfig({
               },
             },
           },
+          {
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && /^\/media\//.test(url.pathname),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'qs-user-media',
+              expiration: {
+                maxEntries: 500,
+                maxAgeSeconds: 90 * 24 * 60 * 60,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
         ],
       },
     }),
@@ -141,12 +155,20 @@ export default defineConfig({
         target: 'http://127.0.0.1:8787',
         changeOrigin: true,
       },
+      '/media/u': {
+        target: 'http://127.0.0.1:8787',
+        changeOrigin: true,
+      },
     },
   },
   preview: {
     port: 4173,
     proxy: {
       '/api': {
+        target: 'http://127.0.0.1:8787',
+        changeOrigin: true,
+      },
+      '/media/u': {
         target: 'http://127.0.0.1:8787',
         changeOrigin: true,
       },

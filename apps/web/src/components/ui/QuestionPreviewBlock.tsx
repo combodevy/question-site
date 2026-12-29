@@ -40,7 +40,9 @@ export const QuestionPreviewBlock: React.FC<QuestionPreviewBlockProps> = ({
                 }`}
               >
                 <span className="font-mono font-bold flex-shrink-0">{letter}.</span>
-                <span className="flex-1 break-words">{opt}</span>
+                <span className="flex-1 break-words">
+                  <MediaContent text={opt} media={question.media} compact />
+                </span>
                 {isCorrect && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0 mt-0.5" />}
               </div>
             );
@@ -52,7 +54,9 @@ export const QuestionPreviewBlock: React.FC<QuestionPreviewBlockProps> = ({
         {question.type === 'qa' ? (
           <div className="space-y-1">
             <div className="text-xs font-semibold text-accent">{bi('参考答案', 'Reference Answer')}</div>
-            <div className="text-sm font-medium text-ink leading-relaxed whitespace-pre-wrap">{question.a}</div>
+            <div className="text-sm font-medium text-ink leading-relaxed">
+              <MediaContent text={question.a} media={question.media} compact={compact} />
+            </div>
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -69,7 +73,9 @@ export const QuestionPreviewBlock: React.FC<QuestionPreviewBlockProps> = ({
           </div>
         )}
         {showExplanation && question.d && (
-          <div className="text-xs text-ink-muted leading-relaxed whitespace-pre-wrap">{question.d}</div>
+          <div className="text-xs text-ink-muted leading-relaxed">
+            <MediaContent text={question.d} media={question.media} compact={compact} />
+          </div>
         )}
       </div>
     </div>

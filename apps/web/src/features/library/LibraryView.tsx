@@ -82,7 +82,6 @@ import { CustomSelect } from '@/components/ui/CustomSelect';
 import { RollingNumber } from '@/components/ui/RollingNumber';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { MediaContent } from '@/components/ui/MediaContent';
-import { HighlightedText } from '@/components/ui/HighlightedText';
 import { Modal } from '@/components/ui/Modal';
 
 type LibraryTab = 'all' | 'mistakes' | 'starred' | 'trash';
@@ -2027,7 +2026,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                   }`}
                                 >
                                   <span className="font-mono font-bold mr-1.5">{letter}.</span>
-                                  <HighlightedText text={opt} query={query} />
+                                  <MediaContent
+                                    text={opt}
+                                    media={q.media}
+                                    highlightQuery={query}
+                                    compact
+                                    className="inline"
+                                  />
                                   {ok && (
                                     <span className="ml-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">✓</span>
                                   )}
@@ -2053,8 +2058,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                   <span className="inline-block px-2 py-0.5 rounded-md bg-surface-muted border border-line text-ink font-semibold text-xs">
                                     {bi('参考答案', 'Reference Answer')}
                                   </span>
-                                  <div className="text-[13.5px] text-ink leading-relaxed whitespace-pre-wrap">
-                                    {q.a}
+                                  <div className="text-[13.5px] text-ink leading-relaxed">
+                                    <MediaContent text={q.a} media={q.media} highlightQuery={query} compact />
                                   </div>
                                 </div>
                               ) : q.type === 'fill' && fillBlanks.length > 1 ? (
@@ -2099,8 +2104,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               ) : null}
 
                               {meta.rest && (
-                                <div className="text-xs text-[#52525B] dark:text-[#94A3B8] leading-relaxed whitespace-pre-wrap">
-                                  {meta.rest}
+                                <div className="text-xs text-[#52525B] dark:text-[#94A3B8] leading-relaxed">
+                                  <MediaContent text={meta.rest} media={q.media} highlightQuery={query} compact />
                                 </div>
                               )}
                             </div>

@@ -1,20 +1,24 @@
-import React, { useEffect, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ImagePlus, Loader2, Plus, Trash2, X } from 'lucide-react';
 import {
   countStemBlanks,
   parseFillBlanks,
   serializeFillBlanks,
+  type MediaItem,
   type Question,
   type QuestionType,
 } from '@qs/shared';
 import type { LocalQuestion } from '@/db';
 import { getSyncEngine } from '@/sync/engine';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
+import { allocateNextMediaKey, stripMediaPlaceholder } from '@/lib/text';
+import { uploadMediaImage } from '@/lib/mediaUpload';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { Modal } from '@/components/ui/Modal';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { Button } from '@/components/ui/Button';
+import { MediaContent } from '@/components/ui/MediaContent';
 
 interface QuestionEditorModalProps {
   open: boolean;
@@ -58,10 +62,28 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
   const [qaAns, setQaAns] = useState('');
   const [explanation, setExplanation] = useState('');
   const [psg, setPsg] = useState('');
+  const [media, setMedia] = useState<MediaItem[]>([]);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const [showMediaPreview, setShowMediaPreview] = useState(false);
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const stemRef = useRef<HTMLTextAreaElement | null>(null);
+  const expRef = useRef<HTMLTextAreaElement | null>(null);
+  const qaRef = useRef<HTMLTextAreaElement | null>(null);
+  const imgInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadTargetRef = useRef<'stem' | 'explanation' | 'qa'>('stem');
+  const mediaRef = useRef<MediaItem[]>([]);
+  const editorSessionRef = useRef(0);
+
+  useEffect(() => {
+    mediaRef.current = media;
+  }, [media]);
+
   const loadFromQuestion = (q: LocalQuestion | null) => {
+    editorSessionRef.current += 1;
+    setUploadingCount(0);
+    setShowMediaPreview(false);
     setErr('');
     if (!q) {
       setSub(defaultSub || existingSubjects[0] || '');
@@ -83,6 +105,8 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       setQaAns('');
       setExplanation('');
       setPsg('');
+      setMedia([]);
+      mediaRef.current = [];
       return;
     }
     setSub(q.sub);
@@ -101,12 +125,147 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     setQaAns(q.type === 'qa' ? q.a : '');
     setExplanation(q.d || '');
     setPsg(q.psg || '');
+    const initialMedia = Array.isArray(q.media) ? [...q.media] : [];
+    setMedia(initialMedia);
+    mediaRef.current = initialMedia;
   };
 
   useEffect(() => {
-    if (open) loadFromQuestion(question);
+    if (open) {
+      loadFromQuestion(question);
+    } else {
+      editorSessionRef.current += 1;
+      setUploadingCount(0);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, question?.id]);
+
+  const insertPlaceholderAtCursor = (
+    target: 'stem' | 'explanation' | 'qa',
+    key: string,
+  ) => {
+    const token = `[${key}]`;
+    const ref =
+      target === 'stem' ? stemRef : target === 'explanation' ? expRef : qaRef;
+    const setter =
+      target === 'stem' ? setStem : target === 'explanation' ? setExplanation : setQaAns;
+    const el = ref.current;
+    setter((prev) => {
+      if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
+        const start = el.selectionStart;
+        const end = el.selectionEnd;
+        const before = prev.slice(0, start);
+        const after = prev.slice(end);
+        const needPreSpace = before.length > 0 && !/[\s\n]$/.test(before);
+        const needPostSpace = after.length > 0 && !/^[\s\n]/.test(after);
+        const inserted = `${needPreSpace ? '\n' : ''}${token}${needPostSpace ? '\n' : ''}`;
+        const nextCursor = start + inserted.length;
+        requestAnimationFrame(() => {
+          el.focus();
+          el.setSelectionRange(nextCursor, nextCursor);
+        });
+        return before + inserted + after;
+      }
+      return prev.trim() ? `${prev.trimEnd()}\n${token}` : token;
+    });
+  };
+
+  const uploadImagesForTarget = async (
+    blobs: Array<{ blob: Blob; name?: string }>,
+    target: 'stem' | 'explanation' | 'qa',
+  ) => {
+    if (!blobs.length) return;
+    const session = editorSessionRef.current;
+    const expectedUserId = getSyncEngine()?.userId;
+    setUploadingCount((c) => c + blobs.length);
+    try {
+      for (const entry of blobs) {
+        try {
+          const uploaded = await uploadMediaImage(entry.blob, {
+            filename: entry.name,
+            expectedUserId,
+          });
+          if (session !== editorSessionRef.current) return;
+          const nextKey = allocateNextMediaKey(mediaRef.current, '图');
+          const newItem: MediaItem = {
+            type: 'img',
+            key: nextKey,
+            src: uploaded.url,
+            alt: nextKey,
+          };
+          const updated = [...mediaRef.current, newItem];
+          mediaRef.current = updated;
+          setMedia(updated);
+          insertPlaceholderAtCursor(target, nextKey);
+          pushToast(
+            bi(`已上传并插入 [${nextKey}]`, `Uploaded and inserted [${nextKey}]`),
+            'success',
+          );
+        } catch (e) {
+          if (session !== editorSessionRef.current) return;
+          const msg = e instanceof Error ? e.message : String(e);
+          pushToast(bi(`图片上传失败：${msg}`, `Image upload failed: ${msg}`), 'error');
+        } finally {
+          if (session === editorSessionRef.current) {
+            setUploadingCount((c) => Math.max(0, c - 1));
+          }
+        }
+      }
+    } catch {
+      // handled per-image above
+    }
+  };
+
+  const triggerImagePicker = (target: 'stem' | 'explanation' | 'qa') => {
+    uploadTargetRef.current = target;
+    imgInputRef.current?.click();
+  };
+
+  const handleTextareaPaste = (
+    e: React.ClipboardEvent<HTMLTextAreaElement>,
+    target: 'stem' | 'explanation' | 'qa',
+  ) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const images: Array<{ blob: Blob; name?: string }> = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      if (it.kind === 'file' && it.type.startsWith('image/')) {
+        const file = it.getAsFile();
+        if (file && file.size > 0) {
+          images.push({ blob: file, name: file.name || 'paste.png' });
+        }
+      }
+    }
+    if (images.length > 0) {
+      e.preventDefault();
+      void uploadImagesForTarget(images, target);
+    }
+  };
+
+  const handleRemoveMedia = (key: string) => {
+    const next = mediaRef.current.filter((m) => m.key !== key);
+    mediaRef.current = next;
+    setMedia(next);
+    setStem((prev) => stripMediaPlaceholder(prev, key));
+    setExplanation((prev) => stripMediaPlaceholder(prev, key));
+    setQaAns((prev) => stripMediaPlaceholder(prev, key));
+  };
+
+  const getMediaUsageLabels = (key: string): string[] => {
+    const m = key.trim().match(/^(图|表)(\d+)$/);
+    if (!m) return [];
+    const aliases = m[1] === '图' ? '(?:图|fig|figure|image|img)' : '(?:表|table)';
+    const rx = new RegExp(`\\[${aliases}\\s*${m[2]}\\]`, 'i');
+    const tags: string[] = [];
+    if (rx.test(stem)) tags.push(bi('题干', 'Stem'));
+    if (rx.test(explanation)) tags.push(bi('解析', 'Exp'));
+    if (type === 'qa' && rx.test(qaAns)) tags.push(bi('答案', 'Ans'));
+    if ((type === 'mcq' || type === 'multi') && options.some((o) => rx.test(o))) {
+      tags.push(bi('选项', 'Opt'));
+    }
+    return tags;
+  };
 
   const handleTypeSwitch = (nextType: QuestionType) => {
     setType(nextType);
@@ -234,6 +393,10 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
 
     const engine = getSyncEngine();
     if (!engine) return;
+    if (uploadingCount > 0) {
+      setErr(bi('图片仍在上传中，请稍候片刻再保存。', 'Wait for image upload to finish before saving.'));
+      return;
+    }
 
     const nextQ: Question = {
       id: question?.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `q-${Date.now()}`),
@@ -244,7 +407,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       sub: cleanSub,
       chap: cleanChap,
       d: explanation.trim(),
-      ...(question?.media ? { media: question.media } : {}),
+      ...(media.length > 0 ? { media } : {}),
       ...(psg.trim() ? { psg: psg.trim() } : {}),
       ...(typeof question?.selfCheck === 'boolean' ? { selfCheck: question.selfCheck } : {}),
       _editedAt: Date.now(),
@@ -255,6 +418,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       await engine.upsertQuestions([nextQ], Boolean(question));
       pushToast(question ? bi('题目已更新', 'Question updated') : bi('题目已添加', 'Question added'), 'success');
       if (keepOpenForNext && !question) {
+        editorSessionRef.current += 1;
         setStem('');
         setOptions(['', '', '', '']);
         setAnsSet(new Set());
@@ -262,6 +426,9 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
         setFillBlanks(['']);
         setQaAns('');
         setExplanation('');
+        setMedia([]);
+        mediaRef.current = [];
+        setShowMediaPreview(false);
       } else {
         onClose();
       }
@@ -317,18 +484,47 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
               {bi('取消', 'Cancel')}
             </Button>
             {!question && (
-              <Button variant="outline" size="sm" loading={saving} onClick={() => void handleSave(true)}>
+              <Button
+                variant="outline"
+                size="sm"
+                loading={saving}
+                disabled={uploadingCount > 0}
+                onClick={() => void handleSave(true)}
+              >
                 {bi('保存并继续新增', 'Save & Add Another')}
               </Button>
             )}
-            <Button variant="primary" size="sm" loading={saving} onClick={() => void handleSave(false)}>
-              {bi('保存题目', 'Save')}
+            <Button
+              variant="primary"
+              size="sm"
+              loading={saving}
+              disabled={uploadingCount > 0}
+              onClick={() => void handleSave(false)}
+            >
+              {uploadingCount > 0 ? bi('图片上传中…', 'Uploading…') : bi('保存题目', 'Save')}
             </Button>
           </div>
         </div>
       }
     >
       <div className="space-y-4">
+        <input
+          ref={imgInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const files = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = '';
+            if (files.length > 0) {
+              void uploadImagesForTarget(
+                files.map((f) => ({ blob: f, name: f.name })),
+                uploadTargetRef.current,
+              );
+            }
+          }}
+        />
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block text-xs font-medium text-ink-muted mb-1">{bi('科目', 'Subject')}</label>
@@ -379,22 +575,31 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-ink-muted mb-1">{bi('题干', 'Question Stem')}</label>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+            <label className="text-xs font-medium text-ink-muted">
+              {bi('题干（支持 Ctrl+V 直接粘贴截图）', 'Question Stem (Ctrl+V to paste image)')}
+            </label>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={saving}
+              data-testid="qe-upload-stem-img"
+              onClick={() => triggerImagePicker('stem')}
+            >
+              <ImagePlus className="w-3.5 h-3.5 text-accent" />
+              {bi('插入图片', 'Insert Image')}
+            </Button>
+          </div>
           <textarea
+            ref={stemRef}
             rows={3}
             value={stem}
             onChange={(e) => setStem(e.target.value)}
-            placeholder={bi('输入题干文本…', 'Enter question stem…')}
+            onPaste={(e) => handleTextareaPaste(e, 'stem')}
+            placeholder={bi('输入题干文本，可直接粘贴截图或点击右上角插入图片…', 'Enter stem or paste a screenshot directly…')}
             className="w-full p-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent resize-y"
           />
-          {question?.media && question.media.length > 0 && (
-            <p className="text-[11px] text-accent mt-1">
-              {bi(
-                `此题包含 ${question.media.length} 个富媒体占位符（保存时将完整保留）。`,
-                `Includes ${question.media.length} rich-media attachment(s) preserved on save.`,
-              )}
-            </p>
-          )}
         </div>
 
         {(type === 'mcq' || type === 'multi') && (
@@ -555,13 +760,28 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
 
         {type === 'qa' && (
           <div>
-            <label className="block text-xs font-medium text-ink-muted mb-1">
-              {bi('参考答案（支持多行文本）', 'Reference Answer (multiline supported)')}
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <label className="text-xs font-medium text-ink-muted">
+                {bi('参考答案（支持多行文本与 Ctrl+V 贴图）', 'Reference Answer (multiline & paste image)')}
+              </label>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={saving}
+                data-testid="qe-upload-qa-img"
+                onClick={() => triggerImagePicker('qa')}
+              >
+                <ImagePlus className="w-3.5 h-3.5 text-accent" />
+                {bi('插入图片', 'Insert Image')}
+              </Button>
+            </div>
             <textarea
+              ref={qaRef}
               rows={5}
               value={qaAns}
               onChange={(e) => setQaAns(e.target.value)}
+              onPaste={(e) => handleTextareaPaste(e, 'qa')}
               data-testid="qa-answer-input"
               placeholder={bi('输入问答题的完整参考答案或得分要点，方便直接在题库背诵查看…', 'Enter full model answer or key grading points…')}
               className="w-full p-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent resize-y leading-relaxed"
@@ -570,17 +790,159 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
         )}
 
         <div>
-          <label className="block text-xs font-medium text-ink-muted mb-1">
-            {bi('解析（可选）', 'Explanation (optional)')}
-          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+            <label className="text-xs font-medium text-ink-muted">
+              {bi('解析（可选，支持 Ctrl+V 贴图）', 'Explanation (optional, Ctrl+V to paste image)')}
+            </label>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={saving}
+              data-testid="qe-upload-exp-img"
+              onClick={() => triggerImagePicker('explanation')}
+            >
+              <ImagePlus className="w-3.5 h-3.5 text-accent" />
+              {bi('插入图片', 'Insert Image')}
+            </Button>
+          </div>
           <textarea
-            rows={2}
+            ref={expRef}
+            rows={3}
             value={explanation}
             onChange={(e) => setExplanation(e.target.value)}
-            placeholder={bi('解题思路或记忆要点…', 'Explanation or notes…')}
+            onPaste={(e) => handleTextareaPaste(e, 'explanation')}
+            placeholder={bi('解题思路、推导过程或记忆要点，可直接粘贴解析配图…', 'Explanation, derivation, or paste diagram…')}
             className="w-full p-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent resize-y"
           />
         </div>
+
+        {(media.length > 0 || uploadingCount > 0) && (
+          <div className="p-3 rounded-xl border border-line bg-canvas/70 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-medium text-ink">
+                <span>{bi(`题目配图与媒体 (${media.length})`, `Attached Media (${media.length})`)}</span>
+                {uploadingCount > 0 && (
+                  <span className="inline-flex items-center gap-1 text-accent">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    {bi(`正在上传 ${uploadingCount} 张…`, `Uploading ${uploadingCount}…`)}
+                  </span>
+                )}
+              </div>
+              {media.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowMediaPreview((v) => !v)}
+                  className="text-[11px] text-accent hover:underline"
+                >
+                  {showMediaPreview ? bi('收起图文预览', 'Hide Preview') : bi('预览图文效果', 'Preview Rendered')}
+                </button>
+              )}
+            </div>
+
+            {media.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {media.map((item) => {
+                  const usages = getMediaUsageLabels(item.key);
+                  return (
+                    <div
+                      key={item.key}
+                      className="flex items-center gap-2.5 p-2 rounded-xl border border-line bg-surface"
+                    >
+                      {item.type === 'table' ? (
+                        <div className="w-12 h-12 rounded-lg border border-line bg-surface-muted flex items-center justify-center text-[11px] font-mono text-ink-muted flex-shrink-0">
+                          [{item.key}]
+                        </div>
+                      ) : (
+                        <img
+                          src={item.src}
+                          alt={item.alt || item.key}
+                          className="w-12 h-12 rounded-lg border border-line bg-white object-contain flex-shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-mono font-semibold text-ink">[{item.key}]</span>
+                          {usages.length > 0 ? (
+                            usages.map((u) => (
+                              <span
+                                key={u}
+                                className="px-1.5 py-0.5 rounded bg-accent-soft text-accent text-[10px] font-medium"
+                              >
+                                {u}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px]">
+                              {bi('未插入文本', 'Unplaced')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => insertPlaceholderAtCursor('stem', item.key)}
+                            className="text-ink-muted hover:text-accent"
+                          >
+                            {bi('插到题干', '+Stem')}
+                          </button>
+                          <span className="text-line">/</span>
+                          <button
+                            type="button"
+                            onClick={() => insertPlaceholderAtCursor('explanation', item.key)}
+                            className="text-ink-muted hover:text-accent"
+                          >
+                            {bi('插到解析', '+Exp')}
+                          </button>
+                          {type === 'qa' && (
+                            <>
+                              <span className="text-line">/</span>
+                              <button
+                                type="button"
+                                onClick={() => insertPlaceholderAtCursor('qa', item.key)}
+                                className="text-ink-muted hover:text-accent"
+                              >
+                                {bi('插到答案', '+Ans')}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveMedia(item.key)}
+                        className="p-1 text-ink-muted hover:text-red-500 flex-shrink-0"
+                        title={bi('移除此配图及占位符', 'Remove media & placeholder')}
+                        aria-label={`Remove ${item.key}`}
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {showMediaPreview && media.length > 0 && (
+              <div className="p-3 rounded-xl border border-line bg-surface space-y-2.5 text-xs">
+                <div>
+                  <div className="text-[11px] font-semibold text-ink-muted mb-1">{bi('题干预览', 'Stem Preview')}</div>
+                  <div className="text-sm text-ink">
+                    <MediaContent text={stem} media={media} compact />
+                  </div>
+                </div>
+                {explanation.trim() && (
+                  <div className="pt-2 border-t border-line/70">
+                    <div className="text-[11px] font-semibold text-ink-muted mb-1">{bi('解析预览', 'Explanation Preview')}</div>
+                    <div className="text-xs text-ink">
+                      <MediaContent text={explanation} media={media} compact />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         <details className="text-xs">
           <summary className="cursor-pointer text-ink-muted hover:text-ink select-none font-medium">

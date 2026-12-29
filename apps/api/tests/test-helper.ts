@@ -1,3 +1,5 @@
+import os from 'node:os';
+import path from 'node:path';
 import Database from 'better-sqlite3';
 import type { Hono } from 'hono';
 import type { AppConfig } from '../src/config.js';
@@ -19,6 +21,7 @@ export function createTestContext(overrides?: Partial<AppConfig>): {
     const config: AppConfig = {
         jwtSecret: 'vitest-super-secret-at-least-32-chars-0001',
         dbPath: ':memory:',
+        mediaDir: path.join(os.tmpdir(), 'qs-vitest-media-default'),
         port: 8787,
         host: '127.0.0.1',
         adminUsernames: ['devy-admin', 'admin'],

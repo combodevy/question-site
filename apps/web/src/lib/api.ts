@@ -192,8 +192,9 @@ export async function apiFetch<T = unknown>(
   const { body, skipAuth, expectedUserId, headers: customHeaders, ...rest } = opts;
 
   const exec = async (token: string | null): Promise<Response> => {
+    const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
     const headers = new Headers(customHeaders);
-    if (body !== undefined && !headers.has('Content-Type')) {
+    if (body !== undefined && !isFormData && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
     if (!skipAuth && token) {
@@ -206,8 +207,8 @@ export async function apiFetch<T = unknown>(
       body:
         body === undefined
           ? undefined
-          : typeof body === 'string'
-            ? body
+          : isFormData || typeof body === 'string'
+            ? (body as BodyInit)
             : JSON.stringify(body),
     });
   };
@@ -680,4 +681,24 @@ export const adminApi = {
       method: 'POST',
       body: { action },
     }),
+};
+
+export interface MediaUploadResponse {
+  ok: true;
+  url: string;
+  mime: string;
+  size: number;
+  deduplicated: boolean;
+}
+
+export const mediaApi = {
+  upload: (file: Blob, filename = 'image.webp', expectedUserId?: string) => {
+    const fd = new FormData();
+    fd.append('file', file, filename);
+    return apiFetch<MediaUploadResponse>('/api/media/upload', {
+      method: 'POST',
+      body: fd,
+      expectedUserId,
+    });
+  },
 };

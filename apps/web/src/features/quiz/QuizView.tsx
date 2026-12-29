@@ -555,7 +555,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       </b>
                     </span>
                   </div>
-                  {item.d && <p className="text-xs text-ink-muted leading-relaxed">{item.d}</p>}
+                  {item.d && (
+                    <div className="text-xs text-ink-muted leading-relaxed">
+                      <MediaContent text={item.d} media={item.media} compact />
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -758,7 +762,9 @@ export const QuizView: React.FC<QuizViewProps> = ({
                     >
                       {letter}
                     </span>
-                    <span className="text-sm text-ink leading-relaxed pt-0.5 flex-1">{opt}</span>
+                    <span className="text-sm text-ink leading-relaxed pt-0.5 flex-1">
+                      <MediaContent text={opt} media={q.media} compact />
+                    </span>
                   </button>
                 );
               })}
@@ -917,8 +923,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 <div className="space-y-3 anim-slide-down">
                   <div className="p-3.5 rounded-xl bg-surface-muted/70 border border-line space-y-1.5">
                     <div className="text-xs font-semibold text-accent">{bi('参考答案', 'Reference Answer')}</div>
-                    <div className="text-[15px] font-medium text-ink leading-relaxed whitespace-pre-wrap">
-                      {q.a}
+                    <div className="text-[15px] font-medium text-ink leading-relaxed">
+                      <MediaContent text={q.a} media={q.media} />
                     </div>
                   </div>
 
@@ -1007,7 +1013,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
                   </Button>
                 </div>
               </div>
-              {q.d && <p className="text-sm text-ink leading-relaxed whitespace-pre-wrap pt-1">{q.d}</p>}
+              {q.d && (
+                <div className="text-sm text-ink leading-relaxed pt-1">
+                  <MediaContent text={q.d} media={q.media} />
+                </div>
+              )}
             </Card>
           )}
 

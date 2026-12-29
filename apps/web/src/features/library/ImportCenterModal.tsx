@@ -5,6 +5,7 @@ import {
   ClipboardCopy,
   Download,
   FileUp,
+  Image as ImageIcon,
   Play,
   Sparkles,
 } from 'lucide-react';
@@ -14,14 +15,17 @@ import {
   AI_IMPORT_PROMPT,
   BANK_TEMPLATE_JSON,
   areQuestionsContentEqual,
+  bindExtractedImagesToQuestions,
   extractTextFromFile,
   findSimilarPairs,
   parseLooseJson,
   parsePlainTextQuestions,
   sanitizeImportedBank,
+  type ExtractedDocxImage,
   type JsonSyntaxDiag,
   type SanitizeStats,
 } from '@/lib/parsers';
+import { uploadMediaBatch } from '@/lib/mediaUpload';
 import { isChapterListOutOfOrder, naturalCompare } from '@/lib/text';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 import { getSyncEngine } from '@/sync/engine';
@@ -32,6 +36,7 @@ import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { MediaContent } from '@/components/ui/MediaContent';
 
 interface ImportCenterModalProps {
   open: boolean;
@@ -67,6 +72,11 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
   const [importedIds, setImportedIds] = useState<string[] | null>(null);
   const [inputRevision, setInputRevision] = useState(0);
   const [previewRevision, setPreviewRevision] = useState(-1);
+  const [docxImages, setDocxImages] = useState<ExtractedDocxImage[]>([]);
+  const [skippedDocxImages, setSkippedDocxImages] = useState(0);
+  const [previewImageCount, setPreviewImageCount] = useState(0);
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
+  const pendingBlobsRef = useRef<Map<string, Blob>>(new Map());
   const parseSeqRef = useRef(0);
 
   const isPreviewStale = Boolean(previewQs) && previewRevision !== inputRevision;
@@ -88,6 +98,11 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     setImportedIds(null);
     setInputRevision(0);
     setPreviewRevision(-1);
+    setDocxImages([]);
+    setSkippedDocxImages(0);
+    setPreviewImageCount(0);
+    setUploadProgress(null);
+    pendingBlobsRef.current = new Map();
   };
 
   const handleClose = () => {
@@ -100,12 +115,14 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     kind: 'json' | 'text',
     label: string,
     revisionForPreview: number,
+    extractedImages: ExtractedDocxImage[] = docxImages,
   ) => {
     setRawText(text);
     setSourceLabel(label);
     setImportedIds(null);
     setSyntaxDiag(null);
     setAutoRepairedSyntax(false);
+    setUploadProgress(null);
 
     if (kind === 'text') {
       const res = parsePlainTextQuestions(
@@ -113,7 +130,16 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
         defaultSub.trim() || '导入题目',
         defaultChap.trim() || '文本解析',
       );
-      setPreviewQs(res.questions);
+      if (extractedImages.length > 0) {
+        const bound = bindExtractedImagesToQuestions(res.questions, extractedImages);
+        pendingBlobsRef.current = bound.pendingBlobBySrc;
+        setPreviewImageCount(bound.boundImageCount);
+        setPreviewQs(bound.questions);
+      } else {
+        pendingBlobsRef.current = new Map();
+        setPreviewImageCount(0);
+        setPreviewQs(res.questions);
+      }
       setStats(res.stats);
       setPreviewRevision(revisionForPreview);
       if (!res.questions.length) {
@@ -124,6 +150,9 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
       }
       return;
     }
+
+    pendingBlobsRef.current = new Map();
+    setPreviewImageCount(0);
 
     const loose = parseLooseJson(text);
     if (loose.data === null) {
@@ -146,8 +175,16 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
   };
 
   const handleFile = async (file: File) => {
-    if (file.size > 10 * 1024 * 1024) {
-      pushToast(bi('文件超过 10MB 上限', 'File exceeds 10MB limit'), 'error');
+    const isDocx = file.name.toLowerCase().endsWith('.docx');
+    const maxBytes = isDocx ? 20 * 1024 * 1024 : 10 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      pushToast(
+        bi(
+          `文件超过 ${isDocx ? '20MB' : '10MB'} 上限`,
+          `File exceeds ${isDocx ? '20MB' : '10MB'} limit`,
+        ),
+        'error',
+      );
       return;
     }
     const seq = ++parseSeqRef.current;
@@ -158,8 +195,11 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     try {
       const extracted = await extractTextFromFile(file);
       if (seq !== parseSeqRef.current) return;
+      const imgs = extracted.images || [];
+      setDocxImages(imgs);
+      setSkippedDocxImages(extracted.skippedImages || 0);
       setParseKind(extracted.kind);
-      processInput(extracted.text, extracted.kind, file.name, nextRev);
+      processInput(extracted.text, extracted.kind, file.name, nextRev, imgs);
     } catch (err) {
       if (seq !== parseSeqRef.current) return;
       pushToast(
@@ -241,21 +281,61 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
 
     setBusy(true);
     try {
-      await engine.upsertQuestions(changedQs, false);
-      setImportedIds(changedQs.map((q) => q.id));
+      let finalChangedQs = changedQs;
+      const pendingMap = pendingBlobsRef.current;
+
+      // Upload extracted .docx images to /api/media/upload before persisting questions
+      if (pendingMap.size > 0) {
+        const uploadItems: Array<{ id: string; blob: Blob }> = [];
+        const queuedSrcs = new Set<string>();
+        for (const q of changedQs) {
+          if (!Array.isArray(q.media)) continue;
+          for (const m of q.media) {
+            if (m.type !== 'table' && pendingMap.has(m.src) && !queuedSrcs.has(m.src)) {
+              queuedSrcs.add(m.src);
+              uploadItems.push({ id: m.src, blob: pendingMap.get(m.src)! });
+            }
+          }
+        }
+        if (uploadItems.length > 0) {
+          const uploadedUrlByPreview = await uploadMediaBatch(uploadItems, {
+            concurrency: 4,
+            expectedUserId: engine.userId,
+            onProgress: (done, total) => setUploadProgress({ done, total }),
+          });
+          const rewriteQuestionMedia = (q: Question): Question => {
+            if (!Array.isArray(q.media)) return q;
+            return {
+              ...q,
+              media: q.media.map((m) =>
+                m.type !== 'table' && uploadedUrlByPreview.has(m.src)
+                  ? { ...m, src: uploadedUrlByPreview.get(m.src)! }
+                  : m,
+              ),
+            };
+          };
+          finalChangedQs = changedQs.map(rewriteQuestionMedia);
+          setPreviewQs((prev) => (prev ? prev.map(rewriteQuestionMedia) : prev));
+        }
+      }
+
+      await engine.upsertQuestions(finalChangedQs, false);
+      pendingBlobsRef.current = new Map();
+      setImportedIds(finalChangedQs.map((q) => q.id));
       pushToast(
         skippedCount > 0
           ? bi(
-              `成功导入 ${changedQs.length} 道题目（跳过 ${skippedCount} 道相同题）`,
-              `Imported ${changedQs.length} questions (${skippedCount} unchanged skipped)`,
+              `成功导入 ${finalChangedQs.length} 道题目（跳过 ${skippedCount} 道相同题）`,
+              `Imported ${finalChangedQs.length} questions (${skippedCount} unchanged skipped)`,
             )
-          : bi(`成功导入 ${changedQs.length} 道题目`, `Imported ${changedQs.length} questions`),
+          : bi(`成功导入 ${finalChangedQs.length} 道题目`, `Imported ${finalChangedQs.length} questions`),
         'success',
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       pushToast(bi(`导入失败：${msg}`, `Import failed: ${msg}`), 'error');
     } finally {
+      setUploadProgress(null);
       setBusy(false);
     }
   };
@@ -288,7 +368,7 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
       closeOnBackdrop={false}
       closeOnEsc={false}
       title={bi('题库导入中心', 'Import Center')}
-      subtitle={bi('支持 JSON、纯文本、Word (.docx) 与 PDF 解析导入，写入本地并自动云同步', 'JSON, TXT, Word (.docx) and PDF parsing')}
+      subtitle={bi('支持 JSON、纯文本、Word (.docx 自动抽图) 与 PDF 解析导入，写入本地并自动云同步', 'JSON, TXT, Word (.docx with auto image extraction) and PDF parsing')}
       size="lg"
       footer={
         <div className="w-full flex flex-wrap items-center justify-between gap-2">
@@ -315,9 +395,14 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
             >
               {importedIds
                 ? bi('已完成导入', 'Imported')
-                : isPreviewStale
-                  ? bi('请先重新解析预览', 'Re-parse Required')
-                  : bi(`导入 ${previewQs?.length || 0} 道题`, `Import ${previewQs?.length || 0} Qs`)}
+                : uploadProgress
+                  ? bi(
+                      `上传图片 ${uploadProgress.done}/${uploadProgress.total}…`,
+                      `Uploading ${uploadProgress.done}/${uploadProgress.total}…`,
+                    )
+                  : isPreviewStale
+                    ? bi('请先重新解析预览', 'Re-parse Required')
+                    : bi(`导入 ${previewQs?.length || 0} 道题`, `Import ${previewQs?.length || 0} Qs`)}
             </Button>
           </div>
         </div>
@@ -523,7 +608,22 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
               {(stats?.ignored || 0) > 0 && (
                 <Badge tone="danger">{bi(`跳过 ${stats?.ignored} 条异常项`, `${stats?.ignored} invalid skipped`)}</Badge>
               )}
+              {previewImageCount > 0 && (
+                <Badge tone="accent">
+                  <ImageIcon className="w-3 h-3 inline mr-1" />
+                  {bi(`自动提取 ${previewImageCount} 张配图（导入时上传）`, `${previewImageCount} extracted image(s)`)}
+                </Badge>
+              )}
             </div>
+
+            {skippedDocxImages > 0 && (
+              <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200">
+                {bi(
+                  `提示：Word 中有 ${skippedDocxImages} 张 WMF/EMF 矢量公式图浏览器暂不支持自动提取，导入后可在题库编辑器直接截图粘贴补充。`,
+                  `${skippedDocxImages} legacy WMF/EMF image(s) in Word were skipped; paste screenshots in the question editor after import if needed.`,
+                )}
+              </div>
+            )}
 
             {diffSummary.outOfOrderSubs.length > 0 && (
               <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300">
@@ -564,14 +664,25 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
               </details>
             )}
 
-            <div className="rounded-xl border border-line bg-canvas/50 max-h-56 overflow-y-auto custom-scroll divide-y divide-line">
+            <div className="rounded-xl border border-line bg-canvas/50 max-h-64 overflow-y-auto custom-scroll divide-y divide-line">
               {previewQs.slice(0, 40).map((q, idx) => (
                 <div key={q.id} className="p-3 text-xs space-y-1">
                   <div className="flex items-center justify-between gap-2 text-ink-muted">
-                    <span className="font-mono">#{idx + 1} / {q.type}</span>
+                    <span className="font-mono">
+                      #{idx + 1} / {q.type}
+                      {q.media && q.media.length > 0 ? ` (${bi(`${q.media.length} 图`, `${q.media.length} img`)})` : ''}
+                    </span>
                     <span className="truncate">{q.sub} / {q.chap}</span>
                   </div>
-                  <div className="text-ink font-bold line-clamp-2">{q.q}</div>
+                  <div className="text-ink font-bold">
+                    <MediaContent text={q.q} media={q.media} compact />
+                  </div>
+                  {q.d && q.media && q.media.length > 0 && /\[(图|表|fig|figure|image|img|table)\s*\d+\]/i.test(q.d) && (
+                    <div className="text-[11px] text-ink-muted pt-1 border-t border-line/50">
+                      <span className="font-medium">{bi('解析配图：', 'Explanation: ')}</span>
+                      <MediaContent text={q.d} media={q.media} compact />
+                    </div>
+                  )}
                 </div>
               ))}
               {previewQs.length > 40 && (

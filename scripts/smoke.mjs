@@ -75,6 +75,7 @@ async function main() {
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qs-smoke-'));
   const dbPath = path.join(tmpDir, 'smoke.db');
+  const mediaDir = path.join(tmpDir, 'media');
   const port = await getFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -85,6 +86,7 @@ async function main() {
       PORT: String(port),
       HOST: '127.0.0.1',
       DB_PATH: dbPath,
+      MEDIA_DIR: mediaDir,
       JWT_SECRET: 'smoke-test-jwt-secret-key-at-least-32-chars',
       NODE_ENV: 'test',
     },
@@ -213,7 +215,26 @@ async function main() {
     assert.equal(bkRead.status, 200);
     assert.deepEqual(bkRead.json?.payload, bkPayload);
 
-    console.log('✅ Smoke test passed (API bundle + Web dist + Auth + Sync v2 + Lab + Backup read-back)');
+    // 6. Media upload + static serve verification
+    const tinyPng = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]);
+    const fd = new FormData();
+    fd.append('file', new Blob([tinyPng], { type: 'image/png' }), 'smoke.png');
+    const upRes = await fetch(`${baseUrl}/api/media/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: fd,
+    });
+    assert.equal(upRes.status, 200, 'Media upload should succeed');
+    const upJson = await upRes.json();
+    assert.match(upJson.url, /^\/media\/u\/[0-9a-f]{16}\/[0-9a-f]{32}\.png$/);
+    const getImg = await fetch(`${baseUrl}${upJson.url}`);
+    assert.equal(getImg.status, 200, 'Uploaded media must be readable');
+    assert.equal(getImg.headers.get('content-type'), 'image/png');
+
+    console.log('✅ Smoke test passed (API bundle + Web dist + Auth + Sync v2 + Lab + Backup + Media)');
   } catch (err) {
     if (stderrBuf.trim()) {
       console.error('Server stderr:\n' + stderrBuf);

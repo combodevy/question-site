@@ -15,6 +15,7 @@ const EnvSchema = z.object({
         .trim()
         .min(16, 'JWT_SECRET must be at least 16 characters'),
     DB_PATH: z.string().trim().min(1).default('/opt/question-site/data/app.db'),
+    MEDIA_DIR: z.string().trim().min(1).default('/opt/question-site/shared/media'),
     PORT: z.coerce.number().int().min(1).max(65535).default(8787),
     HOST: z.string().trim().min(1).default('127.0.0.1'),
     ADMIN_USERNAMES: z.string().default('devy-admin,admin'),
@@ -27,6 +28,7 @@ const EnvSchema = z.object({
 export interface AppConfig {
     jwtSecret: string;
     dbPath: string;
+    mediaDir: string;
     port: number;
     host: string;
     adminUsernames: string[];
@@ -56,6 +58,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     return {
         jwtSecret: v.JWT_SECRET,
         dbPath: v.DB_PATH,
+        mediaDir: v.MEDIA_DIR,
         port: v.PORT,
         host: v.HOST,
         adminUsernames: adminUsernames.length > 0 ? adminUsernames : ['admin'],

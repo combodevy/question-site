@@ -1,0 +1,283 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Hono } from 'hono';
+import { requireAuth } from '../middleware/auth.js';
+import { checkRateLimit } from '../middleware/rate-limit.js';
+import type { AppEnv } from '../types.js';
+
+export const MAX_MEDIA_BYTES = 5 * 1024 * 1024; // 5 MB per image
+const MAX_MULTIPART_CONTENT_LENGTH = MAX_MEDIA_BYTES + 512 * 1024;
+const MAX_FILES_PER_USER = 2000;
+const MAX_BYTES_PER_USER = 200 * 1024 * 1024; // 200 MB per user bucket
+const UPLOAD_RATE_LIMIT_MAX = 120;
+const UPLOAD_RATE_LIMIT_WINDOW_SEC = 15 * 60;
+
+export interface DetectedImageFormat {
+    ext: 'png' | 'jpg' | 'webp' | 'gif';
+    mime: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+}
+
+/**
+ * Strictly identifies image format from binary magic bytes only.
+ * Explicitly rejects SVG, HTML, PDF, BMP, WMF/EMF, and arbitrary files.
+ */
+export function detectImageFormat(bytes: Uint8Array): DetectedImageFormat | null {
+    if (bytes.byteLength < 12) return null;
+
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (
+        bytes[0] === 0x89 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x4e &&
+        bytes[3] === 0x47 &&
+        bytes[4] === 0x0d &&
+        bytes[5] === 0x0a &&
+        bytes[6] === 0x1a &&
+        bytes[7] === 0x0a
+    ) {
+        return { ext: 'png', mime: 'image/png' };
+    }
+
+    // JPEG: FF D8 FF
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+        return { ext: 'jpg', mime: 'image/jpeg' };
+    }
+
+    // GIF: GIF87a or GIF89a
+    if (
+        bytes[0] === 0x47 &&
+        bytes[1] === 0x49 &&
+        bytes[2] === 0x46 &&
+        bytes[3] === 0x38 &&
+        (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+        bytes[5] === 0x61
+    ) {
+        return { ext: 'gif', mime: 'image/gif' };
+    }
+
+    // WebP: RIFF <size> WEBP
+    if (
+        bytes[0] === 0x52 &&
+        bytes[1] === 0x49 &&
+        bytes[2] === 0x46 &&
+        bytes[3] === 0x46 &&
+        bytes[8] === 0x57 &&
+        bytes[9] === 0x45 &&
+        bytes[10] === 0x42 &&
+        bytes[11] === 0x50
+    ) {
+        return { ext: 'webp', mime: 'image/webp' };
+    }
+
+    return null;
+}
+
+const EXT_TO_MIME: Record<string, string> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+};
+
+const SAFE_BUCKET_RE = /^[0-9a-f]{16}$/;
+const SAFE_FILENAME_RE = /^[0-9a-f]{32}\.(?:png|jpg|webp|gif)$/;
+
+export function computeUserMediaBucket(userId: string): string {
+    return crypto.createHash('sha256').update(`qs-media-bucket:${userId}`).digest('hex').slice(0, 16);
+}
+
+function inspectBucketUsage(bucketDir: string): { count: number; totalBytes: number } {
+    if (!fs.existsSync(bucketDir)) return { count: 0, totalBytes: 0 };
+    let count = 0;
+    let totalBytes = 0;
+    for (const entry of fs.readdirSync(bucketDir, { withFileTypes: true })) {
+        if (!entry.isFile() || entry.name.startsWith('.')) continue;
+        try {
+            const st = fs.statSync(path.join(bucketDir, entry.name));
+            count += 1;
+            totalBytes += st.size;
+        } catch {
+            // ignore concurrent delete/rename
+        }
+    }
+    return { count, totalBytes };
+}
+
+export function createMediaRouter(): Hono<AppEnv> {
+    const router = new Hono<AppEnv>();
+
+    router.post('/upload', requireAuth, async (c) => {
+        const authUser = c.get('authUser')!;
+        const config = c.get('config');
+
+        const rl = checkRateLimit(
+            `media_upload:${authUser.id}`,
+            UPLOAD_RATE_LIMIT_MAX,
+            UPLOAD_RATE_LIMIT_WINDOW_SEC
+        );
+        if (!rl.ok) {
+            return c.json(
+                { error: `上传过于频繁，请 ${rl.retryAfter} 秒后再试` },
+                429
+            );
+        }
+
+        const clHeader = c.req.header('content-length');
+        if (clHeader) {
+            const cl = Number(clHeader);
+            if (Number.isFinite(cl) && cl > MAX_MULTIPART_CONTENT_LENGTH) {
+                return c.json({ error: '图片体积超过 5MB 上限' }, 413);
+            }
+        }
+
+        let form: FormData;
+        try {
+            form = await c.req.formData();
+        } catch {
+            return c.json({ error: '请使用 multipart/form-data 上传图片文件' }, 400);
+        }
+
+        const fileEntry = form.get('file');
+        if (!fileEntry || typeof fileEntry === 'string') {
+            return c.json({ error: '缺少图片文件字段 (file)' }, 400);
+        }
+
+        if (fileEntry.size <= 0) {
+            return c.json({ error: '图片文件为空' }, 400);
+        }
+        if (fileEntry.size > MAX_MEDIA_BYTES) {
+            return c.json({ error: '图片体积超过 5MB 上限' }, 413);
+        }
+
+        const bytes = new Uint8Array(await fileEntry.arrayBuffer());
+        if (bytes.byteLength <= 0) {
+            return c.json({ error: '图片文件为空' }, 400);
+        }
+        if (bytes.byteLength > MAX_MEDIA_BYTES) {
+            return c.json({ error: '图片体积超过 5MB 上限' }, 413);
+        }
+
+        const fmt = detectImageFormat(bytes);
+        if (!fmt) {
+            return c.json(
+                { error: '仅支持 PNG、JPEG、WebP 或 GIF 格式图片（不支持 SVG 等格式）' },
+                400
+            );
+        }
+
+        const bucket = computeUserMediaBucket(authUser.id);
+        const contentHash = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 32);
+        const filename = `${contentHash}.${fmt.ext}`;
+        const url = `/media/u/${bucket}/${filename}`;
+
+        const mediaRoot = path.resolve(config.mediaDir);
+        const userRoot = path.join(mediaRoot, 'u');
+        const bucketDir = path.join(userRoot, bucket);
+        const targetPath = path.join(bucketDir, filename);
+
+        // Ensure resolved target stays strictly inside mediaRoot/u
+        if (!targetPath.startsWith(userRoot + path.sep)) {
+            return c.json({ error: '非法的存储路径' }, 400);
+        }
+
+        try {
+            if (fs.existsSync(targetPath)) {
+                const st = fs.statSync(targetPath);
+                if (st.isFile() && st.size > 0) {
+                    return c.json({
+                        ok: true,
+                        url,
+                        mime: fmt.mime,
+                        size: st.size,
+                        deduplicated: true,
+                    });
+                }
+            }
+
+            fs.mkdirSync(bucketDir, { recursive: true, mode: 0o755 });
+            try {
+                fs.chmodSync(mediaRoot, 0o755);
+                fs.chmodSync(userRoot, 0o755);
+                fs.chmodSync(bucketDir, 0o755);
+            } catch {
+                // chmod may be a no-op on Windows
+            }
+
+            const usage = inspectBucketUsage(bucketDir);
+            if (usage.count >= MAX_FILES_PER_USER) {
+                return c.json({ error: `单个账号最多上传 ${MAX_FILES_PER_USER} 张图片` }, 413);
+            }
+            if (usage.totalBytes + bytes.byteLength > MAX_BYTES_PER_USER) {
+                return c.json({ error: '单账号图片存储空间已达 200MB 上限' }, 413);
+            }
+
+            const tmpPath = path.join(
+                bucketDir,
+                `.tmp-${contentHash}-${crypto.randomBytes(6).toString('hex')}`
+            );
+            fs.writeFileSync(tmpPath, bytes, { mode: 0o644 });
+            try {
+                fs.chmodSync(tmpPath, 0o644);
+            } catch {
+                // ignore on Windows
+            }
+            fs.renameSync(tmpPath, targetPath);
+
+            return c.json({
+                ok: true,
+                url,
+                mime: fmt.mime,
+                size: bytes.byteLength,
+                deduplicated: false,
+            });
+        } catch (err) {
+            console.error('[Media Upload Error]', err);
+            return c.json({ error: '图片保存失败，请稍后重试' }, 500);
+        }
+    });
+
+    return router;
+}
+
+/**
+ * Fallback static route for `/media/u/:bucket/:filename` used in local dev and smoke tests.
+ * In production (Option A), Nginx intercepts `location ^~ /media/u/` directly from disk.
+ */
+export function createMediaStaticFallbackRouter(): Hono<AppEnv> {
+    const router = new Hono<AppEnv>();
+
+    router.get('/u/:bucket/:filename', (c) => {
+        const bucket = c.req.param('bucket');
+        const filename = c.req.param('filename');
+        if (!SAFE_BUCKET_RE.test(bucket) || !SAFE_FILENAME_RE.test(filename)) {
+            return c.json({ error: 'Not Found' }, 404);
+        }
+
+        const config = c.get('config');
+        const userRoot = path.resolve(config.mediaDir, 'u');
+        const targetPath = path.resolve(userRoot, bucket, filename);
+        if (!targetPath.startsWith(userRoot + path.sep)) {
+            return c.json({ error: 'Not Found' }, 404);
+        }
+
+        try {
+            const st = fs.statSync(targetPath);
+            if (!st.isFile()) return c.json({ error: 'Not Found' }, 404);
+            const data = fs.readFileSync(targetPath);
+            const ext = path.extname(filename).toLowerCase();
+            return new Response(data, {
+                status: 200,
+                headers: {
+                    'Content-Type': EXT_TO_MIME[ext] || 'application/octet-stream',
+                    'Cache-Control': 'public, max-age=31536000, immutable',
+                    'X-Content-Type-Options': 'nosniff',
+                },
+            });
+        } catch {
+            return c.json({ error: 'Not Found' }, 404);
+        }
+    });
+
+    return router;
+}

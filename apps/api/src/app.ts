@@ -9,6 +9,7 @@ import { createLabSyncRouter } from './routes/lab-sync.js';
 import { createLegacyCompatRouter } from './routes/legacy-compat.js';
 import { createAdminRouter } from './routes/admin.js';
 import { createOpsRouter } from './routes/ops.js';
+import { createMediaRouter, createMediaStaticFallbackRouter } from './routes/media.js';
 import type { AppEnv } from './types.js';
 
 export function createApp({ db, config }: { db: Database.Database; config: AppConfig }): Hono<AppEnv> {
@@ -33,6 +34,8 @@ export function createApp({ db, config }: { db: Database.Database; config: AppCo
     });
 
     app.route('/api/auth', createAuthRouter());
+    app.route('/api/media', createMediaRouter());
+    app.route('/media', createMediaStaticFallbackRouter());
     app.route('/api/sync', createSyncV2Router());
     app.route('/api/lab/sync', createLabSyncRouter());
     app.route('/api/admin/server-ops', createOpsRouter());

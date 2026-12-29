@@ -273,7 +273,41 @@ export function sanitizeTableHTML(html: string): string {
   return `<table>${clean(root)}</table>`;
 }
 
-export const SAFE_IMG_URL_RE = /^(https:\/\/|data:image\/(?:png|jpe?g|gif|webp);base64,)/i;
+export const SAFE_IMG_URL_RE =
+  /^(?:https:\/\/|\/media\/(?!.*(?:\.\.|\\))[\w\-./]+\.(?:png|jpe?g|gif|webp)$|data:image\/(?:png|jpe?g|gif|webp);base64,)/i;
+
+export function allocateNextMediaKey(
+  media: MediaItem[] | undefined,
+  prefix: '图' | '表' = '图',
+): string {
+  let maxNum = 0;
+  if (Array.isArray(media)) {
+    const rx = new RegExp(`^${prefix}(\\d+)$`);
+    for (const item of media) {
+      if (!item || typeof item.key !== 'string') continue;
+      const m = item.key.trim().match(rx);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    }
+  }
+  return `${prefix}${maxNum + 1}`;
+}
+
+export function stripMediaPlaceholder(text: string, key: string): string {
+  const m = key.trim().match(/^(图|表)(\d+)$/);
+  if (!m) return text;
+  const [, kind, num] = m;
+  const aliases = kind === '图' ? '(?:图|fig|figure|image|img)' : '(?:表|table)';
+  const rx = new RegExp(`[ \\t]*\\[${aliases}\\s*${num}\\][ \\t]*`, 'gi');
+  return text.replace(rx, (match, offset: number, full: string) => {
+    const before = offset > 0 ? full[offset - 1] : '';
+    const after = offset + match.length < full.length ? full[offset + match.length] : '';
+    if (before === '\n' && after === '\n') return '';
+    return '';
+  }).replace(/\n{3,}/g, '\n\n');
+}
 
 export type MediaSegment =
   | { kind: 'text'; text: string }

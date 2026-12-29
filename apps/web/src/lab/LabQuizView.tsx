@@ -764,7 +764,9 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                     </span>
                   </div>
                   {it.question.d && (
-                    <p className="text-xs text-ink-muted leading-relaxed whitespace-pre-wrap">{it.question.d}</p>
+                    <div className="text-xs text-ink-muted leading-relaxed">
+                      <MediaContent text={it.question.d} media={it.question.media} compact />
+                    </div>
                   )}
                 </div>
               ))}
@@ -1107,7 +1109,9 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                       >
                         {displayLetter}
                       </span>
-                      <span className="text-sm text-ink leading-relaxed pt-0.5 flex-1">{optText}</span>
+                      <span className="text-sm text-ink leading-relaxed pt-0.5 flex-1">
+                        <MediaContent text={optText} media={q.media} compact />
+                      </span>
                     </button>
                   );
                 })}
@@ -1252,7 +1256,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                   <div className="p-3.5 rounded-xl bg-surface-muted/70 border border-line space-y-1.5">
                     <div className="text-xs font-semibold text-accent">{bi('参考答案', 'Reference Answer')}</div>
                     <div className="text-[15px] font-medium text-ink leading-relaxed whitespace-pre-wrap">
-                      {q.a}
+                      <MediaContent text={q.a} media={q.media} />
                     </div>
                   </div>
 
@@ -1426,7 +1430,11 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                 </div>
               )}
 
-              {q.d && <p className="text-sm text-ink leading-relaxed whitespace-pre-wrap pt-1">{q.d}</p>}
+              {q.d && (
+                <div className="text-sm text-ink leading-relaxed pt-1">
+                  <MediaContent text={q.d} media={q.media} />
+                </div>
+              )}
             </Card>
           )}
 
