@@ -3,6 +3,7 @@ import { CheckCircle2 } from 'lucide-react';
 import { formatFillAnswerDisplay } from '@qs/shared';
 import type { LocalQuestion } from '@/db';
 import { useBi } from '@/i18n/useBi';
+import { getUnreferencedMedia } from '@/lib/text';
 import { MediaContent } from '@/components/ui/MediaContent';
 
 interface QuestionPreviewBlockProps {
@@ -22,7 +23,11 @@ export const QuestionPreviewBlock: React.FC<QuestionPreviewBlockProps> = ({
   return (
     <div className="space-y-2.5">
       <div className={`${compact ? 'text-xs sm:text-sm' : 'text-sm'} font-bold text-ink leading-relaxed`}>
-        <MediaContent text={question.q} media={question.media} />
+        <MediaContent
+          text={question.q}
+          media={question.media}
+          extraMedia={getUnreferencedMedia(question)}
+        />
       </div>
 
       {(question.type === 'mcq' || question.type === 'multi') && question.o.length > 0 && (

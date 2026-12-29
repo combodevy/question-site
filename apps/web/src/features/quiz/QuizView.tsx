@@ -27,6 +27,7 @@ import { useQuizStore } from '@/store/useQuizStore';
 import { useUiStore } from '@/store/useUiStore';
 import { getSyncEngine } from '@/sync/engine';
 import { findNextUnansweredIndex, shouldIgnoreQuizKeydown } from '@/lib/keyboard';
+import { getUnreferencedMedia } from '@/lib/text';
 import { useBi } from '@/i18n/useBi';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -537,7 +538,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
               {wrongItems.map(({ item, state }) => (
                 <div key={item.id} className="py-3 first:pt-0 last:pb-0 space-y-1">
                   <div className="text-sm font-bold text-ink">
-                    <MediaContent text={item.q} media={item.media} />
+                    <MediaContent text={item.q} media={item.media} extraMedia={getUnreferencedMedia(item)} />
                   </div>
                   <div className="flex flex-wrap items-center gap-3 text-xs">
                     <span className="text-red-600 dark:text-red-400">
@@ -704,7 +705,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 className="flex-1 overflow-y-auto custom-scroll font-serif leading-relaxed whitespace-pre-wrap text-ink pr-1"
                 style={{ fontSize: `${psgFontSize}px` }}
               >
-                {q.psg}
+                <MediaContent text={q.psg} media={q.media} />
               </div>
             </Card>
           </>
@@ -718,7 +719,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
             </div>
 
             <div className="text-base sm:text-[17px] font-bold text-ink leading-relaxed">
-              <MediaContent text={q.q} media={q.media} />
+              <MediaContent text={q.q} media={q.media} extraMedia={getUnreferencedMedia(q)} />
             </div>
           </Card>
 
@@ -1080,7 +1081,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
             className="flex-1 overflow-y-auto p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] font-serif leading-relaxed whitespace-pre-wrap text-ink"
             style={{ fontSize: `${psgFontSize}px` }}
           >
-            {q.psg}
+            <MediaContent text={q.psg} media={q.media} />
           </div>
         </div>
       )}

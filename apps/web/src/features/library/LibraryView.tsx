@@ -35,7 +35,7 @@ import { useQuizStore } from '@/store/useQuizStore';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { isEditableEventTarget } from '@/lib/sidebar';
-import { matchesSearchQuery, naturalCompare } from '@/lib/text';
+import { getUnreferencedMedia, matchesSearchQuery, naturalCompare } from '@/lib/text';
 import {
   applyDragSelectionLive,
   applyRangeToBase,
@@ -2006,7 +2006,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
                         {/* Question Stem */}
                         <div className="text-[14.5px] font-semibold text-ink leading-snug">
-                          <MediaContent text={q.q} media={q.media} highlightQuery={query} />
+                          <MediaContent
+                            text={q.q}
+                            media={q.media}
+                            extraMedia={getUnreferencedMedia(q)}
+                            highlightQuery={query}
+                          />
                         </div>
 
                         {/* Compact High-Contrast Options (Correct options filled in soft green!) */}

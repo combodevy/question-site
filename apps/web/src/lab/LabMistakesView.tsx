@@ -18,12 +18,13 @@ import { useLabQuizStore } from '@/lab/useLabQuizStore';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
-import { matchesSearchQuery, naturalCompare } from '@/lib/text';
+import { getUnreferencedMedia, matchesSearchQuery, naturalCompare } from '@/lib/text';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { MediaContent } from '@/components/ui/MediaContent';
 import { QuestionPreviewBlock } from '@/components/ui/QuestionPreviewBlock';
 
 interface LabMistakesViewProps {
@@ -309,7 +310,9 @@ export const LabMistakesView: React.FC<LabMistakesViewProps> = ({ data, stats })
                     <QuestionPreviewBlock question={q} showExplanation />
                   </div>
                 ) : (
-                  <div className="text-sm font-bold text-ink leading-relaxed">{q.q}</div>
+                  <div className="text-sm font-bold text-ink leading-relaxed">
+                    <MediaContent text={q.q} media={q.media} extraMedia={getUnreferencedMedia(q)} />
+                  </div>
                 )}
               </Card>
             );

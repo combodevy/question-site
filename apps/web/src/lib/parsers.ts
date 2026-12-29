@@ -12,6 +12,7 @@ import {
 import {
   allocateNextMediaKey,
   escapeHtml,
+  getUnreferencedMedia,
   naturalCompare,
   normalizeQuestionText,
   parseMediaSegments,
@@ -249,6 +250,7 @@ export interface SanitizeStats {
   ignored: number;
   autoFixed: number;
   invalidItems: InvalidImportItem[];
+  missingMediaNames?: string[];
 }
 
 export interface SanitizedImportResult {
@@ -284,6 +286,25 @@ export interface SanitizeBankOptions {
   uploadedMediaByName?: Record<string, string>;
 }
 
+const LOCAL_IMG_FILENAME_RE = /\.(?:png|jpe?g|webp|gif)$/i;
+const MARKDOWN_IMG_RE = /!\[([^\]\r\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g;
+
+function extractLocalImageFilename(rawSrc: string): string | null {
+  const clean = rawSrc.trim();
+  if (!clean) return null;
+  if (/^(?:https?:\/\/|data:|blob:|\/media\/|javascript:)/i.test(clean)) return null;
+  const normalized = clean.replace(/\\/g, '/').replace(/^\.\//, '');
+  const base = (normalized.split('/').pop() || normalized).trim();
+  let decoded = base;
+  try {
+    decoded = decodeURIComponent(base);
+  } catch {
+    // keep raw base
+  }
+  if (!decoded || !LOCAL_IMG_FILENAME_RE.test(decoded)) return null;
+  return decoded;
+}
+
 function resolveUploadedMediaSrc(
   rawSrc: string,
   uploadedMediaByName?: Record<string, string>,
@@ -294,12 +315,41 @@ function resolveUploadedMediaSrc(
 
   const normalized = clean.replace(/\\/g, '/').replace(/^\.\//, '');
   const base = normalized.split('/').pop() || normalized;
-  const candidates = [clean, clean.toLowerCase(), normalized, normalized.toLowerCase(), base, base.toLowerCase()];
+  let decodedNorm = normalized;
+  let decodedBase = base;
+  try {
+    decodedNorm = decodeURIComponent(normalized);
+    decodedBase = decodeURIComponent(base);
+  } catch {
+    // ignore malformed percent encoding
+  }
+  const candidates = [
+    clean,
+    clean.toLowerCase(),
+    normalized,
+    normalized.toLowerCase(),
+    base,
+    base.toLowerCase(),
+    decodedNorm,
+    decodedNorm.toLowerCase(),
+    decodedBase,
+    decodedBase.toLowerCase(),
+  ];
   for (const key of candidates) {
     const hit = uploadedMediaByName[key];
     if (hit && SAFE_IMG_URL_RE.test(hit)) return hit;
   }
   return clean;
+}
+
+function canonicalizeImportedMediaKey(rawKey: string, isTable: boolean): string {
+  const trimmed = rawKey.trim();
+  if (!trimmed) return '';
+  const m = trimmed.match(/^(图|表|fig|figure|image|img|table)\s*(\d+)$/i);
+  if (m) {
+    return `${isTable ? '表' : '图'}${m[2]}`;
+  }
+  return trimmed;
 }
 
 export function sanitizeImportedBank(
@@ -313,6 +363,7 @@ export function sanitizeImportedBank(
   const flat: Question[] = [];
   const seenIds = new Set<string>();
   const invalidItems: InvalidImportItem[] = [];
+  const missingMediaSet = new Set<string>();
   let fixedIds = 0;
   let ignored = 0;
   let autoFixed = 0;
@@ -676,43 +727,129 @@ export function sanitizeImportedBank(
           chap,
           d: String(copy.d ?? ''),
         };
+        if (typeof copy.psg === 'string' && copy.psg) qObj.psg = copy.psg;
+
+        const validMedia: MediaItem[] = [];
+        const addResolvedImage = (
+          rawSrc: string,
+          preferredKey?: string,
+          alt?: string,
+        ): string | null => {
+          const resolvedSrc = resolveUploadedMediaSrc(
+            rawSrc,
+            sanitizeOpts?.uploadedMediaByName,
+          );
+          if (SAFE_IMG_URL_RE.test(resolvedSrc) && resolvedSrc.length <= 500000) {
+            const existing = validMedia.find(
+              (item) => item.type !== 'table' && item.src === resolvedSrc,
+            );
+            if (existing && !preferredKey) {
+              return existing.key;
+            }
+            const key =
+              (preferredKey && canonicalizeImportedMediaKey(preferredKey, false)) ||
+              allocateNextMediaKey(validMedia, '图');
+            validMedia.push({
+              type: 'img',
+              key,
+              src: resolvedSrc,
+              ...(alt && alt.trim() ? { alt: alt.trim() } : {}),
+            });
+            return key;
+          }
+          const missingName = extractLocalImageFilename(rawSrc);
+          if (missingName) missingMediaSet.add(missingName);
+          return null;
+        };
 
         if (Array.isArray(copy.media)) {
-          const validMedia: MediaItem[] = [];
           for (const m of copy.media) {
             if (!m || typeof m !== 'object') continue;
             const mr = m as Record<string, unknown>;
-            if (typeof mr.key !== 'string' || !mr.key.trim()) continue;
+            const rawKey = typeof mr.key === 'string' ? mr.key.trim() : '';
             const mt = mr.type || 'img';
             if (mt === 'table') {
-              if (typeof mr.html === 'string' && /<table[\s>]/i.test(mr.html) && mr.html.length <= 50000) {
+              if (
+                rawKey &&
+                typeof mr.html === 'string' &&
+                /<table[\s>]/i.test(mr.html) &&
+                mr.html.length <= 50000
+              ) {
                 validMedia.push({
                   type: 'table',
-                  key: mr.key.trim(),
+                  key: canonicalizeImportedMediaKey(rawKey, true) || rawKey,
                   html: mr.html,
                   ...(typeof mr.caption === 'string' && mr.caption ? { caption: mr.caption } : {}),
                 });
               }
               continue;
             }
-            if (typeof mr.src === 'string') {
-              const resolvedSrc = resolveUploadedMediaSrc(
-                mr.src,
-                sanitizeOpts?.uploadedMediaByName,
+            const srcStr =
+              typeof mr.src === 'string'
+                ? mr.src
+                : typeof mr.url === 'string'
+                  ? mr.url
+                  : '';
+            if (srcStr) {
+              addResolvedImage(
+                srcStr,
+                rawKey || undefined,
+                typeof mr.alt === 'string' ? mr.alt : undefined,
               );
-              if (SAFE_IMG_URL_RE.test(resolvedSrc) && resolvedSrc.length <= 500000) {
-                validMedia.push({
-                  type: 'img',
-                  key: mr.key.trim(),
-                  src: resolvedSrc,
-                  ...(typeof mr.alt === 'string' && mr.alt ? { alt: mr.alt } : {}),
-                });
-              }
             }
           }
-          if (validMedia.length > 0) qObj.media = validMedia;
         }
-        if (typeof copy.psg === 'string' && copy.psg) qObj.psg = copy.psg;
+
+        // Normalize common AI shorthand image fields (image/img/picture/pic/images/imgs/pictures)
+        const shorthandEntries: unknown[] = [];
+        for (const field of ['image', 'img', 'picture', 'pic']) {
+          if (copy[field] != null) shorthandEntries.push(copy[field]);
+        }
+        for (const field of ['images', 'imgs', 'pictures']) {
+          if (Array.isArray(copy[field])) shorthandEntries.push(...(copy[field] as unknown[]));
+        }
+        for (const entry of shorthandEntries) {
+          if (typeof entry === 'string' && entry.trim()) {
+            const addedKey = addResolvedImage(entry);
+            if (addedKey) autoFixed++;
+          } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+            const er = entry as Record<string, unknown>;
+            const s =
+              typeof er.src === 'string'
+                ? er.src
+                : typeof er.url === 'string'
+                  ? er.url
+                  : '';
+            if (s.trim()) {
+              const addedKey = addResolvedImage(
+                s,
+                typeof er.key === 'string' ? er.key : undefined,
+                typeof er.alt === 'string' ? er.alt : undefined,
+              );
+              if (addedKey) autoFixed++;
+            }
+          }
+        }
+
+        // Extract inline Markdown images ![alt](src) in stem, options, answer, explanation, and passage
+        const extractMarkdownImages = (txt: string): string => {
+          if (!txt || !txt.includes('![')) return txt;
+          const rx = new RegExp(MARKDOWN_IMG_RE.source, 'g');
+          return txt.replace(rx, (full, alt: string, rawSrc: string) => {
+            const key = addResolvedImage(rawSrc, undefined, alt);
+            if (!key) return full;
+            autoFixed++;
+            return `[${key}]`;
+          });
+        };
+
+        qObj.q = extractMarkdownImages(qObj.q);
+        qObj.o = qObj.o.map((optStr) => extractMarkdownImages(optStr));
+        qObj.a = extractMarkdownImages(qObj.a);
+        qObj.d = extractMarkdownImages(qObj.d);
+        if (qObj.psg) qObj.psg = extractMarkdownImages(qObj.psg);
+
+        if (validMedia.length > 0) qObj.media = validMedia;
         if (typeof copy._editedAt === 'number' && Number.isFinite(copy._editedAt)) {
           qObj._editedAt = copy._editedAt;
         }
@@ -744,7 +881,13 @@ export function sanitizeImportedBank(
   return {
     questions: flat,
     grouped,
-    stats: { fixedIds, ignored, autoFixed, invalidItems },
+    stats: {
+      fixedIds,
+      ignored,
+      autoFixed,
+      invalidItems,
+      ...(missingMediaSet.size > 0 ? { missingMediaNames: Array.from(missingMediaSet) } : {}),
+    },
   };
 }
 
@@ -827,6 +970,7 @@ export function parsePlainTextQuestions(
   rawText: string,
   defaultSub = '导入题目',
   defaultChap = '文本解析',
+  sanitizeOpts?: SanitizeBankOptions,
 ): SanitizedImportResult {
   const normalized = String(rawText ?? '').replace(/\r/g, '');
   const lines = normalized.split('\n');
@@ -957,7 +1101,7 @@ export function parsePlainTextQuestions(
     });
   }
 
-  return sanitizeImportedBank(parsedItems, defaultSub, defaultChap);
+  return sanitizeImportedBank(parsedItems, defaultSub, defaultChap, sanitizeOpts);
 }
 
 export interface ExtractedDocxImage {
@@ -1246,7 +1390,11 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
   }
   const text = await file.text();
   const trimmed = text.trim();
-  if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('```')) {
+  if (
+    trimmed.startsWith('{') ||
+    trimmed.startsWith('[') ||
+    /^```(?:json)?\s*\r?\n\s*[\{\[]/i.test(trimmed)
+  ) {
     return { kind: 'json', text };
   }
   return { kind: 'text', text };
@@ -1361,24 +1509,16 @@ export function openPrintableSheet(
       parts.push(`<h3>${escapeHtml(chap)} <span>(${arr.length})</span></h3>`);
       for (const q of arr) {
         n++;
-        const allFieldText = [q.q, ...(q.o || []), q.a, q.d || ''].join('\n');
-        const referencedKeys = new Set<string>();
-        for (const seg of parseMediaSegments(allFieldText, q.media)) {
-          if (seg.kind !== 'text') referencedKeys.add(seg.key);
-        }
         // Only append unreferenced legacy media below stem; explanation-only images stay inside explanation
-        const legacyMediaHtml = Array.isArray(q.media)
-          ? q.media
-              .filter((m) => !referencedKeys.has(m.key))
-              .map((m) =>
-                m.type === 'table'
-                  ? `<div class="media-table">${sanitizeTableHTML(m.html)}</div>`
-                  : SAFE_IMG_URL_RE.test(m.src)
-                    ? `<div><img class="media-img" src="${escapeHtml(m.src)}" alt="${escapeHtml(m.alt || m.key)}"></div>`
-                    : '',
-              )
-              .join('')
-          : '';
+        const legacyMediaHtml = getUnreferencedMedia(q)
+          .map((m) =>
+            m.type === 'table'
+              ? `<div class="media-table">${sanitizeTableHTML(m.html)}</div>`
+              : SAFE_IMG_URL_RE.test(m.src)
+                ? `<div><img class="media-img" src="${escapeHtml(m.src)}" alt="${escapeHtml(m.alt || m.key)}"></div>`
+                : '',
+          )
+          .join('');
         const stemHtml = renderInlineMediaHtml(q.q, q.media);
         const optsHtml =
           q.type === 'mcq' || q.type === 'multi'

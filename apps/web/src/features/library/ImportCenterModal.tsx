@@ -29,7 +29,12 @@ import {
   type SanitizeStats,
 } from '@/lib/parsers';
 import { uploadMediaBatch, uploadMediaImage } from '@/lib/mediaUpload';
-import { allocateNextMediaKey, isChapterListOutOfOrder, naturalCompare } from '@/lib/text';
+import {
+  allocateNextMediaKey,
+  getUnreferencedMedia,
+  isChapterListOutOfOrder,
+  naturalCompare,
+} from '@/lib/text';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 import { getSyncEngine } from '@/sync/engine';
 import { useQuizStore } from '@/store/useQuizStore';
@@ -150,15 +155,24 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
         text,
         defaultSub.trim() || '导入题目',
         defaultChap.trim() || '文本解析',
+        uploadedList.length > 0 ? { uploadedMediaByName: buildUploadedMap(uploadedList) } : undefined,
       );
       if (extractedImages.length > 0) {
         const bound = bindExtractedImagesToQuestions(res.questions, extractedImages);
         pendingBlobsRef.current = bound.pendingBlobBySrc;
-        setPreviewImageCount(bound.boundImageCount);
+        const totalImgs = bound.questions.reduce(
+          (acc, q) => acc + (Array.isArray(q.media) ? q.media.filter((m) => m.type !== 'table').length : 0),
+          0,
+        );
+        setPreviewImageCount(totalImgs);
         setPreviewQs(bound.questions);
       } else {
         pendingBlobsRef.current = new Map();
-        setPreviewImageCount(0);
+        const totalImgs = res.questions.reduce(
+          (acc, q) => acc + (Array.isArray(q.media) ? q.media.filter((m) => m.type !== 'table').length : 0),
+          0,
+        );
+        setPreviewImageCount(totalImgs);
         setPreviewQs(res.questions);
       }
       setStats(res.stats);
@@ -257,9 +271,16 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     let latestUploaded = sessionUploadedImages;
     if (imgFiles.length > 0) {
       latestUploaded = await uploadImagesToServer(imgFiles);
-      // If a JSON/text bank is already loaded with no new doc file, re-parse to auto-bind newly uploaded filenames
-      if (docFiles.length === 0 && rawText.trim() && parseKind === 'json') {
-        processInput(rawText, 'json', sourceLabel || bi('粘贴内容', 'Pasted input'), inputRevision, docxImages, latestUploaded);
+      // If a JSON/TXT/Markdown bank is already loaded with no new doc file, re-parse to auto-bind newly uploaded filenames
+      if (docFiles.length === 0 && rawText.trim()) {
+        processInput(
+          rawText,
+          parseKind,
+          sourceLabel || bi('粘贴内容', 'Pasted input'),
+          inputRevision,
+          docxImages,
+          latestUploaded,
+        );
       }
     }
 
@@ -530,7 +551,7 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
       closeOnBackdrop={false}
       closeOnEsc={false}
       title={bi('题库导入中心', 'Import Center')}
-      subtitle={bi('支持 JSON、纯文本、Word (.docx 自动抽图) 与 PDF 解析导入，写入本地并自动云同步', 'JSON, TXT, Word (.docx with auto image extraction) and PDF parsing')}
+      subtitle={bi('支持 JSON、纯文本/Markdown、Word (.docx 自动抽图) 与 PDF 解析导入，配图直接保存在本服务器并同步到刷题页', 'JSON, TXT/Markdown, Word (.docx with auto image extraction) and PDF parsing')}
       size="lg"
       footer={
         <div className="w-full flex flex-wrap items-center justify-between gap-2">
@@ -648,7 +669,7 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
           <input
             ref={fileRef}
             type="file"
-            accept=".json,.txt,.docx,.pdf,image/png,image/jpeg,image/webp,image/gif"
+            accept=".json,.txt,.md,.docx,.pdf,image/png,image/jpeg,image/webp,image/gif"
             multiple
             className="hidden"
             onChange={(e) => {
@@ -686,8 +707,8 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
               {sourceLabel
                 ? bi(`已加载：${sourceLabel}`, `Loaded: ${sourceLabel}`)
                 : bi(
-                    '拖拽 .json / .txt / .docx / .pdf 或题目图片到这里（支持与 JSON 一起拖入）',
-                    'Drop .json / .txt / .docx / .pdf or question images here',
+                    '拖拽 .json / .txt / .md / .docx / .pdf 或题目图片到这里（支持与题库文件一起拖入）',
+                    'Drop .json / .txt / .md / .docx / .pdf or question images here',
                   )}
             </div>
             <div className="text-[11px] text-ink-muted">
@@ -907,6 +928,36 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
               )}
             </div>
 
+            {stats?.missingMediaNames && stats.missingMediaNames.length > 0 && (
+              <div
+                data-testid="import-missing-media-banner"
+                className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200"
+              >
+                <div className="space-y-0.5 min-w-0 flex-1">
+                  <div className="font-semibold">
+                    {bi(
+                      `检测到 ${stats.missingMediaNames.length} 张待上传到本地服务器的配图文件`,
+                      `${stats.missingMediaNames.length} local image file(s) need to be uploaded to server`,
+                    )}
+                  </div>
+                  <div className="text-[11px] opacity-90 break-all">
+                    {stats.missingMediaNames.slice(0, 8).join('、')}
+                    {stats.missingMediaNames.length > 8 ? ` 等共 ${stats.missingMediaNames.length} 张` : ''}
+                    {bi('，上传后将自动存入本服务器并绑定到对应题目', ', upload to save on server and auto-bind')}
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={busy && Boolean(uploadProgress)}
+                  onClick={() => imgUploadRef.current?.click()}
+                >
+                  <ImagePlus className="w-3.5 h-3.5 text-accent" />
+                  {bi('立即上传这些图片', 'Upload Missing Images')}
+                </Button>
+              </div>
+            )}
+
             {skippedDocxImages > 0 && (
               <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200">
                 {bi(
@@ -997,9 +1048,14 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
                     </div>
                   </div>
                   <div className="text-ink font-bold">
-                    <MediaContent text={q.q} media={q.media} compact />
+                    <MediaContent
+                      text={q.q}
+                      media={q.media}
+                      extraMedia={getUnreferencedMedia(q)}
+                      compact
+                    />
                   </div>
-                  {q.d && q.media && q.media.length > 0 && /\[(图|表|fig|figure|image|img|table)\s*\d+\]/i.test(q.d) && (
+                  {q.d && q.media && q.media.length > 0 && /[\[【](图|表|fig|figure|image|img|table)\s*\d+[\]】]/i.test(q.d) && (
                     <div className="text-[11px] text-ink-muted pt-1 border-t border-line/50">
                       <span className="font-medium">{bi('解析配图：', 'Explanation: ')}</span>
                       <MediaContent text={q.d} media={q.media} compact />

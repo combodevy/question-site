@@ -276,6 +276,18 @@ export function sanitizeTableHTML(html: string): string {
 export const SAFE_IMG_URL_RE =
   /^(?:https:\/\/|\/media\/(?!.*(?:\.\.|\\))[\w\-./]+\.(?:png|jpe?g|gif|webp)$|data:image\/(?:png|jpe?g|gif|webp);base64,)/i;
 
+export function normalizeMediaKey(raw: string): string {
+  const clean = String(raw ?? '').trim();
+  if (!clean) return '';
+  const m = clean.match(/^(图|表|fig|figure|image|img|table)\s*(\d+)$/i);
+  if (m) {
+    const prefix = m[1].toLowerCase();
+    const kind = prefix === '表' || prefix === 'table' ? '表' : '图';
+    return `${kind}${m[2]}`;
+  }
+  return clean.toLowerCase();
+}
+
 export function allocateNextMediaKey(
   media: MediaItem[] | undefined,
   prefix: '图' | '表' = '图',
@@ -285,7 +297,8 @@ export function allocateNextMediaKey(
     const rx = new RegExp(`^${prefix}(\\d+)$`);
     for (const item of media) {
       if (!item || typeof item.key !== 'string') continue;
-      const m = item.key.trim().match(rx);
+      const normalized = normalizeMediaKey(item.key);
+      const m = normalized.match(rx);
       if (m) {
         const n = parseInt(m[1], 10);
         if (Number.isFinite(n) && n > maxNum) maxNum = n;
@@ -296,11 +309,18 @@ export function allocateNextMediaKey(
 }
 
 export function stripMediaPlaceholder(text: string, key: string): string {
-  const m = key.trim().match(/^(图|表)(\d+)$/);
-  if (!m) return text;
-  const [, kind, num] = m;
-  const aliases = kind === '图' ? '(?:图|fig|figure|image|img)' : '(?:表|table)';
-  const rx = new RegExp(`[ \\t]*\\[${aliases}\\s*${num}\\][ \\t]*`, 'gi');
+  const normalized = normalizeMediaKey(key);
+  const m = normalized.match(/^(图|表)(\d+)$/);
+  let rx: RegExp;
+  if (m) {
+    const [, kind, num] = m;
+    const aliases = kind === '图' ? '(?:图|fig|figure|image|img)' : '(?:表|table)';
+    rx = new RegExp(`[ \\t]*[\\[【]${aliases}\\s*${num}[\\]】][ \\t]*`, 'gi');
+  } else {
+    const escaped = key.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!escaped) return text;
+    rx = new RegExp(`[ \\t]*[\\[【]${escaped}[\\]】][ \\t]*`, 'gi');
+  }
   return text.replace(rx, (match, offset: number, full: string) => {
     const before = offset > 0 ? full[offset - 1] : '';
     const after = offset + match.length < full.length ? full[offset + match.length] : '';
@@ -314,32 +334,38 @@ export type MediaSegment =
   | { kind: 'img'; key: string; src: string; alt: string }
   | { kind: 'table'; key: string; html: string; caption?: string };
 
+function buildMediaLookup(media: MediaItem[]): Map<string, MediaItem> {
+  const map = new Map<string, MediaItem>();
+  for (const m of media) {
+    if (!m || typeof m.key !== 'string') continue;
+    const trimmed = m.key.trim();
+    if (!trimmed) continue;
+    map.set(trimmed, m);
+    map.set(trimmed.toLowerCase(), m);
+    const norm = normalizeMediaKey(trimmed);
+    if (norm && !map.has(norm)) map.set(norm, m);
+  }
+  return map;
+}
+
+const MEDIA_PLACEHOLDER_RE = /[\[【]\s*([^\]】\r\n]{1,40})\s*[\]】]/g;
+
 export function parseMediaSegments(text: string, media?: MediaItem[]): MediaSegment[] {
   const str = String(text ?? '');
   if (!Array.isArray(media) || media.length === 0) {
     return str ? [{ kind: 'text', text: str }] : [];
   }
 
-  const map = new Map<string, MediaItem>();
-  for (const m of media) {
-    if (m && typeof m.key === 'string') map.set(m.key, m);
-  }
-
-  const rx = /\[(图|表|fig|figure|table|image|img)\s*(\d+)\]/gi;
+  const map = buildMediaLookup(media);
+  const rx = new RegExp(MEDIA_PLACEHOLDER_RE.source, 'g');
   const segments: MediaSegment[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
   while ((match = rx.exec(str)) !== null) {
-    const kl = match[1].toLowerCase();
-    const kk =
-      kl === '图' || kl === 'image' || kl === 'img' || kl === 'fig' || kl === 'figure'
-        ? '图'
-        : kl === '表' || kl === 'table'
-          ? '表'
-          : kl;
-    const key = kk + match[2];
-    const item = map.get(key);
+    const rawInside = match[1].trim();
+    const normKey = normalizeMediaKey(rawInside);
+    const item = map.get(rawInside) || map.get(rawInside.toLowerCase()) || map.get(normKey);
     if (!item) continue;
 
     if (item.type === 'table') {
@@ -349,7 +375,7 @@ export function parseMediaSegments(text: string, media?: MediaItem[]): MediaSegm
       }
       segments.push({
         kind: 'table',
-        key,
+        key: normKey || item.key,
         html: sanitizeTableHTML(item.html),
         caption: item.caption,
       });
@@ -360,9 +386,9 @@ export function parseMediaSegments(text: string, media?: MediaItem[]): MediaSegm
       }
       segments.push({
         kind: 'img',
-        key,
+        key: normKey || item.key,
         src: item.src,
-        alt: item.alt || key,
+        alt: item.alt || item.key || normKey,
       });
       lastIndex = match.index + match[0].length;
     }
@@ -372,6 +398,46 @@ export function parseMediaSegments(text: string, media?: MediaItem[]): MediaSegm
     segments.push({ kind: 'text', text: str.slice(lastIndex) });
   }
   return segments;
+}
+
+/**
+ * Returns media items attached to a question that are NOT referenced by any placeholder
+ * in q / o / a / d / psg. Used by stem views so images never disappear if an AI or user
+ * omits `[图1]`, while explanation-only images referenced in `d` never leak before answering.
+ */
+export function getUnreferencedMedia(question: {
+  q?: string;
+  o?: string[];
+  a?: string;
+  d?: string;
+  psg?: string;
+  media?: MediaItem[];
+}): MediaItem[] {
+  if (!Array.isArray(question.media) || question.media.length === 0) return [];
+  const combined = [
+    question.q || '',
+    ...(Array.isArray(question.o) ? question.o : []),
+    question.a || '',
+    question.d || '',
+    question.psg || '',
+  ].join('\n');
+
+  const map = buildMediaLookup(question.media);
+  const referenced = new Set<MediaItem>();
+  const rx = new RegExp(MEDIA_PLACEHOLDER_RE.source, 'g');
+  let match: RegExpExecArray | null;
+  while ((match = rx.exec(combined)) !== null) {
+    const rawInside = match[1].trim();
+    const normKey = normalizeMediaKey(rawInside);
+    const hit = map.get(rawInside) || map.get(rawInside.toLowerCase()) || map.get(normKey);
+    if (hit) referenced.add(hit);
+  }
+
+  return question.media.filter((m) => {
+    if (referenced.has(m)) return false;
+    if (m.type === 'table') return typeof m.html === 'string' && m.html.length > 0;
+    return typeof m.src === 'string' && SAFE_IMG_URL_RE.test(m.src);
+  });
 }
 
 export function localDayKey(ts: number | Date): string {

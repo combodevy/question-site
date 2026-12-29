@@ -1,11 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type { MediaItem, Question } from '@qs/shared';
 import {
   SAFE_IMG_URL_RE,
   allocateNextMediaKey,
+  getUnreferencedMedia,
+  normalizeMediaKey,
   parseMediaSegments,
   stripMediaPlaceholder,
 } from '../src/lib/text';
+import { MediaContent } from '../src/components/ui/MediaContent';
 import {
   AI_IMPORT_PROMPT,
   BANK_TEMPLATE_JSON,
@@ -270,5 +275,102 @@ describe('Question media upload, stem/explanation rendering, and Word (.docx) im
 
     expect(dataUrlToBlob(SAMPLE_PNG_DATA_URL)?.type).toBe('image/png');
     expect(dataUrlToBlob('data:image/svg+xml;base64,PHN2Zz4=')).toBeNull();
+  });
+
+  it('normalizes fig1/img1/Chinese brackets 【图1】 and renders unreferenced stem media without leaking explanation images', () => {
+    const serverUrl1 = '/media/u/0123456789abcdef/11111111111111111111111111111111.webp';
+    const serverUrl2 = '/media/u/0123456789abcdef/22222222222222222222222222222222.webp';
+    const serverUrl3 = '/media/u/0123456789abcdef/33333333333333333333333333333333.webp';
+
+    expect(normalizeMediaKey('fig 1')).toBe('图1');
+    expect(normalizeMediaKey('IMG2')).toBe('图2');
+    expect(normalizeMediaKey('Table 3')).toBe('表3');
+
+    const media: MediaItem[] = [
+      { type: 'img', key: 'fig1', src: serverUrl1, alt: '电路图' },
+      { type: 'img', key: '图2', src: serverUrl2, alt: '解析图' },
+      { type: 'img', key: 'circuit', src: serverUrl3, alt: '未写占位符的配图' },
+    ];
+
+    // Chinese brackets 【fig1】 matches key "fig1"
+    const segs = parseMediaSegments('请观察【fig1】回答问题', media);
+    expect(segs.some((s) => s.kind === 'img' && s.src === serverUrl1)).toBe(true);
+
+    // Unreferenced media returns ONLY serverUrl3 (never leaks explanation-only serverUrl2)
+    const unref = getUnreferencedMedia({
+      q: '请观察【fig1】回答问题',
+      o: ['A', 'B'],
+      a: 'A',
+      d: '详见【图2】推导',
+      media,
+    });
+    expect(unref.map((m) => (m.type !== 'table' ? m.src : ''))).toEqual([serverUrl3]);
+
+    // Rendered stem HTML in QuizView includes serverUrl1 + unreferenced serverUrl3, and NOT explanation-only serverUrl2
+    const stemHtml = renderToStaticMarkup(
+      React.createElement(MediaContent, {
+        text: '请观察【fig1】回答问题',
+        media,
+        extraMedia: unref,
+      }),
+    );
+    expect(stemHtml).toContain(serverUrl1);
+    expect(stemHtml).toContain(serverUrl3);
+    expect(stemHtml).not.toContain(serverUrl2);
+
+    // Rendered explanation HTML includes serverUrl2
+    const expHtml = renderToStaticMarkup(
+      React.createElement(MediaContent, {
+        text: '详见【图2】推导',
+        media,
+      }),
+    );
+    expect(expHtml).toContain(serverUrl2);
+  });
+
+  it('supports AI shorthand image/images fields, Markdown images in JSON & TXT/MD, and reports missingMediaNames', () => {
+    const u1 = '/media/u/0123456789abcdef/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.webp';
+    const u2 = '/media/u/0123456789abcdef/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.webp';
+    const uploaded = { 'q1.png': u1, 'exp1.jpg': u2 };
+
+    // 1. JSON with AI shorthand `image` + Markdown image in explanation + one missing local file
+    const rawJson = {
+      物理: {
+        第一章: [
+          {
+            id: 'ai-shorthand-1',
+            type: 'mcq',
+            q: '看图选正确选项',
+            image: 'q1.png',
+            o: ['1A', '2A'],
+            a: 'A',
+            d: '分析如下：\n![等效图](exp1.jpg)\n![缺图](missing_fig.png)',
+          },
+        ],
+      },
+    };
+    const sanJson = sanitizeImportedBank(rawJson, '默认', '默认', {
+      uploadedMediaByName: uploaded,
+    });
+    expect(sanJson.questions).toHaveLength(1);
+    expect(sanJson.questions[0].media).toEqual([
+      { type: 'img', key: '图1', src: u1 },
+      { type: 'img', key: '图2', src: u2, alt: '等效图' },
+    ]);
+    expect(sanJson.questions[0].d).toContain('[图2]');
+    expect(sanJson.stats.missingMediaNames).toEqual(['missing_fig.png']);
+
+    // 2. Plain text / Markdown import with ![alt](local.png) and ![alt](/media/u/...)
+    const mdText = `1. 如图所示电路：\n![电路图](q1.png)\nA. 1A\nB. 2A\n答案：B\n解析：见 ![解析图](${u2})`;
+    const sanMd = parsePlainTextQuestions(mdText, '电工', '第一章', {
+      uploadedMediaByName: uploaded,
+    });
+    expect(sanMd.questions).toHaveLength(1);
+    expect(sanMd.questions[0].q).toContain('[图1]');
+    expect(sanMd.questions[0].d).toContain('[图2]');
+    expect(sanMd.questions[0].media).toEqual([
+      { type: 'img', key: '图1', src: u1, alt: '电路图' },
+      { type: 'img', key: '图2', src: u2, alt: '解析图' },
+    ]);
   });
 });

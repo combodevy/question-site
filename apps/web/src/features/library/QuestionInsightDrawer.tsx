@@ -4,6 +4,7 @@ import type { HistoryEntry } from '@qs/shared';
 import type { LocalQuestion } from '@/db';
 import { useBi } from '@/i18n/useBi';
 import { Badge } from '@/components/ui/Badge';
+import { MediaContent } from '@/components/ui/MediaContent';
 import { QuestionPreviewBlock } from '@/components/ui/QuestionPreviewBlock';
 import { useAnimatedPresence, useLastValue } from '@/hooks/useAnimatedPresence';
 
@@ -113,7 +114,7 @@ export const QuestionInsightDrawer: React.FC<QuestionInsightDrawerProps> = ({
                 {bi('查看关联短文材料', 'View Reading Passage')}
               </summary>
               <div className="mt-2 pt-2 border-t border-line font-serif leading-relaxed text-ink whitespace-pre-wrap max-h-48 overflow-y-auto custom-scroll">
-                {displayQ.psg}
+                <MediaContent text={displayQ.psg} media={displayQ.media} compact />
               </div>
             </details>
           )}

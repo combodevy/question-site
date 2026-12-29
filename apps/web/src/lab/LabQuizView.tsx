@@ -37,6 +37,7 @@ import {
   hasMeaningfulDraft,
   shouldIgnoreQuizKeydown,
 } from '@/lib/keyboard';
+import { getUnreferencedMedia } from '@/lib/text';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { Button } from '@/components/ui/Button';
@@ -743,7 +744,11 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                     )}
                   </div>
                   <div className="text-sm font-bold text-ink">
-                    <MediaContent text={it.question.q} media={it.question.media} />
+                    <MediaContent
+                      text={it.question.q}
+                      media={it.question.media}
+                      extraMedia={getUnreferencedMedia(it.question)}
+                    />
                   </div>
                   <div className="flex flex-wrap items-center gap-3 text-xs">
                     <span className="text-red-600 dark:text-red-400">
@@ -957,7 +962,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
             </div>
 
             <div className="text-base sm:text-[17px] font-bold text-ink leading-relaxed">
-              <MediaContent text={q.q} media={q.media} />
+              <MediaContent text={q.q} media={q.media} extraMedia={getUnreferencedMedia(q)} />
             </div>
 
             {/* Hint Panel */}

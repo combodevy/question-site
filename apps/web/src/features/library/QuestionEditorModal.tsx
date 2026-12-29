@@ -253,10 +253,20 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
   };
 
   const getMediaUsageLabels = (key: string): string[] => {
-    const m = key.trim().match(/^(图|表)(\d+)$/);
-    if (!m) return [];
-    const aliases = m[1] === '图' ? '(?:图|fig|figure|image|img)' : '(?:表|table)';
-    const rx = new RegExp(`\\[${aliases}\\s*${m[2]}\\]`, 'i');
+    const m = key.trim().match(/^(图|表|fig|figure|image|img|table)\s*(\d+)$/i);
+    let rx: RegExp;
+    if (m) {
+      const prefix = m[1].toLowerCase();
+      const aliases =
+        prefix === '表' || prefix === 'table'
+          ? '(?:表|table)'
+          : '(?:图|fig|figure|image|img)';
+      rx = new RegExp(`[\\[【]${aliases}\\s*${m[2]}[\\]】]`, 'i');
+    } else {
+      const escaped = key.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (!escaped) return [];
+      rx = new RegExp(`[\\[【]${escaped}[\\]】]`, 'i');
+    }
     const tags: string[] = [];
     if (rx.test(stem)) tags.push(bi('题干', 'Stem'));
     if (rx.test(explanation)) tags.push(bi('解析', 'Exp'));

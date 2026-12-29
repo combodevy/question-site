@@ -1,11 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { MediaItem } from '@qs/shared';
-import { parseMediaSegments } from '@/lib/text';
+import {
+  SAFE_IMG_URL_RE,
+  parseMediaSegments,
+  sanitizeTableHTML,
+  type MediaSegment,
+} from '@/lib/text';
 import { HighlightedText } from './HighlightedText';
 
 export interface MediaContentProps {
   text: string;
   media?: MediaItem[];
+  extraMedia?: MediaItem[];
   highlightQuery?: string;
   className?: string;
   compact?: boolean;
@@ -14,13 +20,39 @@ export interface MediaContentProps {
 export const MediaContent: React.FC<MediaContentProps> = ({
   text,
   media,
+  extraMedia,
   highlightQuery = '',
   className = '',
   compact = false,
 }) => {
   const [zoomSrc, setZoomSrc] = useState<{ src: string; alt: string } | null>(null);
+  const [failedSrcs, setFailedSrcs] = useState<Record<string, boolean>>({});
   const lightboxRef = useRef<HTMLDivElement | null>(null);
-  const segments = parseMediaSegments(text, media);
+  const baseSegments = parseMediaSegments(text, media);
+  const extraSegments: MediaSegment[] = [];
+  if (Array.isArray(extraMedia) && extraMedia.length > 0) {
+    for (const item of extraMedia) {
+      if (!item) continue;
+      if (item.type === 'table') {
+        if (typeof item.html === 'string' && item.html) {
+          extraSegments.push({
+            kind: 'table',
+            key: item.key,
+            html: sanitizeTableHTML(item.html),
+            caption: item.caption,
+          });
+        }
+      } else if (typeof item.src === 'string' && SAFE_IMG_URL_RE.test(item.src)) {
+        extraSegments.push({
+          kind: 'img',
+          key: item.key,
+          src: item.src,
+          alt: item.alt || item.key || '配图',
+        });
+      }
+    }
+  }
+  const segments = extraSegments.length > 0 ? [...baseSegments, ...extraSegments] : baseSegments;
 
   useEffect(() => {
     if (!zoomSrc) return;
@@ -46,21 +78,31 @@ export const MediaContent: React.FC<MediaContentProps> = ({
             return <HighlightedText key={i} text={seg.text} query={highlightQuery} />;
           }
           if (seg.kind === 'img') {
+            const broken = Boolean(failedSrcs[seg.src]);
             return (
               <div key={i} className={compact ? 'my-1.5' : 'my-2.5'}>
-                <img
-                  src={seg.src}
-                  alt={seg.alt}
-                  loading="lazy"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setZoomSrc({ src: seg.src, alt: seg.alt });
-                  }}
-                  className={`max-w-full ${
-                    compact ? 'max-h-40' : 'max-h-72'
-                  } rounded-xl border border-line bg-white object-contain cursor-zoom-in`}
-                />
+                {broken ? (
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-200 font-normal">
+                    <span>图片加载失败 ({seg.alt || seg.key})</span>
+                  </div>
+                ) : (
+                  <img
+                    src={seg.src}
+                    alt={seg.alt}
+                    loading="lazy"
+                    onError={() =>
+                      setFailedSrcs((prev) => (prev[seg.src] ? prev : { ...prev, [seg.src]: true }))
+                    }
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setZoomSrc({ src: seg.src, alt: seg.alt });
+                    }}
+                    className={`max-w-full ${
+                      compact ? 'max-h-40' : 'max-h-72'
+                    } rounded-xl border border-line bg-white object-contain cursor-zoom-in`}
+                  />
+                )}
               </div>
             );
           }
