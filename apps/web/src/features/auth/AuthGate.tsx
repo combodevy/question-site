@@ -124,8 +124,7 @@ export const AuthGate: React.FC = () => {
             <BookOpenCheck className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-ink truncate">{bi('在线刷题平台', 'Question Bank')}</div>
-            <div className="text-[11px] text-ink-muted truncate">{bi('个人题库 / 智能间隔复习 / 跨端云同步', 'Question Bank / Spaced Repetition / Cloud Sync')}</div>
+            <div className="text-sm font-semibold tracking-tight text-ink truncate">Question Bank</div>
           </div>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
