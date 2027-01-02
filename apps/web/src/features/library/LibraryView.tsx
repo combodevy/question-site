@@ -25,7 +25,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { parseFillBlanks, type Question, type QuestionType } from '@qs/shared';
+import { isSafeKey, parseFillBlanks, type Question, type QuestionType } from '@qs/shared';
 import type { LocalQuestion } from '@/db';
 import type { LiveStudySnapshot, StudyStats } from '@/sync/hooks';
 import { useAnimatedPresence, useLastValue } from '@/hooks/useAnimatedPresence';
@@ -79,6 +79,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { ComboSelect } from '@/components/ui/ComboSelect';
 import { RollingNumber } from '@/components/ui/RollingNumber';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { MediaContent } from '@/components/ui/MediaContent';
@@ -910,12 +911,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       pushToast(bi('请填写或选择目标科目', 'Target subject is required'), 'warning');
       return;
     }
+    if (!isSafeKey(targetSub)) {
+      pushToast(bi('科目名称不合法，请更换其他名称', 'Invalid subject name'), 'warning');
+      return;
+    }
     if (targetSub.length > 200) {
       pushToast(bi('科目名称不能超过 200 个字符', 'Subject name cannot exceed 200 characters'), 'warning');
       return;
     }
     if (!keepOriginalChap && !targetChap) {
       pushToast(bi('请填写目标章节（或勾选保留原章节名）', 'Target chapter is required'), 'warning');
+      return;
+    }
+    if (!keepOriginalChap && !isSafeKey(targetChap)) {
+      pushToast(bi('章节名称不合法，请更换其他名称', 'Invalid chapter name'), 'warning');
       return;
     }
     if (!keepOriginalChap && targetChap.length > 200) {
@@ -1221,7 +1230,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const moveSubjectChapters = useMemo(() => {
     const s = stats.subjectTree.find((item) => item.sub === moveSub.trim());
-    return s ? s.chapters.map((c) => c.chap) : [];
+    return s ? s.chapters.map((c) => c.chap).sort(naturalCompare) : [];
   }, [stats.subjectTree, moveSub]);
 
   const allFilteredSelected =
@@ -2377,37 +2386,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <label className="block text-xs font-medium text-ink-muted mb-1">
               {bi('目标科目（可选或直接输入新科目名）', 'Target Subject (select or type new)')}
             </label>
-            <input
-              list="batch-move-sub-list"
+            <ComboSelect
+              ariaLabel={bi('目标科目', 'Target Subject')}
+              testId="batch-move-sub-input"
+              dropdownTestId="batch-move-sub-dropdown"
               value={moveSub}
-              onChange={(e) => setMoveSub(e.target.value)}
-              data-testid="batch-move-sub-input"
+              onChange={(val) => setMoveSub(val)}
+              onSelectOption={(pickedSub) => {
+                const s = stats.subjectTree.find((item) => item.sub === pickedSub);
+                const nextChaps = s ? s.chapters.map((c) => c.chap).sort(naturalCompare) : [];
+                if (!moveChap.trim() || (nextChaps.length > 0 && !nextChaps.includes(moveChap.trim()))) {
+                  setMoveChap(nextChaps[0] || '');
+                }
+              }}
+              options={subjects}
               placeholder={bi('输入或选择科目名称', 'Subject name')}
-              className="w-full h-9 px-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
+              createLabelPrefix={bi('使用新科目', 'Create subject')}
+              emptyLabel={bi('直接输入即可新建科目', 'Type a new subject name')}
             />
-            <datalist id="batch-move-sub-list">
-              {subjects.map((s) => (
-                <option key={s} value={s} />
-              ))}
-            </datalist>
-            {subjects.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 mt-2">
-                {subjects.slice(0, 8).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => setMoveSub(s)}
-                    className={`px-2 py-0.5 rounded-md border text-[11px] transition-colors cursor-pointer ${
-                      moveSub === s
-                        ? 'border-accent bg-accent-soft text-accent'
-                        : 'border-line bg-canvas text-ink-muted hover:text-ink'
-                    }`}
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
 
           <label className="flex items-center gap-2 text-xs text-ink cursor-pointer select-none">
@@ -2425,37 +2421,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <label className="block text-xs font-medium text-ink-muted mb-1">
                 {bi('目标章节（可选或直接输入新章节名）', 'Target Chapter (select or type new)')}
               </label>
-              <input
-                list="batch-move-chap-list"
+              <ComboSelect
+                ariaLabel={bi('目标章节', 'Target Chapter')}
+                testId="batch-move-chap-input"
+                dropdownTestId="batch-move-chap-dropdown"
                 value={moveChap}
-                onChange={(e) => setMoveChap(e.target.value)}
-                data-testid="batch-move-chap-input"
+                onChange={(val) => setMoveChap(val)}
+                options={moveSubjectChapters}
                 placeholder={bi('输入或选择章节名称', 'Chapter name')}
-                className="w-full h-9 px-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
+                createLabelPrefix={bi('使用新章节', 'Create chapter')}
+                emptyLabel={bi('当前科目暂无章节，直接输入即可新建', 'Type a new chapter name')}
               />
-              <datalist id="batch-move-chap-list">
-                {moveSubjectChapters.map((c) => (
-                  <option key={c} value={c} />
-                ))}
-              </datalist>
-              {moveSubjectChapters.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 mt-2 max-h-24 overflow-y-auto custom-scroll">
-                  {moveSubjectChapters.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => setMoveChap(c)}
-                      className={`px-2 py-0.5 rounded-md border text-[11px] transition-colors cursor-pointer ${
-                        moveChap === c
-                          ? 'border-accent bg-accent-soft text-accent'
-                          : 'border-line bg-canvas text-ink-muted hover:text-ink'
-                      }`}
-                    >
-                      {c}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
           )}
         </div>

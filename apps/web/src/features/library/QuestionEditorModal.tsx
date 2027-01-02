@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Loader2, Plus, Trash2, X } from 'lucide-react';
 import {
   countStemBlanks,
+  isSafeKey,
   parseFillBlanks,
   serializeFillBlanks,
   type MediaItem,
@@ -13,10 +14,12 @@ import { getSyncEngine } from '@/sync/engine';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 import { allocateNextMediaKey, stripMediaPlaceholder } from '@/lib/text';
 import { uploadMediaImage } from '@/lib/mediaUpload';
+import { useAuthStore } from '@/store/useAuthStore';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { Modal } from '@/components/ui/Modal';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { ComboSelect } from '@/components/ui/ComboSelect';
 import { Button } from '@/components/ui/Button';
 import { MediaContent } from '@/components/ui/MediaContent';
 import { TrueFalseMark } from '@/components/ui/TrueFalseMark';
@@ -41,7 +44,10 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
   onClose,
 }) => {
   const { bi } = useBi();
+  const user = useAuthStore((s) => s.user);
   const { pushToast, confirm } = useUiStore();
+  const subMemKey = `question_editor_new_sub_${user?.id || 'anon'}`;
+  const chapMemKey = `question_editor_new_chap_${user?.id || 'anon'}`;
 
   const [sub, setSub] = useState('');
   const [chap, setChap] = useState('');
@@ -87,9 +93,21 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     setShowMediaPreview(false);
     setErr('');
     if (!q) {
-      setSub(defaultSub || existingSubjects[0] || '');
-      const chaps = defaultSub ? chaptersBySubject.get(defaultSub) || [] : [];
-      setChap(defaultChap || chaps[0] || '');
+      const rememberedSub = readSelectMemory(subMemKey, '');
+      const initialSub =
+        defaultSub ||
+        (rememberedSub && existingSubjects.includes(rememberedSub) ? rememberedSub : '') ||
+        existingSubjects[0] ||
+        '';
+      setSub(initialSub);
+      const chaps = initialSub ? chaptersBySubject.get(initialSub) || [] : [];
+      const rememberedChap = readSelectMemory(chapMemKey, '');
+      const initialChap =
+        defaultChap ||
+        (rememberedChap && chaps.includes(rememberedChap) ? rememberedChap : '') ||
+        chaps[0] ||
+        '';
+      setChap(initialChap);
       const rememberedType = readSelectMemory('question_editor_new_type', 'mcq', [
         'mcq',
         'multi',
@@ -323,6 +341,14 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       setErr(bi('科目、章节与题干不能为空。', 'Subject, chapter, and stem are required.'));
       return;
     }
+    if (!isSafeKey(cleanSub)) {
+      setErr(bi('科目名称不合法，请更换其他名称。', 'Invalid subject name.'));
+      return;
+    }
+    if (!isSafeKey(cleanChap)) {
+      setErr(bi('章节名称不合法，请更换其他名称。', 'Invalid chapter name.'));
+      return;
+    }
     if (cleanSub.length > 200) {
       setErr(bi('科目名称不能超过 200 个字符。', 'Subject name cannot exceed 200 characters.'));
       return;
@@ -427,6 +453,10 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     setSaving(true);
     try {
       await engine.upsertQuestions([nextQ], Boolean(question));
+      if (!question) {
+        writeSelectMemory(subMemKey, cleanSub);
+        writeSelectMemory(chapMemKey, cleanChap);
+      }
       pushToast(question ? bi('题目已更新', 'Question updated') : bi('题目已添加', 'Question added'), 'success');
       if (keepOpenForNext && !question) {
         editorSessionRef.current += 1;
@@ -437,6 +467,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
         setFillBlanks(['']);
         setQaAns('');
         setExplanation('');
+        setPsg('');
         setMedia([]);
         mediaRef.current = [];
         setShowMediaPreview(false);
@@ -539,33 +570,45 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block text-xs font-medium text-ink-muted mb-1">{bi('科目', 'Subject')}</label>
-            <input
-              list="qe-sub-datalist"
+            <ComboSelect
+              ariaLabel={bi('科目', 'Subject')}
+              testId="qe-sub-combobox"
+              dropdownTestId="qe-sub-dropdown"
               value={sub}
-              onChange={(e) => setSub(e.target.value)}
+              onChange={(nextSub) => setSub(nextSub)}
+              onSelectOption={(pickedSub) => {
+                const nextChaps = chaptersBySubject.get(pickedSub) || [];
+                const curChap = chap.trim();
+                if (!curChap || (nextChaps.length > 0 && !nextChaps.includes(curChap))) {
+                  setChap(nextChaps[0] || '');
+                }
+                if (!question) {
+                  writeSelectMemory(subMemKey, pickedSub);
+                  if (nextChaps[0]) writeSelectMemory(chapMemKey, nextChaps[0]);
+                }
+              }}
+              options={existingSubjects}
               placeholder={bi('选择或输入新科目', 'Subject name')}
-              className="w-full h-9 px-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
+              createLabelPrefix={bi('使用新科目', 'Create subject')}
+              emptyLabel={bi('暂无可选科目，直接输入即可新建', 'Type a new subject name')}
             />
-            <datalist id="qe-sub-datalist">
-              {existingSubjects.map((s) => (
-                <option key={s} value={s} />
-              ))}
-            </datalist>
           </div>
           <div>
             <label className="block text-xs font-medium text-ink-muted mb-1">{bi('章节', 'Chapter')}</label>
-            <input
-              list="qe-chap-datalist"
+            <ComboSelect
+              ariaLabel={bi('章节', 'Chapter')}
+              testId="qe-chap-combobox"
+              dropdownTestId="qe-chap-dropdown"
               value={chap}
-              onChange={(e) => setChap(e.target.value)}
+              onChange={(nextChap) => setChap(nextChap)}
+              onSelectOption={(pickedChap) => {
+                if (!question) writeSelectMemory(chapMemKey, pickedChap);
+              }}
+              options={availableChaps}
               placeholder={bi('选择或输入新章节', 'Chapter name')}
-              className="w-full h-9 px-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
+              createLabelPrefix={bi('使用新章节', 'Create chapter')}
+              emptyLabel={bi('当前科目暂无章节，直接输入即可新建', 'Type a new chapter name')}
             />
-            <datalist id="qe-chap-datalist">
-              {availableChaps.map((c) => (
-                <option key={c} value={c} />
-              ))}
-            </datalist>
           </div>
           <div>
             <label className="block text-xs font-medium text-ink-muted mb-1">{bi('题型', 'Type')}</label>

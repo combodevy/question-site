@@ -56,10 +56,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [unfinishedSnap, setUnfinishedSnap] = useState<UnfinishedQuizSnapshot | null>(null);
   const [resumeDismissed, setResumeDismissed] = useState(false);
 
+  const subMemKey = `dashboard_practice_subject_${user?.id || 'anon'}`;
   const subjectNames = useMemo(() => stats.subjectTree.map((s) => s.sub), [stats.subjectTree]);
-  const [selectedSub, setSelectedSub] = useState<string>(() =>
-    readSelectMemory('dashboard_practice_subject', 'all'),
-  );
+  const [selectedSub, setSelectedSub] = useState<string>(() => readSelectMemory(subMemKey, 'all'));
+
+  useEffect(() => {
+    setSelectedSub(readSelectMemory(subMemKey, 'all'));
+  }, [subMemKey]);
 
   // If the remembered subject no longer exists in the current account/bank, reset cleanly to 'all'
   const effectiveSub =
@@ -284,7 +287,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     value={effectiveSub}
                     onChange={(val) => {
                       setSelectedSub(val);
-                      writeSelectMemory('dashboard_practice_subject', val);
+                      writeSelectMemory(subMemKey, val);
                     }}
                     triggerClassName="h-11 rounded-xl bg-canvas"
                     options={[
