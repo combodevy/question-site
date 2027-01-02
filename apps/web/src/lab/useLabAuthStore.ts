@@ -19,7 +19,7 @@ import {
   clearUnfinishedLabSnapshot,
   useLabQuizStore,
 } from '@/lab/useLabQuizStore';
-import { useUiStore } from '@/store/useUiStore';
+import { flushPendingUiPrefs, useUiStore } from '@/store/useUiStore';
 
 export type LabAuthStatus = 'booting' | 'authenticated' | 'unauthenticated';
 
@@ -69,6 +69,7 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
     const localClaims = token ? parseJwtSub(token) : null;
 
     if (localClaims) {
+      useUiStore.getState().bindAccountPrefs(localClaims.id);
       set({
         status: 'authenticated',
         sessionExpired: false,
@@ -84,6 +85,7 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
           cur.user?.id === expectedUid &&
           res.user.id === expectedUid
         ) {
+          useUiStore.getState().bindAccountPrefs(res.user.id, res.user.uiPrefs ?? {});
           set({ user: res.user, sessionExpired: false });
         }
       } catch {
@@ -99,6 +101,7 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
       setStoredToken(refreshed.token);
       const claims = parseJwtSub(refreshed.token);
       if (claims) {
+        useUiStore.getState().bindAccountPrefs(claims.id, refreshed.user?.uiPrefs);
         set({
           status: 'authenticated',
           sessionExpired: false,
@@ -119,6 +122,7 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
   login: async (username, password) => {
     const prevUid = get().user?.id;
     const prevStatus = get().status;
+    flushPendingUiPrefs();
     try {
       await getLabSyncEngine()?.syncNow({ quiet: true });
     } catch {
@@ -130,9 +134,11 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
       id: res.user.id,
       username: res.user.username,
       isAdmin: claims?.isAdmin ?? Boolean(res.user.isAdmin),
+      uiPrefs: res.user.uiPrefs,
     };
     const isSameUserReauth = prevStatus === 'authenticated' && prevUid === res.user.id;
     setStoredToken(res.token);
+    useUiStore.getState().bindAccountPrefs(res.user.id, res.user.uiPrefs ?? {});
     if (isSameUserReauth) {
       // Same-user re-authentication preserves active quiz session & LabSyncEngine
       set({ status: 'authenticated', user: nextUser, sessionExpired: false });
@@ -157,6 +163,7 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
   },
 
   signup: async (username, password) => {
+    flushPendingUiPrefs();
     try {
       await getLabSyncEngine()?.syncNow({ quiet: true });
     } catch {
@@ -172,7 +179,9 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
       id: res.user.id,
       username: res.user.username,
       isAdmin: claims?.isAdmin ?? false,
+      uiPrefs: res.user.uiPrefs,
     };
+    useUiStore.getState().bindAccountPrefs(res.user.id, res.user.uiPrefs ?? {});
     set({ status: 'authenticated', user: nextUser, sessionExpired: false });
     startLabSyncEngine(res.user.id);
     void get().refreshMe();
@@ -204,6 +213,8 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
       }
     }
 
+    flushPendingUiPrefs();
+    useUiStore.getState().bindAccountPrefs(null);
     dismissOpenUiDialog();
     useLabQuizStore.getState().detachSession();
     stopLabSyncEngine();
@@ -229,6 +240,7 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
         cur.user?.id === expectedUid &&
         res.user.id === expectedUid
       ) {
+        useUiStore.getState().bindAccountPrefs(res.user.id, res.user.uiPrefs ?? {});
         set({ user: res.user, sessionExpired: false });
       }
     } catch {
@@ -250,6 +262,7 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
   switchAccount: async (targetUserId) => {
     set({ switchingAccount: true });
     try {
+      flushPendingUiPrefs();
       try {
         await getLabSyncEngine()?.syncNow({ quiet: true });
       } catch {
@@ -265,7 +278,9 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
         id: res.user.id,
         username: res.user.username,
         isAdmin: claims?.isAdmin ?? Boolean(res.user.isAdmin),
+        uiPrefs: res.user.uiPrefs,
       };
+      useUiStore.getState().bindAccountPrefs(res.user.id, res.user.uiPrefs ?? {});
       set({ status: 'authenticated', user: nextUser, sessionExpired: false });
       startLabSyncEngine(res.user.id);
       void get().refreshMe();
@@ -278,6 +293,7 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
   removeSavedAccount: async (targetUserId) => {
     await authApi.removeAccount(targetUserId);
     if (get().user?.id === targetUserId) {
+      useUiStore.getState().bindAccountPrefs(null);
       dismissOpenUiDialog();
       useLabQuizStore.getState().detachSession();
       stopLabSyncEngine();
@@ -302,6 +318,7 @@ if (typeof window !== 'undefined') {
     const st = useLabAuthStore.getState();
     if (!nextToken) {
       if (st.status === 'authenticated') {
+        useUiStore.getState().bindAccountPrefs(null);
         dismissOpenUiDialog();
         useLabQuizStore.getState().detachSession();
         stopLabSyncEngine();
@@ -313,6 +330,7 @@ if (typeof window !== 'undefined') {
     const claims = parseJwtSub(nextToken);
     if (!claims) return;
     if (st.user?.id !== claims.id || st.status !== 'authenticated') {
+      useUiStore.getState().bindAccountPrefs(claims.id);
       dismissOpenUiDialog();
       useLabQuizStore.getState().detachSession();
       stopLabSyncEngine();

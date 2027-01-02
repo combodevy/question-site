@@ -18,6 +18,7 @@ export const users = sqliteTable('users', {
     passwordHash: text('password_hash').notNull(),
     salt: text('salt').notNull(),
     tokenVersion: integer('token_version').notNull().default(1),
+    uiPrefsJson: text('ui_prefs_json').notNull().default('{}'),
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
 });
 

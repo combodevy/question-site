@@ -339,4 +339,124 @@ describe('Auth routes & token revocation', () => {
         });
         expect(dev2Refresh.status).toBe(200);
     });
+
+    it('persists and isolates per-account UI preferences (theme, palette, quizFontSize) across login/me/refresh/switch', async () => {
+        const { db, app } = createTestContext();
+        cleanups.push(() => db.close());
+
+        const suA = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'prefusera', password: 'Password123' },
+        });
+        expect(suA.status).toBe(200);
+        const tokenA = suA.json?.token as string;
+        const userAId = (suA.json?.user as { id: string }).id;
+
+        const suB = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'prefuserb', password: 'Password123' },
+        });
+        expect(suB.status).toBe(200);
+        const tokenB = suB.json?.token as string;
+
+        // Unauthenticated request rejected
+        const unauth = await reqJson(app, '/api/auth/preferences', {
+            method: 'PATCH',
+            body: { palette: 'parchment' },
+        });
+        expect(unauth.status).toBe(401);
+
+        // Invalid values rejected
+        const badPalette = await reqJson(app, '/api/auth/preferences', {
+            method: 'PATCH',
+            token: tokenA,
+            body: { palette: 'neon-invalid' },
+        });
+        expect(badPalette.status).toBe(400);
+
+        const emptyBody = await reqJson(app, '/api/auth/preferences', {
+            method: 'PATCH',
+            token: tokenA,
+            body: {},
+        });
+        expect(emptyBody.status).toBe(400);
+
+        // Save preferences for user A
+        const save1 = await reqJson(app, '/api/auth/preferences', {
+            method: 'PATCH',
+            token: tokenA,
+            body: { theme: 'dark', palette: 'parchment', quizFontSize: 'lg' },
+        });
+        expect(save1.status).toBe(200);
+        expect(save1.json?.uiPrefs).toMatchObject({
+            theme: 'dark',
+            palette: 'parchment',
+            quizFontSize: 'lg',
+        });
+
+        // Partial update preserves existing theme & palette
+        const save2 = await reqJson(app, '/api/auth/preferences', {
+            method: 'PATCH',
+            token: tokenA,
+            body: { quizFontSize: 'xl' },
+        });
+        expect(save2.status).toBe(200);
+        expect(save2.json?.uiPrefs).toMatchObject({
+            theme: 'dark',
+            palette: 'parchment',
+            quizFontSize: 'xl',
+        });
+
+        // GET /me returns persisted prefs for A, empty for B
+        const meA = await reqJson(app, '/api/auth/me', { token: tokenA });
+        expect(meA.status).toBe(200);
+        expect((meA.json?.user as { uiPrefs: Record<string, unknown> }).uiPrefs).toMatchObject({
+            theme: 'dark',
+            palette: 'parchment',
+            quizFontSize: 'xl',
+        });
+
+        const meB = await reqJson(app, '/api/auth/me', { token: tokenB });
+        expect(meB.status).toBe(200);
+        expect((meB.json?.user as { uiPrefs: Record<string, unknown> }).uiPrefs).toEqual({});
+
+        // Fresh login for A returns saved prefs immediately
+        const loginA = await reqJson(app, '/api/auth/login', {
+            method: 'POST',
+            body: { username: 'prefusera', password: 'Password123' },
+        });
+        expect(loginA.status).toBe(200);
+        expect((loginA.json?.user as { uiPrefs: Record<string, unknown> }).uiPrefs).toMatchObject({
+            theme: 'dark',
+            palette: 'parchment',
+            quizFontSize: 'xl',
+        });
+        const cookieA = loginA.setCookies.find((c) => c.startsWith('qs_refresh='))!.split(';')[0];
+
+        // Refresh returns saved prefs
+        const refA = await reqJson(app, '/api/auth/refresh', {
+            method: 'POST',
+            cookie: cookieA,
+        });
+        expect(refA.status).toBe(200);
+        expect((refA.json?.user as { uiPrefs: Record<string, unknown> }).uiPrefs).toMatchObject({
+            theme: 'dark',
+            palette: 'parchment',
+            quizFontSize: 'xl',
+        });
+        const vaultCookie = refA.setCookies.find((c) => c.startsWith('qs_vault='))!.split(';')[0];
+
+        // Switch returns saved prefs
+        const swA = await reqJson(app, '/api/auth/switch', {
+            method: 'POST',
+            cookie: vaultCookie,
+            body: { userId: userAId },
+        });
+        expect(swA.status).toBe(200);
+        expect((swA.json?.user as { uiPrefs: Record<string, unknown> }).uiPrefs).toMatchObject({
+            theme: 'dark',
+            palette: 'parchment',
+            quizFontSize: 'xl',
+        });
+    });
 });

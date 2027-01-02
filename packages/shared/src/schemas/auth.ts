@@ -50,3 +50,69 @@ export const AdminResetPasswordSchema = z.object({
     userId: z.string().min(1),
     newPassword: PasswordSchema,
 });
+
+export const THEME_MODES = ['light', 'dark', 'system'] as const;
+export type ThemeMode = (typeof THEME_MODES)[number];
+
+export const COLOR_PALETTE_IDS = [
+    'default',
+    'indigo',
+    'ocean',
+    'forest',
+    'parchment',
+    'amber',
+    'rose',
+    'violet',
+    'terracotta',
+    'graphite',
+] as const;
+export type ColorPaletteId = (typeof COLOR_PALETTE_IDS)[number];
+
+export const QUIZ_FONT_SIZES = ['sm', 'base', 'md', 'lg', 'xl'] as const;
+export type QuizFontSize = (typeof QUIZ_FONT_SIZES)[number];
+
+export const UserUiPrefsSchema = z.object({
+    theme: z.enum(THEME_MODES).optional(),
+    palette: z.enum(COLOR_PALETTE_IDS).optional(),
+    quizFontSize: z.enum(QUIZ_FONT_SIZES).optional(),
+    updatedAt: z.number().int().nonnegative().optional(),
+});
+export type UserUiPrefs = z.infer<typeof UserUiPrefsSchema>;
+
+export const UpdateUiPrefsSchema = z
+    .object({
+        theme: z.enum(THEME_MODES).optional(),
+        palette: z.enum(COLOR_PALETTE_IDS).optional(),
+        quizFontSize: z.enum(QUIZ_FONT_SIZES).optional(),
+    })
+    .refine(
+        (v) =>
+            v.theme !== undefined || v.palette !== undefined || v.quizFontSize !== undefined,
+        '至少提供一项偏好设置'
+    );
+export type UpdateUiPrefsInput = z.infer<typeof UpdateUiPrefsSchema>;
+
+export function normalizeUserUiPrefs(raw: unknown): UserUiPrefs {
+    if (!raw || typeof raw !== 'object') return {};
+    const obj = raw as Record<string, unknown>;
+    const out: UserUiPrefs = {};
+    if (typeof obj.theme === 'string' && (THEME_MODES as readonly string[]).includes(obj.theme)) {
+        out.theme = obj.theme as ThemeMode;
+    }
+    if (
+        typeof obj.palette === 'string' &&
+        (COLOR_PALETTE_IDS as readonly string[]).includes(obj.palette)
+    ) {
+        out.palette = obj.palette as ColorPaletteId;
+    }
+    if (
+        typeof obj.quizFontSize === 'string' &&
+        (QUIZ_FONT_SIZES as readonly string[]).includes(obj.quizFontSize)
+    ) {
+        out.quizFontSize = obj.quizFontSize as QuizFontSize;
+    }
+    if (typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) && obj.updatedAt >= 0) {
+        out.updatedAt = Math.floor(obj.updatedAt);
+    }
+    return out;
+}

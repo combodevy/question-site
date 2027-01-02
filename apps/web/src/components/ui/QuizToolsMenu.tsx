@@ -25,6 +25,8 @@ export interface QuizToolsMenuProps {
   subtitle?: string;
   ariaLabel: string;
   items: QuizToolsMenuItem[];
+  /** Optional interactive block rendered at the top of the sheet (e.g. live font-size control). */
+  topSection?: React.ReactNode;
   muted?: boolean;
   /** Show a subtle dot on trigger when an option like Star or Auto-Next is active. */
   hasIndicator?: boolean;
@@ -44,6 +46,7 @@ export const QuizToolsMenu: React.FC<QuizToolsMenuProps> = ({
   subtitle,
   ariaLabel,
   items,
+  topSection,
   muted = false,
   hasIndicator = false,
   testId,
@@ -136,6 +139,7 @@ export const QuizToolsMenu: React.FC<QuizToolsMenuProps> = ({
               </div>
 
               <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain custom-scroll px-2 py-2 pb-[max(0.85rem,env(safe-area-inset-bottom))] space-y-1">
+                {topSection && <div className="px-1.5 pb-1.5">{topSection}</div>}
                 {items.map((item) => {
                   const toneCls = item.active
                     ? item.tone === 'amber'

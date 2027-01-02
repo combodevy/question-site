@@ -49,6 +49,7 @@ import { MediaContent } from '@/components/ui/MediaContent';
 import { Modal } from '@/components/ui/Modal';
 import { TrueFalseMark } from '@/components/ui/TrueFalseMark';
 import { QuizToolsMenu } from '@/components/ui/QuizToolsMenu';
+import { QuizFontDesktopPopover, QuizFontSheetControl } from '@/components/ui/AppearanceControls';
 import { useAnimatedPresence } from '@/hooks/useAnimatedPresence';
 import { lockBodyScroll } from '@/lib/scrollLock';
 import { useHorizontalSwipe } from '@/hooks/useHorizontalSwipe';
@@ -1005,6 +1006,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
               muted={isAnswered}
               hasIndicator={isStarred}
               onOpenChange={setToolsMenuOpen}
+              topSection={<QuizFontSheetControl />}
               items={[
                 {
                   key: 'star',
@@ -1078,6 +1080,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
             )}
 
             <div className="hidden sm:flex items-center gap-1.5">
+              <QuizFontDesktopPopover />
               {!isAnswered && hintsUsed < 2 && (
                 <Button
                   variant="outline"
@@ -1206,7 +1209,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
               <span className="text-xs text-ink-muted truncate">{q.sub} / {q.chap}</span>
             </div>
 
-            <div className="text-[16px] sm:text-[17px] font-bold text-ink leading-relaxed">
+            <div className="quiz-text-stem font-bold text-ink">
               <MediaContent text={q.q} media={q.media} extraMedia={getUnreferencedMedia(q)} />
             </div>
 
@@ -1368,11 +1371,11 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                       } flex items-start gap-3 sm:gap-3.5 ${boxCls}`}
                     >
                       <span
-                        className={`w-7 h-7 rounded-lg border text-xs font-mono font-semibold flex items-center justify-center flex-shrink-0 transition-colors ${badgeCls}`}
+                        className={`w-7 h-7 mt-0.5 rounded-lg border text-xs font-mono font-semibold flex items-center justify-center flex-shrink-0 transition-colors ${badgeCls}`}
                       >
                         {displayLetter}
                       </span>
-                      <span className="text-[15px] sm:text-sm text-ink leading-relaxed pt-0.5 flex-1 min-w-0">
+                      <span className="quiz-text-option text-ink pt-0.5 flex-1 min-w-0">
                         <MediaContent text={optText} media={q.media} compact />
                       </span>
                     </div>
@@ -1418,7 +1421,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                     type="button"
                     disabled={isAnswered}
                     onClick={() => submitChoice(v)}
-                    className={`h-14 rounded-2xl border font-semibold text-base inline-flex items-center justify-center gap-2 transition-all duration-200 ${
+                    className={`min-h-14 py-3 rounded-2xl border font-semibold quiz-text-answer inline-flex items-center justify-center gap-2 transition-all duration-200 ${
                       !isAnswered ? 'hover:-translate-y-0.5 active:scale-[0.98]' : ''
                     } ${cls}`}
                   >
@@ -1480,7 +1483,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                             ? bi(`输入第 ${blankIdx + 1} 空答案…`, `Type blank #${blankIdx + 1}…`)
                             : bi('在此输入填空答案…', 'Type your answer…')
                         }
-                        className={`flex-1 min-w-0 h-11 sm:h-10 px-3.5 rounded-xl border text-base sm:text-sm outline-none transition-colors disabled:opacity-90 ${inputStateCls}`}
+                        className={`flex-1 min-w-0 min-h-11 sm:min-h-10 py-2 px-3.5 rounded-xl border quiz-text-input outline-none transition-colors disabled:opacity-90 ${inputStateCls}`}
                       />
                     </div>
                   );
@@ -1513,7 +1516,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                     value={drafts[item.instanceId] || ''}
                     onChange={(e) => setDraft(item.instanceId, e.target.value)}
                     placeholder={bi('写下核心关键词后再核对参考答案…', 'Jot down keywords before revealing…')}
-                    className="w-full p-3 rounded-xl bg-canvas border border-line text-base sm:text-sm text-ink outline-none focus:border-accent resize-y leading-relaxed"
+                    className="w-full p-3 rounded-xl bg-canvas border border-line quiz-text-input text-ink outline-none focus:border-accent resize-y"
                   />
                 </div>
               )}
@@ -1534,7 +1537,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                 <div className="space-y-3 anim-slide-down">
                   <div className="p-3.5 rounded-xl bg-surface-muted/70 border border-line space-y-1.5">
                     <div className="text-xs font-semibold text-accent">{bi('参考答案', 'Reference Answer')}</div>
-                    <div className="text-[15px] font-medium text-ink leading-relaxed whitespace-pre-wrap">
+                    <div className="quiz-text-answer font-medium text-ink whitespace-pre-wrap">
                       <MediaContent text={q.a} media={q.media} />
                     </div>
                   </div>
@@ -1726,7 +1729,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
               )}
 
               {q.d && (
-                <div className="text-sm text-ink leading-relaxed pt-1">
+                <div className="quiz-text-explain text-ink pt-1">
                   <MediaContent text={q.d} media={q.media} />
                 </div>
               )}

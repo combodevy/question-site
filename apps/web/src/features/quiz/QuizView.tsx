@@ -38,6 +38,7 @@ import { MediaContent } from '@/components/ui/MediaContent';
 import { Modal } from '@/components/ui/Modal';
 import { TrueFalseMark } from '@/components/ui/TrueFalseMark';
 import { QuizToolsMenu } from '@/components/ui/QuizToolsMenu';
+import { QuizFontDesktopPopover, QuizFontSheetControl } from '@/components/ui/AppearanceControls';
 import { lockBodyScroll } from '@/lib/scrollLock';
 import { useHorizontalSwipe } from '@/hooks/useHorizontalSwipe';
 
@@ -713,6 +714,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
               muted={isAnswered}
               hasIndicator={isStarred}
               onOpenChange={setToolsMenuOpen}
+              topSection={<QuizFontSheetControl />}
               items={[
                 {
                   key: 'star',
@@ -769,6 +771,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
             </span>
 
             <div className="hidden sm:flex items-center gap-1.5">
+              <QuizFontDesktopPopover />
               <Button
                 variant="outline"
                 size="sm"
@@ -870,7 +873,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
               <span className="text-xs text-ink-muted truncate">{q.sub} / {q.chap}</span>
             </div>
 
-            <div className="text-[16px] sm:text-[17px] font-bold text-ink leading-relaxed">
+            <div className="quiz-text-stem font-bold text-ink">
               <MediaContent text={q.q} media={q.media} extraMedia={getUnreferencedMedia(q)} />
             </div>
           </Card>
@@ -924,11 +927,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
                     } flex items-start gap-3 sm:gap-3.5 ${boxCls}`}
                   >
                     <span
-                      className={`w-7 h-7 rounded-lg border text-xs font-mono font-semibold flex items-center justify-center flex-shrink-0 transition-colors ${badgeCls}`}
+                      className={`w-7 h-7 mt-0.5 rounded-lg border text-xs font-mono font-semibold flex items-center justify-center flex-shrink-0 transition-colors ${badgeCls}`}
                     >
                       {letter}
                     </span>
-                    <span className="text-[15px] sm:text-sm text-ink leading-relaxed pt-0.5 flex-1 min-w-0">
+                    <span className="quiz-text-option text-ink pt-0.5 flex-1 min-w-0">
                       <MediaContent text={opt} media={q.media} compact />
                     </span>
                   </div>
@@ -970,7 +973,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                     type="button"
                     disabled={isAnswered}
                     onClick={() => submitChoice(v)}
-                    className={`h-14 rounded-2xl border font-semibold text-base inline-flex items-center justify-center gap-2 transition-all duration-200 ${!isAnswered ? 'hover:-translate-y-0.5 active:scale-[0.98]' : ''} ${cls}`}
+                    className={`min-h-14 py-3 rounded-2xl border font-semibold quiz-text-answer inline-flex items-center justify-center gap-2 transition-all duration-200 ${!isAnswered ? 'hover:-translate-y-0.5 active:scale-[0.98]' : ''} ${cls}`}
                   >
                     <TrueFalseMark ok={v === 'T'} className="w-4 h-4" />
                     <span>{v === 'T' ? bi('正确', 'True') : bi('错误', 'False')}</span>
@@ -1036,7 +1039,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                             ? bi(`输入第 ${blankIdx + 1} 空答案…`, `Type blank #${blankIdx + 1}…`)
                             : bi('在此输入填空答案…', 'Type your answer…')
                         }
-                        className={`flex-1 min-w-0 h-11 sm:h-10 px-3.5 rounded-xl border text-base sm:text-sm outline-none transition-colors disabled:opacity-90 ${inputStateCls}`}
+                        className={`flex-1 min-w-0 min-h-11 sm:min-h-10 py-2 px-3.5 rounded-xl border quiz-text-input outline-none transition-colors disabled:opacity-90 ${inputStateCls}`}
                       />
                     </div>
                   );
@@ -1058,7 +1061,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-2 border-t border-line/70">
                   <span className="text-ink-muted">
                     {bi('参考答案：', 'Accepted: ')}
-                    <b className="text-emerald-600 dark:text-emerald-400 text-sm">
+                    <b className="text-emerald-600 dark:text-emerald-400 quiz-text-answer">
                       {formatFillAnswerDisplay(q.a)}
                     </b>
                   </span>
@@ -1085,7 +1088,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                     onChange={(e) => setDraft(q.id, e.target.value)}
                     data-testid="qa-draft-input"
                     placeholder={bi('可先默写或列出要点，再核对参考答案…', 'Jot down key points before revealing the model answer…')}
-                    className="w-full p-3 rounded-xl bg-canvas border border-line text-base sm:text-sm text-ink outline-none focus:border-accent resize-y leading-relaxed"
+                    className="w-full p-3 rounded-xl bg-canvas border border-line quiz-text-input text-ink outline-none focus:border-accent resize-y"
                   />
                 </div>
               )}
@@ -1105,7 +1108,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 <div className="space-y-3 anim-slide-down">
                   <div className="p-3.5 rounded-xl bg-surface-muted/70 border border-line space-y-1.5">
                     <div className="text-xs font-semibold text-accent">{bi('参考答案', 'Reference Answer')}</div>
-                    <div className="text-[15px] font-medium text-ink leading-relaxed">
+                    <div className="quiz-text-answer font-medium text-ink">
                       <MediaContent text={q.a} media={q.media} />
                     </div>
                   </div>
@@ -1210,7 +1213,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 </div>
               </div>
               {q.d && (
-                <div className="text-sm text-ink leading-relaxed pt-1">
+                <div className="quiz-text-explain text-ink pt-1">
                   <MediaContent text={q.d} media={q.media} />
                 </div>
               )}

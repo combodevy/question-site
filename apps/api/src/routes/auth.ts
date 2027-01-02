@@ -7,7 +7,10 @@ import {
     LoginSchema,
     PasswordSchema,
     SignupSchema,
+    UpdateUiPrefsSchema,
     UsernameSchema,
+    normalizeUserUiPrefs,
+    type UserUiPrefs,
 } from '@qs/shared';
 import {
     MAX_AUTH_BYTES,
@@ -137,6 +140,15 @@ function setAuthCookies(
     upsertVault(c, req, userId, refreshRaw, forceSecure);
 }
 
+function parseUiPrefsJson(raw: string | null | undefined): UserUiPrefs {
+    if (!raw || typeof raw !== 'string') return {};
+    try {
+        return normalizeUserUiPrefs(JSON.parse(raw));
+    } catch {
+        return {};
+    }
+}
+
 function isHttpsRequest(req: Request): boolean {
     const proto = req.headers.get('x-forwarded-proto');
     if (proto) return proto.split(',')[0].trim().toLowerCase() === 'https';
@@ -260,7 +272,10 @@ export function createAuthRouter(): Hono<AppEnv> {
             config.jwtSecret
         );
 
-        return c.json({ ok: true, token, user: { id: userId, username: normalizedName } }, 200);
+        return c.json(
+            { ok: true, token, user: { id: userId, username: normalizedName, uiPrefs: {} } },
+            200
+        );
     });
 
     // 2. LOGIN
@@ -310,7 +325,7 @@ export function createAuthRouter(): Hono<AppEnv> {
 
         const user = rawDb
             .prepare(
-                'SELECT id, username, password_hash, salt, token_version FROM users WHERE username = ?'
+                'SELECT id, username, password_hash, salt, token_version, ui_prefs_json FROM users WHERE username = ?'
             )
             .get(queryName) as
             | {
@@ -319,6 +334,7 @@ export function createAuthRouter(): Hono<AppEnv> {
                   password_hash: string;
                   salt: string;
                   token_version: number;
+                  ui_prefs_json?: string;
               }
             | undefined;
 
@@ -350,7 +366,18 @@ export function createAuthRouter(): Hono<AppEnv> {
             config.jwtSecret
         );
 
-        return c.json({ ok: true, token, user: { id: user.id, username: user.username } }, 200);
+        return c.json(
+            {
+                ok: true,
+                token,
+                user: {
+                    id: user.id,
+                    username: user.username,
+                    uiPrefs: parseUiPrefsJson(user.ui_prefs_json),
+                },
+            },
+            200
+        );
     });
 
     // 2.1 REFRESH SESSION (via HttpOnly Refresh Cookie with DB rotation)
@@ -366,7 +393,7 @@ export function createAuthRouter(): Hono<AppEnv> {
         const now = Date.now();
         const row = rawDb
             .prepare(
-                `SELECT rt.id AS rt_id, rt.user_id, rt.expires_at, rt.revoked_at, u.username, u.token_version
+                `SELECT rt.id AS rt_id, rt.user_id, rt.expires_at, rt.revoked_at, u.username, u.token_version, u.ui_prefs_json
                  FROM v2_refresh_tokens rt
                  JOIN users u ON u.id = rt.user_id
                  WHERE rt.token_hash = ?`
@@ -379,6 +406,7 @@ export function createAuthRouter(): Hono<AppEnv> {
                   revoked_at: number | null;
                   username: string;
                   token_version: number;
+                  ui_prefs_json?: string;
               }
             | undefined;
 
@@ -433,7 +461,18 @@ export function createAuthRouter(): Hono<AppEnv> {
             config.jwtSecret
         );
 
-        return c.json({ ok: true, token, user: { id: row.user_id, username: row.username } }, 200);
+        return c.json(
+            {
+                ok: true,
+                token,
+                user: {
+                    id: row.user_id,
+                    username: row.username,
+                    uiPrefs: parseUiPrefsJson(row.ui_prefs_json),
+                },
+            },
+            200
+        );
     });
 
     // 2.2 LOGOUT (revokes current refresh cookie; keeps other vault accounts unless all=true)
@@ -662,7 +701,7 @@ export function createAuthRouter(): Hono<AppEnv> {
         const now = Date.now();
         const row = rawDb
             .prepare(
-                `SELECT rt.id AS rt_id, rt.user_id, rt.expires_at, rt.revoked_at, u.username, u.token_version
+                `SELECT rt.id AS rt_id, rt.user_id, rt.expires_at, rt.revoked_at, u.username, u.token_version, u.ui_prefs_json
                  FROM v2_refresh_tokens rt
                  JOIN users u ON u.id = rt.user_id
                  WHERE rt.token_hash = ?`
@@ -675,6 +714,7 @@ export function createAuthRouter(): Hono<AppEnv> {
                   revoked_at: number | null;
                   username: string;
                   token_version: number;
+                  ui_prefs_json?: string;
               }
             | undefined;
 
@@ -709,7 +749,12 @@ export function createAuthRouter(): Hono<AppEnv> {
             {
                 ok: true,
                 token,
-                user: { id: row.user_id, username: row.username, isAdmin },
+                user: {
+                    id: row.user_id,
+                    username: row.username,
+                    isAdmin,
+                    uiPrefs: parseUiPrefsJson(row.ui_prefs_json),
+                },
             },
             200
         );
@@ -762,8 +807,10 @@ export function createAuthRouter(): Hono<AppEnv> {
         const authUser = c.get('authUser');
 
         const user = rawDb
-            .prepare('SELECT id, username, created_at FROM users WHERE id = ?')
-            .get(authUser.id) as { id: string; username: string; created_at: string } | undefined;
+            .prepare('SELECT id, username, created_at, ui_prefs_json FROM users WHERE id = ?')
+            .get(authUser.id) as
+            | { id: string; username: string; created_at: string; ui_prefs_json?: string }
+            | undefined;
         if (!user) return c.json({ error: '账户不存在' }, 404);
 
         const meta = rawDb
@@ -787,10 +834,54 @@ export function createAuthRouter(): Hono<AppEnv> {
                     questionSets: meta ? 1 : 0,
                     questionCount: qCountRow?.c || 0,
                     lastVersion: meta ? meta.version : 0,
+                    uiPrefs: parseUiPrefsJson(user.ui_prefs_json),
                 },
             },
             200
         );
+    });
+
+    // 3.1 UPDATE UI PREFERENCES (theme, palette, quizFontSize synced per account)
+    router.patch('/preferences', requireAuth, async (c) => {
+        const rawDb = c.get('rawDb');
+        const authUser = c.get('authUser');
+
+        if (!checkRateLimit('uiprefs:' + authUser.id, 120, 60 * 1000).ok) {
+            return c.json({ error: '保存偏好过于频繁，请稍后再试' }, 429);
+        }
+
+        const body = await readJsonBody<Record<string, unknown>>(c.req.raw, MAX_AUTH_BYTES);
+        if (!body) return c.json({ error: '无效的 JSON 请求体或体积超限' }, 400);
+
+        const parsed = UpdateUiPrefsSchema.safeParse(body);
+        if (!parsed.success) {
+            return c.json(
+                { error: parsed.error.issues[0]?.message || '偏好参数格式无效' },
+                400
+            );
+        }
+
+        const row = rawDb
+            .prepare('SELECT ui_prefs_json FROM users WHERE id = ?')
+            .get(authUser.id) as { ui_prefs_json?: string } | undefined;
+        if (!row) return c.json({ error: '账户不存在' }, 404);
+
+        const current = parseUiPrefsJson(row.ui_prefs_json);
+        const merged: UserUiPrefs = {
+            ...current,
+            ...(parsed.data.theme !== undefined ? { theme: parsed.data.theme } : {}),
+            ...(parsed.data.palette !== undefined ? { palette: parsed.data.palette } : {}),
+            ...(parsed.data.quizFontSize !== undefined
+                ? { quizFontSize: parsed.data.quizFontSize }
+                : {}),
+            updatedAt: Date.now(),
+        };
+
+        rawDb
+            .prepare('UPDATE users SET ui_prefs_json = ? WHERE id = ?')
+            .run(JSON.stringify(merged), authUser.id);
+
+        return c.json({ ok: true, uiPrefs: merged }, 200);
     });
 
     // 4. CHANGE PASSWORD (increments token_version + revokes all refresh tokens)

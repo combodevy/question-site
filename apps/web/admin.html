@@ -23,6 +23,10 @@
                   window.matchMedia &&
                   window.matchMedia('(prefers-color-scheme: dark)').matches)));
           if (isDark) document.documentElement.classList.add('dark');
+          var pal = localStorage.getItem('qs_palette');
+          if (pal && /^(default|indigo|ocean|forest|parchment|amber|rose|violet|terracotta|graphite)$/.test(pal)) {
+            document.documentElement.setAttribute('data-palette', pal);
+          }
         } catch (e) {}
       })();
     </script>

@@ -4,6 +4,8 @@ import type {
   LabSyncMutation,
   Question,
   SyncMutation,
+  UpdateUiPrefsInput,
+  UserUiPrefs,
 } from '@qs/shared';
 
 export const TOKEN_STORAGE_KEY = 'qs-auth-token';
@@ -76,7 +78,7 @@ export function setStoredToken(token: string | null): void {
 
 interface RefreshedSession {
   token: string;
-  user?: { id: string; username: string; isAdmin?: boolean };
+  user?: { id: string; username: string; isAdmin?: boolean; uiPrefs?: UserUiPrefs };
 }
 
 let refreshInFlight: Promise<RefreshedSession | null> | null = null;
@@ -125,7 +127,7 @@ async function refreshAccessToken(failedToken: string | null): Promise<Refreshed
         ok?: boolean;
         token?: string;
         code?: string;
-        user?: { id: string; username: string; isAdmin?: boolean };
+        user?: { id: string; username: string; isAdmin?: boolean; uiPrefs?: UserUiPrefs };
       } | null;
       if (res.ok && data?.ok && data.token) {
         const latestStored = getStoredToken();
@@ -262,12 +264,13 @@ export interface AuthUserSummary {
   questionSets?: number;
   questionCount?: number;
   lastVersion?: number;
+  uiPrefs?: UserUiPrefs;
 }
 
 export interface AuthLoginResponse {
   ok: true;
   token: string;
-  user: { id: string; username: string; isAdmin?: boolean };
+  user: { id: string; username: string; isAdmin?: boolean; uiPrefs?: UserUiPrefs };
 }
 
 export interface SavedAccountItem {
@@ -424,6 +427,12 @@ export const authApi = {
       skipAuth: true,
     }),
   me: (expectedUserId?: string) => apiFetch<AuthMeResponse>('/api/auth/me', { expectedUserId }),
+  updatePreferences: (prefs: UpdateUiPrefsInput, expectedUserId?: string) =>
+    apiFetch<{ ok: true; uiPrefs: UserUiPrefs }>('/api/auth/preferences', {
+      method: 'PATCH',
+      body: prefs,
+      expectedUserId,
+    }),
   changePassword: (oldPassword: string, newPassword: string) =>
     apiFetch<{ ok: true; token: string }>('/api/auth/change-password', {
       method: 'POST',

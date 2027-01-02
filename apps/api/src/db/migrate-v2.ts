@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     salt TEXT NOT NULL,
     token_version INTEGER NOT NULL DEFAULT 1,
+    ui_prefs_json TEXT NOT NULL DEFAULT '{}',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -234,10 +235,13 @@ export function ensureV2Schema(rawDb: Database.Database): void {
     rawDb.pragma('foreign_keys = ON');
     rawDb.exec(LEGACY_AND_V2_DDL);
 
-    // 兼容既有的 users 表（缺少 token_version 列时无损补列）
+    // 兼容既有的 users 表（缺少 token_version / ui_prefs_json 列时无损补列）
     const cols = rawDb.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === 'token_version')) {
         rawDb.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1');
+    }
+    if (!cols.some((c) => c.name === 'ui_prefs_json')) {
+        rawDb.exec("ALTER TABLE users ADD COLUMN ui_prefs_json TEXT NOT NULL DEFAULT '{}'");
     }
 }
 

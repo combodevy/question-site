@@ -29,6 +29,7 @@ import { useBi } from '@/i18n/useBi';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { QuizFontSettingsBlock, ThemeSwatchGrid } from '@/components/ui/AppearanceControls';
 import { Modal } from '@/components/ui/Modal';
 import { AccountSwitcherModal } from '@/components/layout/AccountSwitcherModal';
 
@@ -532,33 +533,41 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
         </div>
 
         <div className="divide-y divide-line">
-          <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-sm font-medium text-ink">
-              <Palette className="w-4 h-4 text-ink-muted" />
-              <span>{bi('外观主题', 'Appearance')}</span>
+          <div className="py-4 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-sm font-medium text-ink">
+                <Palette className="w-4 h-4 text-ink-muted" />
+                <span>{bi('外观与主题配色', 'Appearance & Color Themes')}</span>
+              </div>
+              <div className="inline-flex p-1 rounded-xl bg-surface-muted border border-line">
+                {(
+                  [
+                    { k: 'light', label: bi('浅色纸感', 'Light') },
+                    { k: 'dark', label: bi('深邃夜间', 'Dark') },
+                    { k: 'system', label: bi('跟随系统', 'System') },
+                  ] as Array<{ k: ThemeMode; label: string }>
+                ).map((m) => (
+                  <button
+                    key={m.k}
+                    type="button"
+                    onClick={() => setTheme(m.k)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                      theme === m.k
+                        ? 'bg-surface text-ink shadow-sm'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="inline-flex p-1 rounded-xl bg-surface-muted border border-line">
-              {(
-                [
-                  { k: 'light', label: bi('浅色纸感', 'Light') },
-                  { k: 'dark', label: bi('深邃夜间', 'Dark') },
-                  { k: 'system', label: bi('跟随系统', 'System') },
-                ] as Array<{ k: ThemeMode; label: string }>
-              ).map((m) => (
-                <button
-                  key={m.k}
-                  type="button"
-                  onClick={() => setTheme(m.k)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                    theme === m.k
-                      ? 'bg-surface text-ink shadow-sm'
-                      : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
+
+            <ThemeSwatchGrid />
+          </div>
+
+          <div className="py-4">
+            <QuizFontSettingsBlock />
           </div>
 
           <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

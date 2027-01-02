@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   Library,
   Moon,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Settings2,
@@ -22,6 +23,7 @@ import { useBi } from '@/i18n/useBi';
 import { formatCompactCount, isEditableEventTarget } from '@/lib/sidebar';
 import { Button } from '@/components/ui/Button';
 import { BackToTop } from '@/components/ui/BackToTop';
+import { AppearanceModal } from '@/components/ui/AppearanceControls';
 import { LabReauthModal } from '@/lab/LabAuthGate';
 import { LabAccountSwitcherModal } from '@/lab/LabAccountSwitcherModal';
 
@@ -55,10 +57,11 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
   const { bi, lang } = useBi();
   const { user, sessionExpired } = useLabAuthStore();
   const sync = useLabSyncStore();
-  const { theme, setTheme, setLang } = useUiStore();
+  const { theme, palette, setLang } = useUiStore();
   const [collapsed, setCollapsed] = useState<boolean>(readInitialLabSidebar);
   const [reauthOpen, setReauthOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -116,9 +119,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
   ];
 
   const isDarkActive = resolveIsDark(theme);
-  const toggleDark = () => {
-    setTheme(isDarkActive ? 'light' : 'dark');
-  };
+  const isDefaultPalette = palette === 'default';
 
   const collapseLabel = collapsed
     ? bi('展开侧边栏', 'Expand sidebar')
@@ -128,9 +129,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
     lang === 'zh'
       ? '当前语言：中文（点击切换为 English）'
       : 'Language: English (click to switch to Chinese)';
-  const themeTooltip = isDarkActive
-    ? bi('切换浅色模式', 'Switch to light mode')
-    : bi('切换深色模式', 'Switch to dark mode');
+  const themeTooltip = bi('外观与主题配色', 'Appearance & Color Themes');
 
   if (focusMode) {
     return (
@@ -247,13 +246,13 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
                   } rounded-[10px] text-[14px] font-medium transition-[background-color,color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985] ${
                     active
                       ? 'bg-accent-soft text-accent'
-                      : 'text-[#374151] dark:text-[#CBD5E1] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted'
+                      : 'text-ink/80 hover:text-ink hover:bg-surface-muted'
                   }`}
                 >
                   <span className={`flex items-center min-w-0 ${collapsed ? '' : 'gap-3'}`}>
                     <Icon
                       className={`w-5 h-5 flex-shrink-0 transition-colors duration-[120ms] ${
-                        active ? 'text-accent' : 'text-[#6B7280] dark:text-[#94A3B8] group-hover:text-ink'
+                        active ? 'text-accent' : 'text-ink-muted group-hover:text-ink'
                       }`}
                       strokeWidth={1.75}
                     />
@@ -321,11 +320,17 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
               aria-label={collapsed ? bi('返回经典版', 'Classic Mode') : undefined}
               className={`sidebar-focus group w-full h-10 flex items-center ${
                 collapsed ? 'justify-center px-0' : 'justify-between px-3'
-              } rounded-[10px] text-[14px] font-medium bg-teal-600/10 border border-teal-600/25 text-teal-800 dark:bg-teal-400/15 dark:border-teal-400/30 dark:text-teal-300 hover:bg-teal-600/15 hover:border-teal-600/40 dark:hover:bg-teal-400/20 transition-[background-color,border-color,color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985]`}
+              } rounded-[10px] text-[14px] font-medium transition-[background-color,border-color,color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985] ${
+                isDefaultPalette
+                  ? 'bg-teal-600/10 border border-teal-600/25 text-teal-800 dark:bg-teal-400/15 dark:border-teal-400/30 dark:text-teal-300 hover:bg-teal-600/15 hover:border-teal-600/40 dark:hover:bg-teal-400/20'
+                  : 'bg-accent-soft/75 border border-accent/25 text-accent hover:bg-accent-soft hover:border-accent/40'
+              }`}
             >
               <span className={`flex items-center min-w-0 ${collapsed ? '' : 'gap-2.5'}`}>
                 <ArrowLeft
-                  className="w-5 h-5 flex-shrink-0 text-teal-700 dark:text-teal-300 transition-transform duration-[120ms] group-hover:-translate-x-0.5"
+                  className={`w-5 h-5 flex-shrink-0 transition-transform duration-[120ms] group-hover:-translate-x-0.5 ${
+                    isDefaultPalette ? 'text-teal-700 dark:text-teal-300' : 'text-accent'
+                  }`}
                   strokeWidth={1.9}
                 />
                 {!collapsed && <span className="truncate">{bi('返回经典版', 'Classic Mode')}</span>}
@@ -341,22 +346,23 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
                   title={langTooltip}
                   aria-label={langTooltip}
                   onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-                  className="sidebar-focus w-10 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
+                  className="sidebar-focus w-10 h-9 rounded-[10px] text-ink-muted hover:text-ink hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
                 >
                   <Globe className="w-5 h-5" strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
-                  onClick={toggleDark}
+                  data-testid="lab-sidebar-theme-btn"
+                  onClick={() => setAppearanceOpen(true)}
                   title={themeTooltip}
                   aria-label={themeTooltip}
-                  className="sidebar-focus w-10 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
+                  className="sidebar-focus relative w-10 h-9 rounded-[10px] text-ink-muted hover:text-ink hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
                 >
-                  {isDarkActive ? (
-                    <Sun className="w-5 h-5" strokeWidth={1.75} />
-                  ) : (
-                    <Moon className="w-5 h-5" strokeWidth={1.75} />
-                  )}
+                  <Palette className="w-5 h-5" strokeWidth={1.75} />
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1.5 right-2 w-2 h-2 rounded-full bg-accent ring-2 ring-surface"
+                  />
                 </button>
               </div>
             ) : (
@@ -366,15 +372,15 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
                   title={langTooltip}
                   aria-label={langTooltip}
                   onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-                  className="sidebar-focus flex-1 h-9 px-2.5 rounded-[10px] text-[13px] font-medium text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center gap-2 transition-[background-color,color] duration-[120ms] cursor-pointer"
+                  className="sidebar-focus flex-1 h-9 px-2.5 rounded-[10px] text-[13px] font-medium text-ink-muted hover:text-ink hover:bg-surface-muted inline-flex items-center justify-center gap-2 transition-[background-color,color] duration-[120ms] cursor-pointer"
                 >
                   <Globe className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} />
                   <span className="inline-flex items-center gap-1">
-                    <span className={lang === 'zh' ? 'text-ink font-semibold' : 'text-[#6B7280] dark:text-[#94A3B8]'}>
+                    <span className={lang === 'zh' ? 'text-ink font-semibold' : 'text-ink-muted'}>
                       中
                     </span>
                     <span aria-hidden="true" className="text-line">/</span>
-                    <span className={lang === 'en' ? 'text-ink font-semibold' : 'text-[#6B7280] dark:text-[#94A3B8]'}>
+                    <span className={lang === 'en' ? 'text-ink font-semibold' : 'text-ink-muted'}>
                       EN
                     </span>
                   </span>
@@ -382,16 +388,21 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
                 <span aria-hidden="true" className="w-px h-4 bg-line flex-shrink-0" />
                 <button
                   type="button"
-                  onClick={toggleDark}
+                  data-testid="lab-sidebar-theme-btn"
+                  onClick={() => setAppearanceOpen(true)}
                   title={themeTooltip}
                   aria-label={themeTooltip}
-                  className="sidebar-focus w-9 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer flex-shrink-0"
+                  className="sidebar-focus relative w-9 h-9 rounded-[10px] text-ink-muted hover:text-ink hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer flex-shrink-0"
                 >
                   {isDarkActive ? (
-                    <Sun className="w-5 h-5" strokeWidth={1.75} />
+                    <Moon className="w-4 h-4" strokeWidth={1.8} />
                   ) : (
-                    <Moon className="w-5 h-5" strokeWidth={1.75} />
+                    <Sun className="w-4 h-4" strokeWidth={1.8} />
                   )}
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-1.5 right-1.5 w-2 h-2 rounded-full bg-accent ring-[1.5px] ring-surface"
+                  />
                 </button>
               </div>
             )}
@@ -417,7 +428,11 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
         <div className="flex items-center gap-1.5 flex-shrink-0">
           <a
             href="/"
-            className="sidebar-focus h-8 px-2.5 rounded-lg border border-teal-600/30 bg-teal-600/10 text-teal-800 dark:border-teal-400/35 dark:bg-teal-400/15 dark:text-teal-300 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap"
+            className={`sidebar-focus h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap ${
+              isDefaultPalette
+                ? 'border-teal-600/30 bg-teal-600/10 text-teal-800 dark:border-teal-400/35 dark:bg-teal-400/15 dark:text-teal-300'
+                : 'border-accent/25 bg-accent-soft text-accent'
+            }`}
           >
             <ArrowLeft className="w-3.5 h-3.5" strokeWidth={1.9} />
             {bi('经典版', 'Classic')}
@@ -427,7 +442,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
             onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
             title={langTooltip}
             aria-label={langTooltip}
-            className="sidebar-focus h-8 px-2 rounded-lg border border-line text-xs font-medium text-[#6B7280] dark:text-[#94A3B8] hover:text-ink inline-flex items-center justify-center gap-0.5"
+            className="sidebar-focus h-8 px-2 rounded-lg border border-line text-xs font-medium text-ink-muted hover:text-ink inline-flex items-center justify-center gap-0.5"
           >
             <span className={lang === 'zh' ? 'text-ink font-semibold' : ''}>中</span>
             <span aria-hidden="true" className="text-line">/</span>
@@ -435,16 +450,17 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
           </button>
           <button
             type="button"
-            onClick={toggleDark}
-            className="sidebar-focus w-8 h-8 rounded-lg border border-line text-[#6B7280] dark:text-[#94A3B8] hover:text-ink flex items-center justify-center"
+            data-testid="lab-mobile-theme-btn"
+            onClick={() => setAppearanceOpen(true)}
+            className="sidebar-focus relative w-8 h-8 rounded-lg border border-line text-ink-muted hover:text-ink flex items-center justify-center cursor-pointer"
             title={themeTooltip}
             aria-label={themeTooltip}
           >
-            {isDarkActive ? (
-              <Sun className="w-4 h-4" strokeWidth={1.75} />
-            ) : (
-              <Moon className="w-4 h-4" strokeWidth={1.75} />
-            )}
+            <Palette className="w-4 h-4" strokeWidth={1.75} />
+            <span
+              aria-hidden="true"
+              className="absolute bottom-1 right-1 w-2 h-2 rounded-full bg-accent ring-[1.5px] ring-surface"
+            />
           </button>
         </div>
       </header>
@@ -524,6 +540,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
       </nav>
 
       <BackToTop />
+      <AppearanceModal open={appearanceOpen} onClose={() => setAppearanceOpen(false)} isLabContext />
       <LabAccountSwitcherModal open={switcherOpen} onClose={() => setSwitcherOpen(false)} />
       <LabReauthModal open={reauthOpen} onClose={() => setReauthOpen(false)} />
     </div>

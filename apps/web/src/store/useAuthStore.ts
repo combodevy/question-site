@@ -12,7 +12,7 @@ import {
 import { deleteUserDb } from '@/db';
 import { getSyncEngine, startSyncEngine, stopSyncEngine } from '@/sync/engine';
 import { clearUnfinishedQuizSnapshot, useQuizStore } from '@/store/useQuizStore';
-import { useUiStore } from '@/store/useUiStore';
+import { flushPendingUiPrefs, useUiStore } from '@/store/useUiStore';
 
 export type AuthStatus = 'booting' | 'authenticated' | 'unauthenticated';
 
@@ -56,6 +56,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
     if (localClaims) {
       // Offline-first boot: immediately hydrate local IndexedDB + UI while validating in background
+      useUiStore.getState().bindAccountPrefs(localClaims.id);
       set({
         status: 'authenticated',
         sessionExpired: false,
@@ -66,6 +67,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         const res = await authApi.me(localClaims.id);
         const cur = get();
         if (cur.status === 'authenticated' && cur.user?.id === res.user.id && res.user.id === localClaims.id) {
+          useUiStore.getState().bindAccountPrefs(res.user.id, res.user.uiPrefs ?? {});
           set({ user: res.user, sessionExpired: false });
         }
       } catch {
@@ -84,6 +86,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       setStoredToken(refreshed.token);
       const claims = parseJwtSub(refreshed.token);
       if (claims) {
+        useUiStore.getState().bindAccountPrefs(claims.id, refreshed.user?.uiPrefs);
         set({
           status: 'authenticated',
           sessionExpired: false,
@@ -103,6 +106,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   login: async (username, password) => {
+    flushPendingUiPrefs();
     try {
       await getSyncEngine()?.syncNow({ quiet: true });
     } catch {
@@ -118,7 +122,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       id: res.user.id,
       username: res.user.username,
       isAdmin: claims?.isAdmin ?? Boolean(res.user.isAdmin),
+      uiPrefs: res.user.uiPrefs,
     };
+    useUiStore.getState().bindAccountPrefs(res.user.id, res.user.uiPrefs ?? {});
     set({ status: 'authenticated', user: nextUser, sessionExpired: false });
     startSyncEngine(res.user.id);
     void get().refreshMe();
@@ -126,6 +132,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   signup: async (username, password) => {
+    flushPendingUiPrefs();
     try {
       await getSyncEngine()?.syncNow({ quiet: true });
     } catch {
@@ -141,7 +148,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       id: res.user.id,
       username: res.user.username,
       isAdmin: claims?.isAdmin ?? false,
+      uiPrefs: res.user.uiPrefs,
     };
+    useUiStore.getState().bindAccountPrefs(res.user.id, res.user.uiPrefs ?? {});
     set({ status: 'authenticated', user: nextUser, sessionExpired: false });
     startSyncEngine(res.user.id);
     void get().refreshMe();
@@ -176,6 +185,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
     }
 
+    flushPendingUiPrefs();
+    useUiStore.getState().bindAccountPrefs(null);
     useUiStore.getState().dismissDialog();
     useQuizStore.getState().detachSession();
     stopSyncEngine();
@@ -197,6 +208,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const res = await authApi.me(expectedUid);
       const cur = get();
       if (cur.status === 'authenticated' && cur.user?.id === expectedUid && res.user.id === expectedUid) {
+        useUiStore.getState().bindAccountPrefs(res.user.id, res.user.uiPrefs ?? {});
         set({ user: res.user, sessionExpired: false });
       }
     } catch {
@@ -218,6 +230,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   switchAccount: async (targetUserId) => {
     set({ switchingAccount: true });
     try {
+      flushPendingUiPrefs();
       try {
         await getSyncEngine()?.syncNow({ quiet: true });
       } catch {
@@ -233,7 +246,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         id: res.user.id,
         username: res.user.username,
         isAdmin: claims?.isAdmin ?? Boolean(res.user.isAdmin),
+        uiPrefs: res.user.uiPrefs,
       };
+      useUiStore.getState().bindAccountPrefs(res.user.id, res.user.uiPrefs ?? {});
       set({ status: 'authenticated', user: nextUser, sessionExpired: false });
       startSyncEngine(res.user.id);
       void get().refreshMe();
@@ -246,6 +261,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   removeSavedAccount: async (targetUserId) => {
     await authApi.removeAccount(targetUserId);
     if (get().user?.id === targetUserId) {
+      useUiStore.getState().bindAccountPrefs(null);
       useUiStore.getState().dismissDialog();
       useQuizStore.getState().detachSession();
       stopSyncEngine();
@@ -270,6 +286,7 @@ if (typeof window !== 'undefined') {
     const st = useAuthStore.getState();
     if (!nextToken) {
       if (st.status === 'authenticated') {
+        useUiStore.getState().bindAccountPrefs(null);
         useUiStore.getState().dismissDialog();
         useQuizStore.getState().detachSession();
         stopSyncEngine();
@@ -281,6 +298,7 @@ if (typeof window !== 'undefined') {
     const claims = parseJwtSub(nextToken);
     if (!claims) return;
     if (st.user?.id !== claims.id || st.status !== 'authenticated') {
+      useUiStore.getState().bindAccountPrefs(claims.id);
       useUiStore.getState().dismissDialog();
       useQuizStore.getState().detachSession();
       stopSyncEngine();

@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   Library,
   Moon,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Shield,
@@ -31,6 +32,7 @@ import { ReauthModal } from '@/features/auth/AuthGate';
 import { Button } from '@/components/ui/Button';
 import { BackToTop } from '@/components/ui/BackToTop';
 import { RollingNumber } from '@/components/ui/RollingNumber';
+import { AppearanceModal } from '@/components/ui/AppearanceControls';
 import { AccountSwitcherModal } from '@/components/layout/AccountSwitcherModal';
 
 export type NavTab = 'dashboard' | 'setup' | 'library' | 'analytics' | 'english' | 'profile';
@@ -83,7 +85,6 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
   const sync = useSyncStore();
   const {
     theme,
-    setTheme,
     setLang,
     sidebarCollapsed,
     toggleSidebarCollapsed,
@@ -91,6 +92,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
   } = useUiStore();
   const [reauthOpen, setReauthOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [showLabNewBadge, setShowLabNewBadge] = useState<boolean>(() => shouldShowLabNewBadge());
 
   // Keyboard shortcut `[` to collapse/expand desktop sidebar
@@ -204,9 +206,6 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
   ];
 
   const isDarkActive = resolveIsDark(theme);
-  const toggleDark = () => {
-    setTheme(isDarkActive ? 'light' : 'dark');
-  };
 
   const todayTotal = todayAttempts + todayEnglishAttempts;
   const hasGoal = dailyGoal > 0;
@@ -307,13 +306,13 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
     } rounded-[10px] text-[14px] font-medium transition-[background-color,color,transform] duration-[120ms] ease-out cursor-pointer active:scale-[0.985] ${
       active
         ? 'bg-accent-soft text-accent'
-        : 'text-[#374151] dark:text-[#CBD5E1] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted'
+        : 'text-ink/80 hover:text-ink hover:bg-surface-muted'
     }`;
 
     const iconClass = `w-5 h-5 flex-shrink-0 transition-colors duration-[120ms] ${
       active
         ? 'text-accent'
-        : 'text-[#6B7280] dark:text-[#94A3B8] group-hover:text-ink'
+        : 'text-ink-muted group-hover:text-ink'
     }`;
 
     const inner = (
@@ -381,9 +380,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
     lang === 'zh'
       ? '当前语言：中文（点击切换为 English）'
       : 'Language: English (click to switch to Chinese)';
-  const themeTooltip = isDarkActive
-    ? bi('切换浅色模式', 'Switch to light mode')
-    : bi('切换深色模式', 'Switch to dark mode');
+  const themeTooltip = bi('外观与主题配色', 'Appearance & Color Themes');
 
   const ringRadius = 8;
   const ringCircumference = 2 * Math.PI * ringRadius;
@@ -603,16 +600,16 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
                 <button
                   type="button"
                   data-testid="sidebar-theme-btn"
-                  onClick={toggleDark}
+                  onClick={() => setAppearanceOpen(true)}
                   title={themeTooltip}
                   aria-label={themeTooltip}
-                  className="sidebar-focus w-10 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
+                  className="sidebar-focus relative w-10 h-9 rounded-[10px] text-ink-muted hover:text-ink hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer"
                 >
-                  {isDarkActive ? (
-                    <Sun className="w-5 h-5" strokeWidth={1.75} />
-                  ) : (
-                    <Moon className="w-5 h-5" strokeWidth={1.75} />
-                  )}
+                  <Palette className="w-5 h-5" strokeWidth={1.75} />
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1.5 right-2 w-2 h-2 rounded-full bg-accent ring-2 ring-surface"
+                  />
                 </button>
               </div>
             ) : (
@@ -623,15 +620,15 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
                   title={langTooltip}
                   aria-label={langTooltip}
                   onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-                  className="sidebar-focus flex-1 h-9 px-2.5 rounded-[10px] text-[13px] font-medium text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center gap-2 transition-[background-color,color] duration-[120ms] cursor-pointer"
+                  className="sidebar-focus flex-1 h-9 px-2.5 rounded-[10px] text-[13px] font-medium text-ink-muted hover:text-ink hover:bg-surface-muted inline-flex items-center justify-center gap-2 transition-[background-color,color] duration-[120ms] cursor-pointer"
                 >
                   <Globe className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} />
                   <span className="inline-flex items-center gap-1">
-                    <span className={lang === 'zh' ? 'text-ink font-semibold' : 'text-[#6B7280] dark:text-[#94A3B8]'}>
+                    <span className={lang === 'zh' ? 'text-ink font-semibold' : 'text-ink-muted'}>
                       中
                     </span>
                     <span aria-hidden="true" className="text-line">/</span>
-                    <span className={lang === 'en' ? 'text-ink font-semibold' : 'text-[#6B7280] dark:text-[#94A3B8]'}>
+                    <span className={lang === 'en' ? 'text-ink font-semibold' : 'text-ink-muted'}>
                       EN
                     </span>
                   </span>
@@ -640,16 +637,20 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
                 <button
                   type="button"
                   data-testid="sidebar-theme-btn"
-                  onClick={toggleDark}
+                  onClick={() => setAppearanceOpen(true)}
                   title={themeTooltip}
                   aria-label={themeTooltip}
-                  className="sidebar-focus w-9 h-9 rounded-[10px] text-[#6B7280] dark:text-[#94A3B8] hover:text-ink hover:bg-[#F3F4F6] dark:hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer flex-shrink-0"
+                  className="sidebar-focus relative w-9 h-9 rounded-[10px] text-ink-muted hover:text-ink hover:bg-surface-muted inline-flex items-center justify-center transition-[background-color,color] duration-[120ms] cursor-pointer flex-shrink-0"
                 >
                   {isDarkActive ? (
-                    <Sun className="w-5 h-5" strokeWidth={1.75} />
+                    <Moon className="w-4 h-4" strokeWidth={1.8} />
                   ) : (
-                    <Moon className="w-5 h-5" strokeWidth={1.75} />
+                    <Sun className="w-4 h-4" strokeWidth={1.8} />
                   )}
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-1.5 right-1.5 w-2 h-2 rounded-full bg-accent ring-[1.5px] ring-surface"
+                  />
                 </button>
               </div>
             )}
@@ -697,16 +698,17 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
           </button>
           <button
             type="button"
-            onClick={toggleDark}
-            className="sidebar-focus w-8 h-8 rounded-lg border border-line text-[#6B7280] dark:text-[#94A3B8] hover:text-ink flex items-center justify-center"
+            data-testid="mobile-theme-btn"
+            onClick={() => setAppearanceOpen(true)}
+            className="sidebar-focus relative w-8 h-8 rounded-lg border border-line text-ink-muted hover:text-ink flex items-center justify-center cursor-pointer"
             title={themeTooltip}
             aria-label={themeTooltip}
           >
-            {isDarkActive ? (
-              <Sun className="w-4 h-4" strokeWidth={1.75} />
-            ) : (
-              <Moon className="w-4 h-4" strokeWidth={1.75} />
-            )}
+            <Palette className="w-4 h-4" strokeWidth={1.75} />
+            <span
+              aria-hidden="true"
+              className="absolute bottom-1 right-1 w-2 h-2 rounded-full bg-accent ring-[1.5px] ring-surface"
+            />
           </button>
         </div>
       </header>
@@ -788,6 +790,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
       )}
 
       {!wideMode && <BackToTop />}
+      <AppearanceModal open={appearanceOpen} onClose={() => setAppearanceOpen(false)} />
       <AccountSwitcherModal open={switcherOpen} onClose={() => setSwitcherOpen(false)} />
       <ReauthModal open={reauthOpen} onClose={() => setReauthOpen(false)} />
     </div>

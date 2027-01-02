@@ -4,13 +4,14 @@ import {
   Brain,
   Database,
   Download,
+  Palette,
   RefreshCw,
   RotateCcw,
   Settings2,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import type { LabSettings } from '@qs/shared';
+import type { LabSettings, ThemeMode } from '@qs/shared';
 import type { LiveLabSnapshot, LabStats } from '@/lab/hooks';
 import { getLabSyncEngine, type LabQuarantinedOutboxOp } from '@/lab/syncEngine';
 import { useLabSyncStore } from '@/lab/useLabSyncStore';
@@ -19,6 +20,7 @@ import { useBi } from '@/i18n/useBi';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { QuizFontSettingsBlock, ThemeSwatchGrid } from '@/components/ui/AppearanceControls';
 
 interface LabSettingsViewProps {
   data: LiveLabSnapshot;
@@ -28,7 +30,7 @@ interface LabSettingsViewProps {
 export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats }) => {
   const { bi } = useBi();
   const sync = useLabSyncStore();
-  const { confirm, pushToast } = useUiStore();
+  const { theme, setTheme, confirm, pushToast } = useUiStore();
   const [settings, setSettings] = useState<LabSettings>(data.settings);
   const [syncingNow, setSyncingNow] = useState(false);
   const [quarantinedOps, setQuarantinedOps] = useState<LabQuarantinedOutboxOp[]>([]);
@@ -164,8 +166,46 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
         </div>
       </div>
 
-      {/* Retention Target */}
+      {/* Appearance & Reading Preferences */}
       <Card className="space-y-4 anim-stagger card-hover" style={{ '--stagger-i': 0 } as React.CSSProperties}>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-line">
+          <div className="flex items-center gap-2">
+            <Palette className="w-4 h-4 text-accent" />
+            <h2 className="text-sm font-semibold text-ink">{bi('外观配色与刷题字号', 'Appearance & Reading Font')}</h2>
+          </div>
+          <div className="inline-flex p-1 rounded-xl bg-surface-muted border border-line">
+            {(
+              [
+                { k: 'light', label: bi('浅色纸感', 'Light') },
+                { k: 'dark', label: bi('深邃夜间', 'Dark') },
+                { k: 'system', label: bi('跟随系统', 'System') },
+              ] as Array<{ k: ThemeMode; label: string }>
+            ).map((m) => (
+              <button
+                key={m.k}
+                type="button"
+                onClick={() => setTheme(m.k)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  theme === m.k
+                    ? 'bg-surface text-ink shadow-sm'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <ThemeSwatchGrid isLabContext />
+
+        <div className="pt-3 border-t border-line">
+          <QuizFontSettingsBlock />
+        </div>
+      </Card>
+
+      {/* Retention Target */}
+      <Card className="space-y-4 anim-stagger card-hover" style={{ '--stagger-i': 1 } as React.CSSProperties}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Brain className="w-4 h-4 text-accent" />
