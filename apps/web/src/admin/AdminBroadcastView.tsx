@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, FileUp, Search, Send } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, FileUp, Search, Send, Users } from 'lucide-react';
 import type { Question } from '@qs/shared';
 import { adminApi, type AdminUserRow } from '@/lib/api';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
@@ -29,6 +29,7 @@ export const AdminBroadcastView: React.FC = () => {
   const [multiUids, setMultiUids] = useState<Set<string>>(new Set());
   const [bankName, setBankName] = useState('官方推荐题库');
   const [rawInput, setRawInput] = useState('');
+  const [dragActive, setDragActive] = useState(false);
   const [parsedQs, setParsedQs] = useState<Question[]>([]);
   const [previewStale, setPreviewStale] = useState(false);
   const [parseWarning, setParseWarning] = useState<{
@@ -88,6 +89,16 @@ export const AdminBroadcastView: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userSearch, pushToast]);
 
+  const parsedBreakdown = useMemo(() => {
+    const subs = new Set<string>();
+    const types: Record<string, number> = {};
+    for (const q of parsedQs) {
+      subs.add(q.sub);
+      types[q.type] = (types[q.type] || 0) + 1;
+    }
+    return { subCount: subs.size, types };
+  }, [parsedQs]);
+
   const invalidatePreview = () => {
     setSummary(null);
     setParseWarning(null);
@@ -112,22 +123,31 @@ export const AdminBroadcastView: React.FC = () => {
     }
   };
 
-  const parseContent = (text: string, kind: 'json' | 'text' = 'json'): number => {
+  const parseContent = (
+    text: string,
+    kind: 'json' | 'text' = 'json',
+    uploadedMediaByName?: Record<string, string>,
+  ): number => {
     setRawInput(text);
     setSummary(null);
     if (kind === 'text') {
-      const res = parsePlainTextQuestions(text, bankName || '公共题库', '导入章节');
+      const res = parsePlainTextQuestions(text, bankName || '公共题库', '导入章节', {
+        uploadedMediaByName,
+      });
       applyParseResult(res);
       return res.questions.length;
     }
     const loose = parseLooseJson(text);
     if (loose.data) {
-      const san = sanitizeImportedBank(loose.data, bankName || '公共题库', '导入章节');
+      const san = sanitizeImportedBank(loose.data, bankName || '公共题库', '导入章节', {
+        uploadedMediaByName,
+      });
       applyParseResult(san);
       return san.questions.length;
     }
-    // Fall back to plain text heuristic if not JSON
-    const res = parsePlainTextQuestions(text, bankName || '公共题库', '导入章节');
+    const res = parsePlainTextQuestions(text, bankName || '公共题库', '导入章节', {
+      uploadedMediaByName,
+    });
     applyParseResult(res);
     return res.questions.length;
   };
@@ -138,7 +158,7 @@ export const AdminBroadcastView: React.FC = () => {
     try {
       const ext = await extractTextFromFile(f);
       if (!mountedRef.current) return;
-      const count = parseContent(ext.text, ext.kind);
+      const count = parseContent(ext.text, ext.kind, ext.zipMediaByName);
       if (count > 0) {
         pushToast(`已从 ${f.name} 解析出 ${count} 道有效题目`, 'success');
       } else {
@@ -208,9 +228,9 @@ export const AdminBroadcastView: React.FC = () => {
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-xl font-semibold text-ink">题库广播下发</h1>
+        <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink">题库广播下发</h1>
         <p className="text-xs text-ink-muted mt-0.5">
-          同时支持 JSON、TXT、Word (.docx) 与 PDF 解析预览后下发至指定用户或全员
+          支持拖拽 .zip / .json / .docx / .md / .txt / .html / .pdf 解析预览后自动去重下发
         </p>
       </div>
 
@@ -221,16 +241,22 @@ export const AdminBroadcastView: React.FC = () => {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Left Target Configuration */}
         <Card className="lg:col-span-5 space-y-4">
+          <div className="flex items-center gap-2 text-sm font-semibold text-ink">
+            <Users className="w-4 h-4 text-accent" />
+            <span>下发配置</span>
+          </div>
+
           <div>
-            <label className="block text-xs font-medium text-ink-muted mb-1">默认归属题库/科目名称</label>
+            <label className="block text-xs font-medium text-ink-muted mb-1.5">默认归属题库 / 科目名称</label>
             <input
               value={bankName}
               onChange={(e) => {
                 setBankName(e.target.value);
                 invalidatePreview();
               }}
-              className="w-full h-9 px-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none"
+              className="w-full h-9 px-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
             />
           </div>
 
@@ -246,10 +272,10 @@ export const AdminBroadcastView: React.FC = () => {
                   key={m.k}
                   type="button"
                   onClick={() => setTarget(m.k as typeof target)}
-                  className={`py-2 rounded-xl border font-medium ${
+                  className={`py-2 rounded-xl border font-medium transition-all cursor-pointer ${
                     target === m.k
-                      ? 'border-accent bg-accent-soft text-accent'
-                      : 'border-line bg-canvas text-ink-muted'
+                      ? 'border-accent bg-accent-soft text-accent font-semibold shadow-sm'
+                      : 'border-line bg-canvas text-ink-muted hover:text-ink'
                   }`}
                 >
                   {m.label}
@@ -271,7 +297,7 @@ export const AdminBroadcastView: React.FC = () => {
               </div>
               {usersTotal > users.length && !userSearch.trim() && (
                 <div className="text-[11px] text-ink-muted">
-                  当前仅展示前 {users.length} 名用户，共 {usersTotal} 人；可输入用户名关键词精确检索。
+                  当前展示前 {users.length} 名用户（共 {usersTotal} 人），输入关键词可精确检索。
                 </div>
               )}
             </div>
@@ -292,24 +318,48 @@ export const AdminBroadcastView: React.FC = () => {
 
           {target === 'multi' && (
             <div className="space-y-1.5">
-              <div className="text-[11px] text-ink-muted">
-                已勾选 {multiUids.size} 名用户
+              <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                <span>已勾选 {multiUids.size} 名用户</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMultiUids(new Set(users.map((u) => u.id)))}
+                    className="text-accent hover:underline cursor-pointer"
+                  >
+                    全选当前
+                  </button>
+                  {multiUids.size > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setMultiUids(new Set())}
+                      className="text-ink-muted hover:text-ink cursor-pointer"
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="max-h-48 overflow-y-auto custom-scroll border border-line rounded-xl p-2 space-y-1">
+              <div className="max-h-48 overflow-y-auto custom-scroll border border-line rounded-xl p-2 space-y-1 bg-canvas/50">
                 {users.map((u) => (
-                  <label key={u.id} className="flex items-center gap-2 text-xs px-2 py-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={multiUids.has(u.id)}
-                      onChange={(e) => {
-                        const next = new Set(multiUids);
-                        if (e.target.checked) next.add(u.id);
-                        else next.delete(u.id);
-                        setMultiUids(next);
-                      }}
-                      className="accent-[var(--accent)]"
-                    />
-                    <span className="text-ink">{u.username}</span>
+                  <label
+                    key={u.id}
+                    className="flex items-center justify-between gap-2 text-xs px-2 py-1.5 rounded-lg hover:bg-surface-muted/60 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={multiUids.has(u.id)}
+                        onChange={(e) => {
+                          const next = new Set(multiUids);
+                          if (e.target.checked) next.add(u.id);
+                          else next.delete(u.id);
+                          setMultiUids(next);
+                        }}
+                        className="accent-[var(--accent)]"
+                      />
+                      <span className="text-ink truncate">{u.username}</span>
+                    </span>
+                    <span className="text-[11px] text-ink-muted tabular-nums">{u.question_count} 题</span>
                   </label>
                 ))}
                 {users.length === 0 && (
@@ -319,7 +369,7 @@ export const AdminBroadcastView: React.FC = () => {
             </div>
           )}
 
-          <div className="pt-2 border-t border-line flex items-center justify-between">
+          <div className="pt-3 border-t border-line flex items-center justify-between gap-2">
             <Badge tone={parsedQs.length && !previewStale ? 'success' : previewStale ? 'warning' : 'neutral'}>
               {previewStale ? '预览已过期，请重解析' : `已就绪 ${parsedQs.length} 题`}
             </Badge>
@@ -343,8 +393,9 @@ export const AdminBroadcastView: React.FC = () => {
                   : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
               }`}
             >
-              <div className="font-semibold">
-                {summary.failed > 0 ? '下发部分完成汇总：' : '下发完成汇总：'}
+              <div className="font-semibold inline-flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {summary.failed > 0 ? '下发部分完成' : '下发完成'}
               </div>
               <div>
                 目标 {summary.total} 人 | 成功 {summary.success} | 失败 {summary.failed} | 去重跳过{' '}
@@ -354,42 +405,75 @@ export const AdminBroadcastView: React.FC = () => {
           )}
         </Card>
 
-        <Card className="lg:col-span-7 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm font-semibold text-ink whitespace-nowrap">上传或粘贴题源</span>
-            <div>
-              <input
-                ref={fileRef}
-                type="file"
-                accept=".json,.txt,.docx,.pdf"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handleFile(f);
-                  e.target.value = '';
-                }}
-              />
-              <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()} loading={busy}>
-                <FileUp className="w-3.5 h-3.5" />
-                导入 .json / .txt / .docx / .pdf
-              </Button>
+        {/* Right Dropzone & Preview */}
+        <Card className="lg:col-span-7 space-y-3.5">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragActive(false);
+              const f = e.dataTransfer.files?.[0];
+              if (f) void handleFile(f);
+            }}
+            onClick={() => fileRef.current?.click()}
+            className={`p-4 rounded-xl border-2 border-dashed text-center cursor-pointer transition-all ${
+              dragActive
+                ? 'border-accent bg-accent-soft/60'
+                : 'border-line bg-canvas/55 hover:border-accent/50 hover:bg-surface-muted/40'
+            }`}
+          >
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".zip,.json,.txt,.md,.docx,.html,.htm,.pdf"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleFile(f);
+                e.target.value = '';
+              }}
+            />
+            <div className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-accent-soft text-accent mb-1.5">
+              <FileUp className="w-4 h-4" />
+            </div>
+            <div className="text-xs font-semibold text-ink">
+              点击选择或拖拽题库文件到此处
+            </div>
+            <div className="text-[11px] text-ink-muted mt-0.5">
+              支持 .zip / .json / .docx / .md / .txt / .html / .pdf
             </div>
           </div>
 
           <textarea
-            rows={10}
+            rows={8}
             value={rawInput}
             onChange={(e) => {
               setRawInput(e.target.value);
               invalidatePreview();
             }}
-            placeholder='在此粘贴 JSON 题库或带 "答案：" 行的纯文本试卷…'
+            placeholder='也可直接粘贴 JSON 题库或带 "答案：" 行的纯文本试卷…'
             className="w-full p-3 rounded-xl bg-canvas border border-line font-mono text-xs text-ink outline-none focus:border-accent"
           />
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {parsedQs.length > 0 && (
+                <>
+                  <Badge tone="accent">{parsedBreakdown.subCount} 科目</Badge>
+                  {Object.entries(parsedBreakdown.types).map(([tp, cnt]) => (
+                    <Badge key={tp} tone="neutral">
+                      {tp}: {cnt}
+                    </Badge>
+                  ))}
+                </>
+              )}
+            </div>
             <Button size="sm" variant="secondary" onClick={() => parseContent(rawInput)}>
-              解析并预览 ({rawInput.length} chars)
+              解析并预览 ({rawInput.length} 字符)
             </Button>
           </div>
 
@@ -410,15 +494,25 @@ export const AdminBroadcastView: React.FC = () => {
           )}
 
           {parsedQs.length > 0 && (
-            <div className="max-h-44 overflow-y-auto custom-scroll border border-line rounded-xl divide-y divide-line">
-              {parsedQs.slice(0, 20).map((q, i) => (
-                <div key={q.id} className="p-2.5 text-xs">
-                  <span className="font-mono text-ink-muted mr-2">
-                    #{i + 1} [{q.type}]
-                  </span>
-                  <span className="text-ink">{q.q}</span>
+            <div className="max-h-52 overflow-y-auto custom-scroll border border-line rounded-xl divide-y divide-line">
+              {parsedQs.slice(0, 30).map((q, i) => (
+                <div key={q.id} className="p-2.5 text-xs flex items-start gap-2">
+                  <Badge tone="neutral" className="text-[10px] flex-shrink-0">
+                    #{i + 1} {q.type}
+                  </Badge>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-ink line-clamp-2">{q.q}</div>
+                    <div className="text-[11px] text-ink-muted mt-0.5 truncate">
+                      {q.sub} / {q.chap}
+                    </div>
+                  </div>
                 </div>
               ))}
+              {parsedQs.length > 30 && (
+                <div className="py-2 text-center text-[11px] text-ink-muted">
+                  已预览前 30 题，共 {parsedQs.length} 题
+                </div>
+              )}
             </div>
           )}
         </Card>

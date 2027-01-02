@@ -1,13 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Check, Plus, RefreshCw, Save, Search, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  Image as ImageIcon,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { type Question, type QuestionType } from '@qs/shared';
 import { ApiError, adminApi, type AdminUserRow } from '@/lib/api';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
+import { naturalCompare } from '@/lib/text';
 import { useUiStore } from '@/store/useUiStore';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { MediaContent } from '@/components/ui/MediaContent';
 import {
   computePendingAdminDeletes,
   isAdminSaveSnapshotCurrent,
@@ -22,6 +35,16 @@ import {
 interface AdminBankEditorViewProps {
   initialUserId?: string;
 }
+
+const PAGE_SIZE = 30;
+
+const TYPE_LABELS: Record<QuestionType, string> = {
+  mcq: '单选',
+  multi: '多选',
+  tf: '判断',
+  fill: '填空',
+  qa: '问答',
+};
 
 export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initialUserId }) => {
   const { confirm, pushToast } = useUiStore();
@@ -41,6 +64,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
   const [visualDirty, setVisualDirty] = useState(false);
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [subFilter, setSubFilter] = useState('all');
   const [typeFilter, setTypeFilter] = useState<'all' | QuestionType>(
     () =>
       readSelectMemory('admin_bank_type', 'all', [
@@ -52,6 +76,8 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         'qa',
       ]) as 'all' | QuestionType,
   );
+  const [page, setPage] = useState(1);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loadingBank, setLoadingBank] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [conflictInfo, setConflictInfo] = useState<{
@@ -59,6 +85,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
     serverVersion?: number;
   } | null>(null);
   const [saving, setSaving] = useState(false);
+
   const loadSeqRef = useRef(0);
   const draftRevRef = useRef(0);
   const savingRef = useRef(false);
@@ -67,14 +94,10 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
   const loadedCtxRef = useRef<LoadedBankContext | null>(loadedCtx);
   loadedCtxRef.current = loadedCtx;
 
-  // Sync when navigating from AdminUsersView with a new initialUserId
   useEffect(() => {
-    if (initialUserId) {
-      setSelectedUid(initialUserId);
-    }
+    if (initialUserId) setSelectedUid(initialUserId);
   }, [initialUserId]);
 
-  // Load first 100 users as selector candidates; NEVER silently overwrite an explicit initialUserId
   useEffect(() => {
     let cancelled = false;
     void adminApi
@@ -93,8 +116,9 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         if (savedUid && (existsInPage || !allUsersFetched)) {
           setSelectedUid(savedUid);
         } else if (r.users.length) {
-          setSelectedUid(r.users[0].id);
-          writeSelectMemory('admin_bank_uid', r.users[0].id);
+          const preferred = r.users.find((u) => u.question_count > 0) || r.users[0];
+          setSelectedUid(preferred.id);
+          writeSelectMemory('admin_bank_uid', preferred.id);
         } else {
           setSelectedUid('');
           writeSelectMemory('admin_bank_uid', '');
@@ -102,15 +126,13 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       })
       .catch((e) => {
         if (cancelled) return;
-        const msg = e instanceof Error ? e.message : String(e);
-        pushToast(`加载用户列表失败：${msg}`, 'error');
+        pushToast(`加载用户列表失败：${e instanceof Error ? e.message : String(e)}`, 'error');
       });
     return () => {
       cancelled = true;
     };
   }, [initialUserId, pushToast]);
 
-  // If selectedUid is outside the first 100 users, fetch its dossier summary to pin in selector
   useEffect(() => {
     if (!selectedUid) {
       setPinnedTargetUser(null);
@@ -144,7 +166,6 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       .catch((err) => {
         if (cancelled) return;
         setPinnedTargetUser(null);
-        // If a remembered admin_bank_uid was deleted (404) and wasn't explicitly passed in, fall back
         if (
           err instanceof ApiError &&
           err.status === 404 &&
@@ -177,6 +198,9 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       setExplicitDeletedIds([]);
       setVisualDirty(false);
       setJsonDirty(false);
+      setSubFilter('all');
+      setPage(1);
+      setExpandedId(null);
 
       if (!uid) {
         setLoadingBank(false);
@@ -189,9 +213,6 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         const first = setsRes.sets[0];
         if (!first) {
           setLoadedCtx(null);
-          setBankName('');
-          setQuestions([]);
-          setRawJson('[]');
           setLoadingBank(false);
           return;
         }
@@ -202,8 +223,6 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
           setLoadingBank(false);
           return;
         }
-        // Strip legacy duplicate aliases (stem/options/ans/analysis) from set-details so Raw JSON
-        // edits to canonical fields (e.g. clearing `d: ""`) are never resurrected on save.
         const nextQs = stripLegacyQuestionsAliases(detail.questions || []);
         const nextCtx: LoadedBankContext = {
           userId: uid,
@@ -236,9 +255,10 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
   }, [selectedUid, loadTargetBank]);
 
   const userOptions = useMemo(() => {
-    const list = pinnedTargetUser && !users.some((u) => u.id === pinnedTargetUser.id)
-      ? [pinnedTargetUser, ...users]
-      : users;
+    const list =
+      pinnedTargetUser && !users.some((u) => u.id === pinnedTargetUser.id)
+        ? [pinnedTargetUser, ...users]
+        : users;
     const opts = list.map((u) => ({
       value: u.id,
       label: `${u.username} (${u.question_count} 题)`,
@@ -249,44 +269,70 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
     return opts;
   }, [users, pinnedTargetUser, selectedUid]);
 
+  const subjects = useMemo(() => {
+    const s = new Set<string>();
+    for (const q of questions) s.add(q.sub);
+    return Array.from(s).sort(naturalCompare);
+  }, [questions]);
+
   const filtered = useMemo(() => {
     const qLower = search.trim().toLowerCase();
     return questions
       .map((item, index) => ({ item, index }))
       .filter(({ item }) => {
+        if (subFilter !== 'all' && item.sub !== subFilter) return false;
         if (typeFilter !== 'all' && item.type !== typeFilter) return false;
         if (
           qLower &&
-          !`${item.q} ${item.sub} ${item.chap} ${item.a}`.toLowerCase().includes(qLower)
+          !`${item.q} ${item.sub} ${item.chap} ${item.a} ${item.d} ${item.id}`
+            .toLowerCase()
+            .includes(qLower)
         ) {
           return false;
         }
         return true;
       });
-  }, [questions, search, typeFilter]);
+  }, [questions, search, subFilter, typeFilter]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, subFilter, typeFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const curPage = Math.min(page, totalPages);
+  const pageItems = useMemo(
+    () => filtered.slice((curPage - 1) * PAGE_SIZE, curPage * PAGE_SIZE),
+    [filtered, curPage],
+  );
 
   const auditIssues = useMemo(() => {
-    const issues: string[] = [];
+    const issues: Array<{ id: string; text: string }> = [];
     const seenStem = new Map<string, number>();
     questions.forEach((q, idx) => {
-      if (!q.q?.trim()) issues.push(`#${idx + 1} (${q.id}): 题干为空`);
+      if (!q.q?.trim()) issues.push({ id: q.id, text: `#${idx + 1} (${q.id}): 题干为空` });
       if (q.type === 'mcq' || q.type === 'multi') {
         if (!Array.isArray(q.o) || q.o.length < 2) {
-          issues.push(`#${idx + 1} (${q.id}): 选择题选项不足 2 个`);
+          issues.push({ id: q.id, text: `#${idx + 1} (${q.id}): 选择题选项不足 2 个` });
         }
       } else if (q.type === 'tf') {
         const up = String(q.a || '').trim().toUpperCase();
         if (up !== 'T' && up !== 'F') {
-          issues.push(`#${idx + 1} (${q.id}): 判断题答案 "${q.a}" 不是 T 或 F`);
+          issues.push({ id: q.id, text: `#${idx + 1} (${q.id}): 判断题答案 "${q.a}" 不是 T 或 F` });
         }
       } else if (q.type === 'fill' || q.type === 'qa') {
         if (!String(q.a || '').trim()) {
-          issues.push(`#${idx + 1} (${q.id}): ${q.type === 'qa' ? '问答题' : '填空题'}缺少答案`);
+          issues.push({
+            id: q.id,
+            text: `#${idx + 1} (${q.id}): ${q.type === 'qa' ? '问答题' : '填空题'}缺少答案`,
+          });
         }
       }
       const key = `${q.sub}::${q.q.trim()}`;
       if (seenStem.has(key)) {
-        issues.push(`#${idx + 1} 与 #${seenStem.get(key)! + 1} 同科题干疑似重复`);
+        issues.push({
+          id: q.id,
+          text: `#${idx + 1} 与 #${seenStem.get(key)! + 1} 同科题干疑似重复`,
+        });
       } else {
         seenStem.set(key, idx);
       }
@@ -311,11 +357,11 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
     setVisualDirty(true);
     setExplicitDeletedIds((prev) => (prev.includes(target.id) ? prev : [...prev, target.id]));
     setQuestions((prev) => prev.filter((_, i) => i !== idx));
+    if (expandedId === target.id) setExpandedId(null);
   };
 
   const switchMode = (nextMode: 'visual' | 'json') => {
-    if (savingRef.current) return;
-    if (nextMode === mode) return;
+    if (savingRef.current || nextMode === mode) return;
     if (nextMode === 'visual') {
       if (jsonDirty) {
         const parsed = parseRawQuestionsJson(rawJson);
@@ -328,8 +374,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         draftRevRef.current += 1;
         const nextIds = new Set(parsed.questions.map((q) => q.id));
         const serverIds = loadedCtx?.serverQuestionIds ?? questions.map((q) => q.id);
-        const removedInJson = serverIds.filter((id) => !nextIds.has(id));
-        setExplicitDeletedIds(removedInJson);
+        setExplicitDeletedIds(serverIds.filter((id) => !nextIds.has(id)));
         setQuestions(parsed.questions);
         setJsonDirty(false);
         setVisualDirty(true);
@@ -337,7 +382,6 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       setMode('visual');
       return;
     }
-    // visual -> json: serialize current questions into rawJson
     setRawJson(JSON.stringify(questions, null, 2));
     setJsonError(null);
     setJsonDirty(false);
@@ -362,7 +406,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
     writeSelectMemory('admin_bank_uid', nextUid);
   };
 
-  const handleSave = async () => {
+  const handleSave = useCallback(async () => {
     if (savingRef.current) return;
     if (loadingBank) {
       pushToast('正在加载目标题库，请稍候', 'warning');
@@ -374,7 +418,6 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
     }
 
     let payloadQs: Question[] = [];
-
     if (mode === 'json') {
       const parsed = parseRawQuestionsJson(rawJson);
       if (!parsed.ok) {
@@ -395,8 +438,6 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       payloadQs = validated.questions;
     }
 
-    // R1: Unified pre-save deletion confirmation for BOTH visual & Raw JSON modes.
-    // Switching modes (e.g. Raw JSON -> Visual) never bypasses explicit deletion approval.
     const deletesToSend = computePendingAdminDeletes({
       mode,
       serverQuestionIds: loadedCtx.serverQuestionIds,
@@ -404,8 +445,6 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       explicitDeletedIds,
     });
 
-    // Snapshot editor context & draft revision BEFORE awaiting confirm modal so any user switch,
-    // reload, or concurrent edit while the dialog is open cleanly aborts the stale save.
     const saveSnapshot: AdminSaveSnapshot = {
       userId: loadedCtx.userId,
       setId: loadedCtx.setId,
@@ -421,8 +460,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       const targetLabel =
         userOptions.find((u) => u.value === loadedCtx.userId)?.label || loadedCtx.userId;
       const okDelete = await confirm({
-        title:
-          payloadQs.length === 0 ? '确认清空目标用户题库' : '确认从云端题库永久移除题目',
+        title: payloadQs.length === 0 ? '确认清空目标用户题库' : '确认从云端题库永久移除题目',
         message: `目标用户：${targetLabel}\n题库名称：${saveBankName}\n本次保存将永久移除 ${deletesToSend.length} 道已有题目（原共 ${loadedCtx.serverQuestionIds.length} 道，保存后保留 ${payloadQs.length} 道，对应题目的星标也会同步清除）。确认继续吗？`,
         danger: true,
       });
@@ -454,8 +492,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         saveExpectedVersion,
         deletesToSend,
       );
-      const nextVersion =
-        typeof res.version === 'number' ? res.version : saveExpectedVersion + 1;
+      const nextVersion = typeof res.version === 'number' ? res.version : saveExpectedVersion + 1;
       const reconciled = reconcileAdminSaveResponse({
         snapshot: saveSnapshot,
         currentLoadSeq: loadSeqRef.current,
@@ -465,9 +502,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         serverVersion: nextVersion,
       });
 
-      if (reconciled.kind === 'ignore_stale_context') {
-        return;
-      }
+      if (reconciled.kind === 'ignore_stale_context') return;
 
       const nextCtx: LoadedBankContext = {
         ...loadedCtxRef.current!,
@@ -501,9 +536,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         selectedUidRef.current === saveSnapshot.userId
       ) {
         if (e instanceof ApiError && e.status === 409) {
-          setConflictInfo({
-            message: e.message,
-          });
+          setConflictInfo({ message: e.message });
           pushToast('保存被拦截：云端题库版本已更新，草稿已保留', 'warning');
         } else {
           pushToast(e instanceof Error ? e.message : String(e), 'error');
@@ -513,28 +546,73 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
       savingRef.current = false;
       setSaving(false);
     }
-  };
+  }, [
+    loadingBank,
+    loadedCtx,
+    selectedUid,
+    mode,
+    rawJson,
+    questions,
+    explicitDeletedIds,
+    bankName,
+    userOptions,
+    confirm,
+    pushToast,
+  ]);
 
+  const isDirty = visualDirty || jsonDirty;
   const canEdit = Boolean(loadedCtx && loadedCtx.userId === selectedUid && !loadingBank && !loadError);
+
+  // Ctrl+S / Cmd+S quick save
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (!canEdit || !isDirty) return;
+        e.preventDefault();
+        void handleSave();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [canEdit, isDirty, handleSave]);
+
+  const focusIssueQuestion = (qid: string) => {
+    setMode('visual');
+    setSubFilter('all');
+    setTypeFilter('all');
+    setSearch(qid);
+    setExpandedId(qid);
+  };
 
   return (
     <div className="space-y-5">
+      {/* Header & Mode Switch */}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-ink">用户题库在线编辑与质检</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink">
+              用户题库在线编辑与质检
+            </h1>
+            {loadedCtx && (
+              <Badge tone="neutral">v{loadedCtx.version}</Badge>
+            )}
+            {isDirty && (
+              <Badge tone="warning">未保存修改 (Ctrl+S)</Badge>
+            )}
+          </div>
           <p className="text-xs text-ink-muted mt-0.5">
-            支持单/多/判/填/问五类题型过滤，带乐观版本锁防止覆盖用户新同步题目
-            {loadedCtx && ` | 基线版本 v${loadedCtx.version}`}
+            支持完整可视化编辑（题干 / 选项 / 答案 / 解析 / 短文 / 配图预览）与 Raw JSON，带乐观版本锁防覆盖
           </p>
         </div>
+
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex p-0.5 rounded-xl bg-surface-muted border border-line text-xs">
             <button
               type="button"
               disabled={saving}
               onClick={() => switchMode('visual')}
-              className={`px-3 py-1.5 rounded-lg whitespace-nowrap disabled:opacity-50 ${
-                mode === 'visual' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-ink-muted'
+              className={`px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                mode === 'visual' ? 'bg-surface text-ink font-semibold shadow-sm' : 'text-ink-muted hover:text-ink'
               }`}
             >
               可视化编辑
@@ -543,8 +621,8 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
               type="button"
               disabled={saving}
               onClick={() => switchMode('json')}
-              className={`px-3 py-1.5 rounded-lg whitespace-nowrap disabled:opacity-50 ${
-                mode === 'json' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-ink-muted'
+              className={`px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                mode === 'json' ? 'bg-surface text-ink font-semibold shadow-sm' : 'text-ink-muted hover:text-ink'
               }`}
             >
               Raw JSON
@@ -555,7 +633,6 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
             variant="outline"
             disabled={loadingBank || saving || !selectedUid}
             onClick={() => void loadTargetBank(selectedUid)}
-            className="whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingBank ? 'animate-spin' : ''}`} />
             刷新
@@ -566,7 +643,6 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
             loading={saving}
             disabled={!canEdit || saving}
             onClick={() => void handleSave()}
-            className="whitespace-nowrap"
           >
             <Save className="w-3.5 h-3.5" />
             保存推送
@@ -574,8 +650,9 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         </div>
       </div>
 
+      {/* Filters Row */}
       <Card padding="sm" className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-        <div className="sm:col-span-4">
+        <div className="sm:col-span-3">
           <CustomSelect
             fullWidth
             disabled={saving}
@@ -586,17 +663,39 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
           />
         </div>
 
-        <div className="sm:col-span-5 relative">
+        <div className="sm:col-span-3">
+          <CustomSelect
+            fullWidth
+            ariaLabel="筛选科目"
+            value={subFilter}
+            onChange={setSubFilter}
+            options={[
+              { value: 'all', label: `全部科目 (${subjects.length})` },
+              ...subjects.map((s) => ({ value: s, label: s })),
+            ]}
+          />
+        </div>
+
+        <div className="sm:col-span-4 relative">
           <Search className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索题干 / 科目 / 章节…"
-            className="w-full h-9 pl-9 pr-3 rounded-xl bg-canvas border border-line text-xs text-ink outline-none"
+            placeholder="搜索题干 / 章节 / 解析 / ID…"
+            className="w-full h-9 pl-9 pr-8 rounded-xl bg-canvas border border-line text-xs text-ink outline-none focus:border-accent"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
-        <div className="sm:col-span-3">
+        <div className="sm:col-span-2">
           <CustomSelect
             fullWidth
             ariaLabel="筛选题型"
@@ -650,20 +749,28 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
           </Button>
         </Card>
       ) : loadingBank ? (
-        <Card className="p-8 text-center text-xs text-ink-muted">正在加载目标用户题库…</Card>
+        <Card className="p-10 text-center text-xs text-ink-muted">正在加载目标用户题库…</Card>
       ) : !loadedCtx ? (
-        <Card className="p-8 text-center text-xs text-ink-muted">该用户尚未建立云端题库。</Card>
+        <Card className="p-10 text-center text-xs text-ink-muted">该用户尚未建立云端题库。</Card>
       ) : (
         <>
           {auditIssues.length > 0 ? (
             <details className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200">
               <summary className="cursor-pointer font-semibold inline-flex items-center gap-1.5">
                 <AlertTriangle className="w-4 h-4" />
-                发现 {auditIssues.length} 处质量隐患
+                发现 {auditIssues.length} 处质量隐患（点击条目可定位编辑）
               </summary>
-              <ul className="mt-2 space-y-1 list-disc pl-5 max-h-36 overflow-y-auto">
-                {auditIssues.map((msg, i) => (
-                  <li key={i}>{msg}</li>
+              <ul className="mt-2 space-y-1 max-h-40 overflow-y-auto custom-scroll">
+                {auditIssues.map((iss, i) => (
+                  <li key={i}>
+                    <button
+                      type="button"
+                      onClick={() => focusIssueQuestion(iss.id)}
+                      className="text-left hover:underline cursor-pointer"
+                    >
+                      {iss.text}
+                    </button>
+                  </li>
                 ))}
               </ul>
             </details>
@@ -671,14 +778,14 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
             questions.length > 0 && (
               <div className="px-3 py-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1.5">
                 <Check className="w-4 h-4" />
-                质量巡检通过（0 异常）
+                质量巡检通过（共 {questions.length} 题，0 异常）
               </div>
             )
           )}
 
           {mode === 'json' ? (
             <textarea
-              rows={20}
+              rows={22}
               value={rawJson}
               onChange={(e) => {
                 draftRevRef.current += 1;
@@ -686,87 +793,299 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
                 setJsonDirty(true);
                 setJsonError(null);
               }}
-              className="w-full p-4 rounded-2xl bg-surface border border-line font-mono text-xs text-ink outline-none focus:border-accent"
+              className="w-full p-4 rounded-2xl bg-[#0c1017] text-slate-100 border border-line font-mono text-xs leading-relaxed outline-none focus:border-accent"
             />
           ) : (
-            <div className="space-y-3">
-              {filtered.slice(0, 60).map(({ item, index }) => (
-                <Card key={item.id} padding="sm" className="space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-                      <Badge tone="accent" className="flex-shrink-0">{item.type}</Badge>
-                      <input
-                        value={item.sub}
-                        onChange={(e) => updateQuestionAt(index, { sub: e.target.value })}
-                        className="h-7 px-2 rounded-lg bg-canvas border border-line text-xs text-ink min-w-[90px] flex-1 sm:flex-none sm:w-28"
-                      />
-                      <input
-                        value={item.chap}
-                        onChange={(e) => updateQuestionAt(index, { chap: e.target.value })}
-                        className="h-7 px-2 rounded-lg bg-canvas border border-line text-xs text-ink min-w-[100px] flex-1 sm:flex-none sm:w-32"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteVisualAt(index)}
-                      className="p-1.5 text-ink-muted hover:text-red-500 flex-shrink-0"
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+                <span className="tabular-nums">
+                  命中 {filtered.length} / {questions.length} 题（点击卡片展开编辑完整选项、解析与短文）
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    draftRevRef.current += 1;
+                    setVisualDirty(true);
+                    const newId =
+                      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                        ? crypto.randomUUID()
+                        : `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                    const defaultSub = subFilter !== 'all' ? subFilter : subjects[0] || '默认科目';
+                    setQuestions((prev) => [
+                      {
+                        id: newId,
+                        type: 'mcq',
+                        sub: defaultSub,
+                        chap: '默认章节',
+                        q: '新题目题干',
+                        o: ['选项 A', '选项 B', '选项 C', '选项 D'],
+                        a: 'A',
+                        d: '',
+                      },
+                      ...prev,
+                    ]);
+                    setPage(1);
+                    setExpandedId(newId);
+                  }}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  新增一道题
+                </Button>
+              </div>
+
+              {pageItems.map(({ item, index }) => {
+                const isOpen = expandedId === item.id;
+                const isChoice = item.type === 'mcq' || item.type === 'multi';
+                return (
+                  <Card key={item.id} padding="none" className="overflow-hidden">
+                    {/* Summary Row */}
+                    <div
+                      onClick={() => setExpandedId(isOpen ? null : item.id)}
+                      className="px-3.5 py-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-surface-muted/40 transition-colors"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  <textarea
-                    rows={2}
-                    value={item.q}
-                    onChange={(e) => updateQuestionAt(index, { q: e.target.value })}
-                    className="w-full p-2.5 rounded-xl bg-canvas border border-line text-xs text-ink outline-none"
-                  />
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="text-ink-muted">答案：</span>
-                    <input
-                      value={item.a}
-                      onChange={(e) => updateQuestionAt(index, { a: e.target.value })}
-                      className="h-7 px-2 rounded-lg bg-canvas border border-line font-mono text-xs text-ink w-40"
-                    />
-                    {item.media && item.media.length > 0 && (
-                      <Badge tone="neutral">media: {item.media.length}</Badge>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="font-mono text-ink-muted">#{index + 1}</span>
+                          <Badge tone="accent">{TYPE_LABELS[item.type] || item.type}</Badge>
+                          <span className="text-ink-muted truncate max-w-[260px]">
+                            {item.sub} / {item.chap}
+                          </span>
+                          <Badge tone="neutral" className="font-mono">
+                            答: {item.a.slice(0, 18)}{item.a.length > 18 ? '…' : ''}
+                          </Badge>
+                          {item.media && item.media.length > 0 && (
+                            <Badge tone="neutral">
+                              <span className="inline-flex items-center gap-1">
+                                <ImageIcon className="w-3 h-3 text-accent" />
+                                {item.media.length}
+                              </span>
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="text-xs font-medium text-ink line-clamp-2">{item.q}</div>
+                      </div>
+
+                      <div className="flex items-center gap-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteVisualAt(index)}
+                          title="移除此题"
+                          className="p-1.5 rounded-lg text-ink-muted hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedId(isOpen ? null : item.id)}
+                          aria-label={isOpen ? '收起' : '展开编辑'}
+                          className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors cursor-pointer"
+                        >
+                          <ChevronDown
+                            className={`w-4 h-4 transition-transform ${isOpen ? 'rotate-180 text-accent' : ''}`}
+                          />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Full Expanded Inline Editor */}
+                    {isOpen && (
+                      <div className="px-3.5 pb-4 pt-3 border-t border-line bg-canvas/45 space-y-3 text-xs">
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                          <div className="sm:col-span-3">
+                            <label className="block text-[11px] text-ink-muted mb-1">题型</label>
+                            <CustomSelect
+                              fullWidth
+                              size="sm"
+                              ariaLabel="题型"
+                              value={item.type}
+                              onChange={(v) => {
+                                const nextType = v as QuestionType;
+                                updateQuestionAt(index, {
+                                  type: nextType,
+                                  o:
+                                    nextType === 'mcq' || nextType === 'multi'
+                                      ? item.o.length >= 2
+                                        ? item.o
+                                        : ['选项 A', '选项 B', '选项 C', '选项 D']
+                                      : [],
+                                });
+                              }}
+                              options={[
+                                { value: 'mcq', label: '单选 (mcq)' },
+                                { value: 'multi', label: '多选 (multi)' },
+                                { value: 'tf', label: '判断 (tf)' },
+                                { value: 'fill', label: '填空 (fill)' },
+                                { value: 'qa', label: '问答 (qa)' },
+                              ]}
+                            />
+                          </div>
+                          <div className="sm:col-span-4">
+                            <label className="block text-[11px] text-ink-muted mb-1">科目</label>
+                            <input
+                              value={item.sub}
+                              onChange={(e) => updateQuestionAt(index, { sub: e.target.value })}
+                              className="w-full h-8 px-2.5 rounded-lg bg-surface border border-line text-xs text-ink outline-none focus:border-accent"
+                            />
+                          </div>
+                          <div className="sm:col-span-5">
+                            <label className="block text-[11px] text-ink-muted mb-1">章节</label>
+                            <input
+                              value={item.chap}
+                              onChange={(e) => updateQuestionAt(index, { chap: e.target.value })}
+                              className="w-full h-8 px-2.5 rounded-lg bg-surface border border-line text-xs text-ink outline-none focus:border-accent"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] text-ink-muted mb-1">题干</label>
+                          <textarea
+                            rows={2}
+                            value={item.q}
+                            onChange={(e) => updateQuestionAt(index, { q: e.target.value })}
+                            className="w-full p-2.5 rounded-xl bg-surface border border-line text-xs text-ink outline-none focus:border-accent"
+                          />
+                        </div>
+
+                        {item.media && item.media.length > 0 && (
+                          <div className="p-2.5 rounded-xl bg-surface border border-line/80">
+                            <div className="text-[11px] text-ink-muted mb-1.5">媒体预览 ({item.media.length})</div>
+                            <MediaContent text={item.q} media={item.media} compact className="text-xs text-ink" />
+                          </div>
+                        )}
+
+                        {isChoice && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                              <label className="text-[11px] text-ink-muted">选项列表</label>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateQuestionAt(index, {
+                                    o: [...item.o, `选项 ${String.fromCharCode(65 + item.o.length)}`],
+                                  })
+                                }
+                                className="text-[11px] text-accent hover:underline cursor-pointer"
+                              >
+                                + 添加选项
+                              </button>
+                            </div>
+                            <div className="space-y-1.5">
+                              {item.o.map((opt, oi) => {
+                                const letter = String.fromCharCode(65 + oi);
+                                const isAns = item.a.toUpperCase().includes(letter);
+                                return (
+                                  <div key={oi} className="flex items-center gap-1.5">
+                                    <span
+                                      className={`w-6 h-7 rounded-md font-mono text-[11px] font-semibold inline-flex items-center justify-center flex-shrink-0 ${
+                                        isAns
+                                          ? 'bg-accent text-accent-fg'
+                                          : 'bg-surface-muted text-ink-muted'
+                                      }`}
+                                    >
+                                      {letter}
+                                    </span>
+                                    <input
+                                      value={opt}
+                                      onChange={(e) => {
+                                        const nextOpts = [...item.o];
+                                        nextOpts[oi] = e.target.value;
+                                        updateQuestionAt(index, { o: nextOpts });
+                                      }}
+                                      className="flex-1 h-7 px-2.5 rounded-lg bg-surface border border-line text-xs text-ink outline-none focus:border-accent"
+                                    />
+                                    {item.o.length > 2 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const nextOpts = item.o.filter((_, k) => k !== oi);
+                                          updateQuestionAt(index, { o: nextOpts });
+                                        }}
+                                        className="p-1 text-ink-muted hover:text-red-500 cursor-pointer"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                          <div className="sm:col-span-5">
+                            <label className="block text-[11px] text-ink-muted mb-1">标准答案</label>
+                            {item.type === 'qa' ? (
+                              <textarea
+                                rows={2}
+                                value={item.a}
+                                onChange={(e) => updateQuestionAt(index, { a: e.target.value })}
+                                className="w-full p-2 rounded-lg bg-surface border border-line text-xs text-ink outline-none focus:border-accent"
+                              />
+                            ) : (
+                              <input
+                                value={item.a}
+                                onChange={(e) => updateQuestionAt(index, { a: e.target.value })}
+                                className="w-full h-8 px-2.5 rounded-lg bg-surface border border-line font-mono text-xs text-ink outline-none focus:border-accent"
+                              />
+                            )}
+                          </div>
+                          <div className="sm:col-span-7">
+                            <label className="block text-[11px] text-ink-muted mb-1">题目解析</label>
+                            <textarea
+                              rows={2}
+                              value={item.d}
+                              onChange={(e) => updateQuestionAt(index, { d: e.target.value })}
+                              placeholder="可选解析说明…"
+                              className="w-full p-2 rounded-lg bg-surface border border-line text-xs text-ink outline-none focus:border-accent"
+                            />
+                          </div>
+                        </div>
+
+                        {(item.psg !== undefined && item.psg !== '') && (
+                          <div>
+                            <label className="block text-[11px] text-ink-muted mb-1">短文 / 材料</label>
+                            <textarea
+                              rows={2}
+                              value={item.psg}
+                              onChange={(e) => updateQuestionAt(index, { psg: e.target.value })}
+                              className="w-full p-2 rounded-lg bg-surface border border-line text-xs text-ink outline-none focus:border-accent"
+                            />
+                          </div>
+                        )}
+                      </div>
                     )}
-                    {item.psg && <Badge tone="neutral">含阅读材料</Badge>}
+                  </Card>
+                );
+              })}
+
+              {totalPages > 1 && (
+                <div className="flex items-center justify-between pt-2 text-xs text-ink-muted">
+                  <span className="tabular-nums">
+                    第 {curPage} / {totalPages} 页（共 {filtered.length} 题）
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={curPage <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    >
+                      上一页
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={curPage >= totalPages}
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    >
+                      下一页
+                    </Button>
                   </div>
-                </Card>
-              ))}
-              {filtered.length > 60 && (
-                <div className="text-center text-xs text-ink-muted py-2">
-                  仅显示前 60 题，可使用上方筛选或 Raw JSON 模式。
                 </div>
               )}
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  draftRevRef.current += 1;
-                  setVisualDirty(true);
-                  const newId =
-                    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-                      ? crypto.randomUUID()
-                      : `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-                  setQuestions((prev) => [
-                    ...prev,
-                    {
-                      id: newId,
-                      type: 'mcq',
-                      sub: '默认科目',
-                      chap: '默认章节',
-                      q: '新题目题干',
-                      o: ['选项 A', '选项 B', '选项 C', '选项 D'],
-                      a: 'A',
-                      d: '',
-                    },
-                  ]);
-                }}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                追加一道新题
-              </Button>
             </div>
           )}
         </>
