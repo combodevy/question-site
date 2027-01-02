@@ -247,9 +247,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <FolderPlus className="w-4 h-4" />
               {bi('导入题库', 'Import Bank')}
             </Button>
-            <Button variant="outline" size="lg" onClick={() => onNavigate('english')}>
-              {bi('英语真题', 'English Papers')}
-            </Button>
           </div>
         </Card>
       ) : (
@@ -413,10 +410,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       )
                     : stats.todayAttempts > 0
                       ? bi(
-                          `正确 ${Math.round((stats.todayCorrect / stats.todayAttempts) * 100)}%（含真题交卷）`,
+                          `正确 ${Math.round((stats.todayCorrect / stats.todayAttempts) * 100)}%`,
                           `${Math.round((stats.todayCorrect / stats.todayAttempts) * 100)}% accurate`,
                         )
-                      : bi('含题库与真题交卷', 'Includes Bank & English exams')}
+                      : bi('今日累计作答', 'Answered today')}
                 </div>
               </>
             );

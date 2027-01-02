@@ -29,12 +29,19 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { QuizFontSettingsBlock, ThemePaletteSettingRow } from '@/components/ui/AppearanceControls';
+import { ExperimentalMenu } from '@/components/ui/ExperimentalMenu';
 import { Modal } from '@/components/ui/Modal';
 import { AccountSwitcherModal } from '@/components/layout/AccountSwitcherModal';
+import type { NavTab } from '@/components/layout/ShellLayout';
 
-export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats }> = ({
+export const ProfileView: React.FC<{
+  data: LiveStudySnapshot;
+  stats: StudyStats;
+  onNavigate?: (tab: NavTab) => void;
+}> = ({
   data,
   stats,
+  onNavigate,
 }) => {
   const { bi, lang } = useBi();
   const { user, logout, refreshMe } = useAuthStore();
@@ -460,10 +467,13 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
 
   return (
     <div className="max-w-4xl mx-auto space-y-6 pb-14 sm:pb-0">
-      <div>
+      <div className="flex items-center justify-between gap-3">
         <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink">
           {bi('账户与设置', 'Account & Settings')}
         </h1>
+        <ExperimentalMenu
+          onSelectEnglish={() => onNavigate?.('english')}
+        />
       </div>
 
       {/* Account Banner */}

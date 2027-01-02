@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
   BookOpenCheck,
+  ChevronDown,
   ChevronsUpDown,
   FileText,
   FlaskConical,
@@ -26,7 +27,6 @@ import {
   formatCompactCount,
   isEditableEventTarget,
   markLabNewBadgeClicked,
-  shouldShowLabNewBadge,
 } from '@/lib/sidebar';
 import { ReauthModal } from '@/features/auth/AuthGate';
 import { Button } from '@/components/ui/Button';
@@ -36,6 +36,16 @@ import { AppearanceModal } from '@/components/ui/AppearanceControls';
 import { AccountSwitcherModal } from '@/components/layout/AccountSwitcherModal';
 
 export type NavTab = 'dashboard' | 'setup' | 'library' | 'analytics' | 'english' | 'profile';
+
+const EXP_SECTION_STORAGE_KEY = 'qs_sidebar_exp_collapsed';
+
+function readExpSectionCollapsed(): boolean {
+  try {
+    return localStorage.getItem(EXP_SECTION_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 interface ShellLayoutProps {
   activeTab: NavTab;
@@ -93,7 +103,19 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
   const [reauthOpen, setReauthOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
-  const [showLabNewBadge, setShowLabNewBadge] = useState<boolean>(() => shouldShowLabNewBadge());
+  const [expCollapsed, setExpCollapsed] = useState<boolean>(readExpSectionCollapsed);
+
+  const toggleExpCollapsed = () => {
+    setExpCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(EXP_SECTION_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   // Keyboard shortcut `[` to collapse/expand desktop sidebar
   useEffect(() => {
@@ -110,7 +132,6 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 
   const handleLabLinkClick = () => {
     markLabNewBadgeClicked();
-    setShowLabNewBadge(false);
   };
 
   const hasSyncAlert = sync.status === 'error' || sessionExpired;
@@ -118,7 +139,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
     ? bi('登录已过期，点击重新登录', 'Session expired, click to sign in')
     : bi('同步失败，点击查看详情', 'Sync failed, click to inspect');
 
-  const studyNavItems: SidebarNavItem[] = [
+  const coreNavItems: SidebarNavItem[] = [
     {
       key: 'dashboard',
       label: bi('概览', 'Overview'),
@@ -154,19 +175,21 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
           : undefined,
     },
     {
+      key: 'analytics',
+      label: bi('学习分析', 'Analytics'),
+      shortLabel: bi('分析', 'Stats'),
+      icon: BarChart3,
+    },
+  ];
+
+  const experimentalNavItems: SidebarNavItem[] = [
+    {
       key: 'science_lab',
       label: bi('科学精练', 'Science Lab'),
       icon: FlaskConical,
       href: '/lab.html',
       testId: 'enter-science-lab-link',
-      tagText: showLabNewBadge ? bi('新模式', 'New') : undefined,
       onLinkClick: handleLabLinkClick,
-    },
-    {
-      key: 'analytics',
-      label: bi('学习分析', 'Analytics'),
-      shortLabel: bi('分析', 'Stats'),
-      icon: BarChart3,
     },
     {
       key: 'english',
@@ -201,7 +224,6 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
     { key: 'library', shortLabel: bi('题库', 'Bank'), label: bi('题库管理', 'Library'), icon: Library },
     { key: 'setup', shortLabel: bi('练习', 'Practice'), label: bi('练习配置', 'Practice'), icon: SlidersHorizontal },
     { key: 'analytics', shortLabel: bi('分析', 'Stats'), label: bi('学习分析', 'Analytics'), icon: BarChart3 },
-    { key: 'english', shortLabel: bi('真题', 'English'), label: bi('英语真题', 'English'), icon: FileText },
     { key: 'profile', shortLabel: bi('我的', 'Account'), label: bi('账户与同步', 'Account & Sync'), icon: UserCircle2, alert: hasSyncAlert },
   ];
 
@@ -214,16 +236,26 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
   const progressScopeCaption =
     todayEnglishAttempts > 0
       ? bi(`题库 ${todayAttempts} + 真题 ${todayEnglishAttempts}`, `Bank ${todayAttempts} + Eng ${todayEnglishAttempts}`)
-      : bi('含题库与真题交卷', 'Bank + English exams');
+      : null;
   const progressTooltip = hasGoal
-    ? bi(
-        `今日进度 ${todayTotal} / ${dailyGoal}（题库 ${todayAttempts} 题，英语真题交卷 ${todayEnglishAttempts} 题），点击前往练习`,
-        `Today ${todayTotal} / ${dailyGoal} (Bank ${todayAttempts}, English ${todayEnglishAttempts}). Click to practice.`,
-      )
-    : bi(
-        `今日已练 ${todayTotal} 题（题库 ${todayAttempts} 题，英语真题交卷 ${todayEnglishAttempts} 题，未设每日目标）。点击前往练习`,
-        `${todayTotal} practiced today (no daily goal set). Click to practice.`,
-      );
+    ? todayEnglishAttempts > 0
+      ? bi(
+          `今日进度 ${todayTotal} / ${dailyGoal}（题库 ${todayAttempts} 题，英语真题交卷 ${todayEnglishAttempts} 题），点击前往练习`,
+          `Today ${todayTotal} / ${dailyGoal} (Bank ${todayAttempts}, English ${todayEnglishAttempts}). Click to practice.`,
+        )
+      : bi(
+          `今日进度 ${todayTotal} / ${dailyGoal} 题，点击前往练习`,
+          `Today ${todayTotal} / ${dailyGoal} questions. Click to practice.`,
+        )
+    : todayEnglishAttempts > 0
+      ? bi(
+          `今日已练 ${todayTotal} 题（题库 ${todayAttempts} 题，英语真题交卷 ${todayEnglishAttempts} 题），点击前往练习`,
+          `${todayTotal} practiced today (Bank ${todayAttempts}, English ${todayEnglishAttempts}). Click to practice.`,
+        )
+      : bi(
+          `今日已练 ${todayTotal} 题，点击前往练习`,
+          `${todayTotal} practiced today. Click to practice.`,
+        );
 
   if (focusMode) {
     return (
@@ -461,17 +493,64 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
           </button>
         </div>
 
-        {/* Main Navigation (Study Space) */}
+        {/* Main Navigation (Core Study Space + Collapsible Experimental Section) */}
         <nav
           aria-label={bi('学习空间', 'Study Space')}
           className={`flex-1 overflow-y-auto custom-scroll ${sidebarCollapsed ? 'px-2 pt-3 pb-3' : 'px-3 pt-0 pb-3'}`}
         >
           {!sidebarCollapsed && (
-            <div className="mt-5 mb-2 px-3 text-[12px] font-medium tracking-[0.02em] text-[#6B7280] dark:text-[#94A3B8]">
+            <div className="mt-5 mb-2 px-3 text-[12px] font-medium tracking-[0.02em] text-ink-muted">
               {bi('学习空间', 'Study Space')}
             </div>
           )}
-          <div className="space-y-1">{studyNavItems.map(renderNavItem)}</div>
+          <div className="space-y-1">{coreNavItems.map(renderNavItem)}</div>
+
+          {/* Experimental Features Group */}
+          {sidebarCollapsed ? (
+            <div className="mt-3 pt-3 border-t border-line/70 space-y-1">
+              {experimentalNavItems.map((item) =>
+                renderNavItem({
+                  ...item,
+                  tagText: bi('实验功能', 'Beta'),
+                }),
+              )}
+            </div>
+          ) : (
+            <div className="mt-5 pt-4 border-t border-line/70" data-testid="sidebar-exp-section">
+              <button
+                type="button"
+                data-testid="sidebar-exp-toggle"
+                aria-expanded={!expCollapsed}
+                onClick={toggleExpCollapsed}
+                className="sidebar-focus w-full mb-1.5 px-3 py-1 rounded-lg flex items-center justify-between gap-2 text-[12px] font-medium text-ink-muted hover:text-ink hover:bg-surface-muted/60 transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <span className="truncate">{bi('实验功能', 'Experimental')}</span>
+                  <span className="px-1.5 py-0.2 rounded bg-surface-muted border border-line text-[10px] font-medium text-ink-muted leading-4">
+                    Beta
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 flex-shrink-0">
+                  {expCollapsed && activeTab === 'english' && (
+                    <span
+                      aria-hidden="true"
+                      className="w-1.5 h-1.5 rounded-full bg-accent"
+                    />
+                  )}
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                      expCollapsed ? '-rotate-90' : ''
+                    }`}
+                  />
+                </span>
+              </button>
+              {!expCollapsed && (
+                <div className="space-y-1 opacity-90">
+                  {experimentalNavItems.map(renderNavItem)}
+                </div>
+              )}
+            </div>
+          )}
         </nav>
 
         {/* Bottom Pinned Area: Daily Progress Card + Account + Utility Controls */}
@@ -556,9 +635,11 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
                   />
                 </div>
               )}
-              <div className="mt-1 text-[11px] text-[#52525B] dark:text-[#94A3B8] truncate tabular-nums">
-                {progressScopeCaption}
-              </div>
+              {progressScopeCaption && (
+                <div className="mt-1 text-[11px] text-ink-muted truncate tabular-nums">
+                  {progressScopeCaption}
+                </div>
+              )}
             </button>
           )}
 
@@ -664,33 +745,23 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
         <button
           type="button"
           onClick={() => setSwitcherOpen(true)}
-          className="sidebar-focus flex items-center gap-2 min-w-0 rounded-lg px-1.5 py-1 hover:bg-[#F3F4F6] dark:hover:bg-surface-muted transition-colors cursor-pointer"
+          className="sidebar-focus flex items-center gap-2 min-w-0 rounded-lg px-1.5 py-1 hover:bg-surface-muted transition-colors cursor-pointer"
           title={bi('切换账号', 'Switch account')}
           aria-label={bi('切换账号', 'Switch account')}
         >
           <div className="w-7 h-7 rounded-lg bg-accent text-accent-fg flex items-center justify-center font-semibold text-xs flex-shrink-0">
             {user?.username ? user.username[0].toUpperCase() : <BookOpenCheck className="w-4 h-4" strokeWidth={1.75} />}
           </div>
-          <span className="text-sm font-semibold text-ink truncate max-w-[110px] sm:max-w-[180px]">{user?.username || '—'}</span>
-          <ChevronsUpDown className="w-3.5 h-3.5 text-[#6B7280] dark:text-[#94A3B8] flex-shrink-0" strokeWidth={1.75} />
+          <span className="text-sm font-semibold text-ink truncate max-w-[165px] sm:max-w-[220px]">{user?.username || '—'}</span>
+          <ChevronsUpDown className="w-3.5 h-3.5 text-ink-muted flex-shrink-0" strokeWidth={1.75} />
         </button>
         <div className="flex items-center gap-1.5 flex-shrink-0">
-          <a
-            href="/lab.html"
-            data-testid="mobile-enter-science-lab-link"
-            onClick={handleLabLinkClick}
-            title={bi('进入科学精练', 'Enter Science Lab')}
-            className="sidebar-focus h-8 px-2.5 rounded-lg border border-accent/25 bg-accent-soft text-accent text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap"
-          >
-            <FlaskConical className="w-4 h-4" strokeWidth={1.75} />
-            <span>{bi('精练', 'Lab')}</span>
-          </a>
           <button
             type="button"
             onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
             title={langTooltip}
             aria-label={langTooltip}
-            className="sidebar-focus h-8 px-2 rounded-lg border border-line text-xs font-medium text-[#6B7280] dark:text-[#94A3B8] hover:text-ink inline-flex items-center justify-center gap-0.5"
+            className="sidebar-focus h-8 px-2 rounded-lg border border-line text-xs font-medium text-ink-muted hover:text-ink inline-flex items-center justify-center gap-0.5 cursor-pointer"
           >
             <span className={lang === 'zh' ? 'text-ink font-semibold' : ''}>中</span>
             <span aria-hidden="true" className="text-line">/</span>
@@ -749,11 +820,11 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
         </main>
       </div>
 
-      {/* Mobile Bottom Dock (hidden during immersive mobile English exam) */}
+      {/* Mobile Bottom Dock (5 classic native tabs; hidden during immersive mobile English exam) */}
       {!wideMode && (
       <nav
         aria-label={bi('底部导航', 'Bottom navigation')}
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur border-t border-line shadow-[0_-2px_10px_rgba(0,0,0,0.06)] grid grid-cols-6 px-1 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur border-t border-line shadow-[0_-2px_10px_rgba(0,0,0,0.06)] grid grid-cols-5 px-1 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
       >
         {mobileNavItems.map((item) => {
           const active = activeTab === item.key;

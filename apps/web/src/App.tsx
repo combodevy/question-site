@@ -156,7 +156,9 @@ const AuthenticatedApp: React.FC = () => {
           {activeTab === 'english' && (
             <EnglishView data={data} onExamModeChange={setEnglishExamActive} />
           )}
-          {activeTab === 'profile' && <ProfileView data={data} stats={stats} />}
+          {activeTab === 'profile' && (
+            <ProfileView data={data} stats={stats} onNavigate={selectTab} />
+          )}
         </div>
       )}
 

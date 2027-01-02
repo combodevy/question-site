@@ -79,7 +79,7 @@ export const AuthGate: React.FC = () => {
           </div>
           <div className="min-w-0">
             <div className="text-sm font-semibold text-ink truncate">{bi('在线刷题平台', 'Question Bank')}</div>
-            <div className="text-[11px] text-ink-muted truncate">{bi('个人题库 / SM-2 记忆 / 历年英语真题', 'Question Bank / SM-2 / Past Papers')}</div>
+            <div className="text-[11px] text-ink-muted truncate">{bi('个人题库 / 智能间隔复习 / 跨端云同步', 'Question Bank / Spaced Repetition / Cloud Sync')}</div>
           </div>
         </div>
         <div className="flex items-center gap-1.5 flex-shrink-0">

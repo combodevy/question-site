@@ -134,9 +134,17 @@ export const LabOverviewView: React.FC<LabOverviewViewProps> = ({
             <FlaskConical className="w-4 h-4" />
           </span>
           <div>
-            <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink">
-              {bi('精练概览', 'Practice Overview')}
-            </h1>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink">
+                {bi('精练概览', 'Practice Overview')}
+              </h1>
+              <span
+                data-testid="lab-beta-badge"
+                className="px-2 py-0.5 rounded-md bg-surface-muted border border-line text-[11px] font-medium text-ink-muted"
+              >
+                {bi('实验性', 'Beta')}
+              </span>
+            </div>
             <p className="text-xs text-ink-muted">
               {bi(
                 `共享题库 ${stats.totalQuestions} 题 | 本模式练习记录独立统计`,

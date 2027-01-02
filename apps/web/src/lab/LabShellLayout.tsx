@@ -185,8 +185,11 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
                   <div className="text-[14px] font-semibold text-ink truncate leading-tight" data-testid="lab-sidebar-username">
                     {user?.username || '—'}
                   </div>
-                  <div className="text-[11px] text-accent font-medium truncate mt-0.5">
-                    {bi('精练模式', 'Focused Lab')}
+                  <div className="text-[11px] text-accent font-medium truncate mt-0.5 inline-flex items-center gap-1.5">
+                    <span>{bi('精练模式', 'Focused Lab')}</span>
+                    <span className="px-1 py-0 rounded bg-surface-muted border border-line text-[9px] font-medium text-ink-muted leading-3.5">
+                      Beta
+                    </span>
                   </div>
                 </div>
                 <span

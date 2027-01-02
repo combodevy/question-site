@@ -65,6 +65,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { ExperimentalMenu } from '@/components/ui/ExperimentalMenu';
 import { RollingNumber } from '@/components/ui/RollingNumber';
 
 type EngCat = 'cet4' | 'cet6' | 'kaoyan';
@@ -3377,10 +3378,26 @@ export const EnglishView: React.FC<{
   return (
     <div className="space-y-6 anim-page-in">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink">
-            {bi('英语历年真题', 'English Past Papers')}
-          </h1>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
+              <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink">
+                {bi('英语历年真题', 'English Past Papers')}
+              </h1>
+              <span
+                data-testid="english-beta-badge"
+                className="px-2 py-0.5 rounded-md bg-surface-muted border border-line text-[11px] font-medium text-ink-muted"
+              >
+                {bi('实验性', 'Beta')}
+              </span>
+            </div>
+            <ExperimentalMenu
+              activeKey="english"
+              onSelectEnglish={() => undefined}
+              testId="english-experimental-menu-trigger"
+              className="md:hidden flex-shrink-0"
+            />
+          </div>
           <p className="text-xs text-ink-muted mt-0.5">
             {bi('独立模考空间，交卷成绩计入今日刷题进度，不混入题库错题本', 'Dedicated mock exams; submitted sets count toward daily progress without mixing into bank mistakes')}
           </p>
