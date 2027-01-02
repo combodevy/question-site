@@ -1481,7 +1481,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={bi('搜索题干、选项、答案、考点或拼音简拼…', 'Search stems, options, answers, topics…')}
-              className="w-full h-9 pl-9 pr-8 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent transition-colors"
+              className="w-full h-10 sm:h-9 pl-9 pr-8 rounded-xl bg-canvas border border-line text-base sm:text-sm text-ink outline-none focus:border-accent transition-colors"
             />
             {query && (
               <button

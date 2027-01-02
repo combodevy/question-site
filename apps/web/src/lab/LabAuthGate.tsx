@@ -219,7 +219,7 @@ export const LabAuthGate: React.FC = () => {
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder={bi('字母、数字、下划线或中文（2-32位）', 'Letters, digits, underscore (2-32 chars)')}
-                  className="w-full h-10 px-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
+                  className="w-full h-11 sm:h-10 px-3 rounded-xl bg-canvas border border-line text-base sm:text-sm text-ink outline-none focus:border-accent"
                 />
               </div>
 
@@ -234,7 +234,7 @@ export const LabAuthGate: React.FC = () => {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={bi('至少 6 位字符', 'At least 6 characters')}
-                    className="w-full h-10 pl-3 pr-10 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
+                    className="w-full h-11 sm:h-10 pl-3 pr-10 rounded-xl bg-canvas border border-line text-base sm:text-sm text-ink outline-none focus:border-accent"
                   />
                   <button
                     type="button"

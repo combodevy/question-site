@@ -50,6 +50,7 @@ import { Modal } from '@/components/ui/Modal';
 import { TrueFalseMark } from '@/components/ui/TrueFalseMark';
 import { useAnimatedPresence } from '@/hooks/useAnimatedPresence';
 import { lockBodyScroll } from '@/lib/scrollLock';
+import { useHorizontalSwipe } from '@/hooks/useHorizontalSwipe';
 
 interface LabQuizViewProps {
   data: LiveLabSnapshot;
@@ -86,6 +87,13 @@ function formatUserFillDisplay(userAns: string | undefined, blankCount: number):
   return parseFillDraftValues(userAns, blankCount)
     .map((v, i) => `(${i + 1}) ${v}`)
     .join('   ');
+}
+
+function formatLabTimer(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 export function mapOrigLettersToDisplay(origLetters: string, optionOrder: number[]): string {
@@ -188,6 +196,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
   const { mounted: psgMobileMounted, phase: psgMobilePhase } = useAnimatedPresence(psgOpenMobile, 210);
   const [psgFontSize, setPsgFontSize] = useState(15);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [timerOverride, setTimerOverride] = useState<boolean | null>(null);
   const [multiDraft, setMultiDraft] = useState<Set<string>>(new Set());
   const [confidence, setConfidence] = useState<LabConfidence | undefined>(undefined);
   const [confHighlight, setConfHighlight] = useState(false);
@@ -233,6 +242,16 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
     if (!psgOpenMobile) return;
     return lockBodyScroll();
   }, [psgOpenMobile]);
+
+  const swipeHandlers = useHorizontalSwipe({
+    enabled: !finished && !sheetOpen && !delayedExitOpen && !psgOpenMobile && !anyModalOpen,
+    onSwipeLeft: () => {
+      if (idx < queue.length - 1) setIndex(idx + 1);
+    },
+    onSwipeRight: () => {
+      if (idx > 0) setIndex(idx - 1);
+    },
+  });
 
   useEffect(() => {
     if (!q?.psg || typeof document === 'undefined') {
@@ -282,8 +301,10 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, item?.instanceId]);
 
+  const showLiveTimer = timerOverride ?? !settings.hideTimer;
+
   useEffect(() => {
-    if (finished || isAnswered || !qStartedAt || settings.hideTimer) {
+    if (finished || isAnswered || !qStartedAt || !showLiveTimer) {
       setElapsedSec(0);
       return;
     }
@@ -291,7 +312,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
     tick();
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, [qStartedAt, isAnswered, finished, settings.hideTimer]);
+  }, [qStartedAt, isAnswered, finished, showLiveTimer]);
 
   const existingRecordsForQ = useMemo(() => {
     if (!q) return [];
@@ -905,104 +926,189 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
   const canShowFeedbackNow = isAnswered && !settings.delayedFeedback;
 
   return (
-    <div className="space-y-5">
-      {/* Top Focus Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleExit}
-            className="w-8 px-0 sm:w-auto sm:px-3 flex-shrink-0"
-            title={bi('退出', 'Exit')}
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span className="hidden sm:inline">{bi('退出', 'Exit')}</span>
-          </Button>
-          <div className="min-w-0">
-            <div className="text-xs font-medium text-ink truncate flex items-center gap-1.5">
-              <span className="truncate">{title || `${q.sub} / ${q.chap}`}</span>
-              {item.isRequeued && (
-                <Badge tone="warning">{bi('错题再测', 'Retest')}</Badge>
-              )}
+    <div className="space-y-4 sm:space-y-5 pb-24 sm:pb-4" {...swipeHandlers}>
+      {/* Top Focus Header (Clean 2-tier mobile layout + single-row desktop bar) */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={handleExit}
+              aria-label={bi('退出精练', 'Exit session')}
+              title={bi('退出', 'Exit')}
+              className="sm:hidden flex-shrink-0 -ml-1"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleExit}
+              className="hidden sm:inline-flex flex-shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>{bi('退出', 'Exit')}</span>
+            </Button>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold text-ink truncate flex items-center gap-1.5 leading-tight">
+                <span className="truncate">{title || `${q.sub} / ${q.chap}`}</span>
+                {item.isRequeued && (
+                  <Badge tone="warning" className="flex-shrink-0">{bi('错题再测', 'Retest')}</Badge>
+                )}
+              </div>
+              <div className="text-xs text-ink-muted tabular-nums flex items-center gap-1.5 whitespace-nowrap mt-0.5">
+                <span className="font-semibold text-ink/85 inline-flex items-baseline gap-0.5">
+                  <RollingNumber value={idx + 1} speed="fast" />
+                  <span>/</span>
+                  <RollingNumber value={queue.length} />
+                </span>
+                <span className="text-line" aria-hidden="true">|</span>
+                <span className="inline-flex items-baseline gap-1">
+                  <span>{bi('已答', 'Done')}</span>
+                  <RollingNumber value={answeredCount} speed="fast" />
+                </span>
+                {settings.delayedFeedback && (
+                  <>
+                    <span className="text-line" aria-hidden="true">|</span>
+                    <span className="text-accent font-medium">{bi('交卷出分', 'Exam')}</span>
+                  </>
+                )}
+              </div>
             </div>
-            <div className="text-[11px] text-ink-muted tabular-nums inline-flex items-baseline gap-1 flex-wrap">
-              <span>{bi('第', '')}</span>
-              <RollingNumber value={idx + 1} speed="fast" />
-              <span>/</span>
-              <RollingNumber value={queue.length} />
-              <span>{bi('题 | 已答', '|')}</span>
-              <RollingNumber value={answeredCount} speed="fast" />
-              {bi('', ' answered')}
-              {settings.delayedFeedback && ` | ${bi('交卷统一出分', 'Grade at End')}`}
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            {/* Always-visible live timer on both mobile & desktop (toggleable in-session) */}
+            {showLiveTimer && (
+              <span
+                data-testid="lab-live-timer"
+                className={`inline-flex items-center gap-1.5 px-2.5 h-8 rounded-xl border text-xs font-mono font-medium tabular-nums whitespace-nowrap flex-shrink-0 ${
+                  isAnswered
+                    ? 'bg-surface-muted/70 border-line text-ink-muted'
+                    : 'bg-surface border-line text-ink shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
+                }`}
+                title={bi('本题计时', 'Question timer')}
+              >
+                <Clock className={`w-3.5 h-3.5 ${isAnswered ? 'text-ink-muted' : 'text-accent'}`} />
+                <span>
+                  {isAnswered
+                    ? `${Math.round((saved?.durationMs || 0) / 100) / 10}s`
+                    : formatLabTimer(elapsedSec)}
+                </span>
+              </span>
+            )}
+
+            {/* Desktop Action Buttons */}
+            <div className="hidden sm:flex items-center gap-1.5">
+              {!isAnswered && hintsUsed < 2 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleRequestHint}
+                  data-testid="lab-hint-btn"
+                  title={bi('查看解题提示', 'Show hint')}
+                >
+                  <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
+                  <span>
+                    {hintsUsed === 0 ? bi('提示 1', 'Hint 1') : bi('提示 2', 'Hint 2')}
+                  </span>
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="icon-sm"
+                onClick={toggleStar}
+                className={isStarred ? 'text-amber-600 border-amber-400/50 bg-amber-500/10' : ''}
+                title={bi('科学精练收藏 (S)', 'Lab Star (S)')}
+                aria-label={bi('科学精练收藏', 'Lab Star')}
+              >
+                <Star className={`w-4 h-4 ${isStarred ? 'fill-current' : ''}`} />
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setSheetOpen(true)}>
+                <Grid3X3 className="w-3.5 h-3.5" />
+                <span>{bi('答题卡', 'Map')}</span>
+              </Button>
+              {settings.delayedFeedback && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={submittingDelayed}
+                  disabled={submittingDelayed}
+                  onClick={() => void handleFinishSession()}
+                  data-testid="lab-delayed-submit-btn"
+                  className="whitespace-nowrap"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{bi('交卷看精析', 'Grade All')}</span>
+                </Button>
+              )}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
-          {!isAnswered && !settings.hideTimer && (
-            <span className="hidden sm:inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-surface border border-line text-xs font-mono text-ink-muted tabular-nums">
-              <Clock className="w-3.5 h-3.5" />
-              <RollingNumber value={elapsedSec} suffix="s" speed="fast" />
-            </span>
-          )}
-          {!isAnswered && hintsUsed < 2 && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleRequestHint}
-              data-testid="lab-hint-btn"
-              title={bi('查看解题提示', 'Show hint')}
-              className="w-8 px-0 sm:w-auto sm:px-3"
-            >
-              <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
-              <span className="hidden sm:inline">
-                {hintsUsed === 0 ? bi('提示 1', 'Hint 1') : bi('提示 2', 'Hint 2')}
-              </span>
-            </Button>
-          )}
-          <Button
-            variant="outline"
-            size="sm"
+        {/* Slim progress hairline */}
+        <div className="h-1.5 w-full rounded-full bg-surface-muted overflow-hidden">
+          <div className="h-full bg-accent transition-all duration-500 ease-out" style={{ width: `${pct}%` }} />
+        </div>
+
+        {/* Mobile Ergonomic Quick Tools Strip */}
+        <div
+          data-testid="lab-mobile-tools"
+          className="sm:hidden grid grid-cols-3 gap-1.5"
+        >
+          <button
+            type="button"
             onClick={toggleStar}
-            className={`w-8 px-0 sm:w-auto sm:px-2.5 ${
-              isStarred ? 'text-amber-600 border-amber-400/50 bg-amber-500/10' : ''
+            className={`h-9 px-2 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all active:scale-95 whitespace-nowrap ${
+              isStarred
+                ? 'border-amber-400/60 bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                : 'border-line bg-surface text-ink-muted hover:text-ink'
             }`}
-            title={bi('科学精练收藏 (S)', 'Lab Star (S)')}
           >
-            <Star className={`w-3.5 h-3.5 ${isStarred ? 'fill-current' : ''}`} />
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setSheetOpen(true)}
-            className="w-8 px-0 sm:w-auto sm:px-3"
-            title={bi('答题卡', 'Map')}
+            <Star className={`w-4 h-4 flex-shrink-0 ${isStarred ? 'fill-current' : ''}`} />
+            <span>{isStarred ? bi('已收藏', 'Saved') : bi('收藏', 'Star')}</span>
+          </button>
+          <button
+            type="button"
+            disabled={isAnswered || hintsUsed >= 2}
+            onClick={handleRequestHint}
+            className="h-9 px-2 rounded-xl border border-line bg-surface text-ink-muted hover:text-ink disabled:opacity-45 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all active:scale-95 whitespace-nowrap"
           >
-            <Grid3X3 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{bi('答题卡', 'Map')}</span>
-          </Button>
-          {settings.delayedFeedback && (
-            <Button
-              variant="primary"
-              size="sm"
-              loading={submittingDelayed}
+            <Lightbulb className="w-4 h-4 text-amber-500 flex-shrink-0" />
+            <span>
+              {hintsUsed === 0
+                ? bi('提示 1', 'Hint 1')
+                : hintsUsed === 1
+                  ? bi('提示 2', 'Hint 2')
+                  : bi('已提示', 'Used')}
+            </span>
+          </button>
+          {settings.delayedFeedback ? (
+            <button
+              type="button"
               disabled={submittingDelayed}
               onClick={() => void handleFinishSession()}
-              data-testid="lab-delayed-submit-btn"
-              className="whitespace-nowrap"
+              className="h-9 px-2 rounded-xl bg-accent text-accent-fg disabled:opacity-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-95 whitespace-nowrap shadow-sm"
             >
-              <Check className="w-3.5 h-3.5" />
-              {bi('交卷', 'Grade')}
-              <span className="hidden sm:inline">{bi('看精析', ' All')}</span>
-            </Button>
+              <Check className="w-4 h-4 flex-shrink-0" />
+              <span>{bi('交卷', 'Grade')}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setTimerOverride(!showLiveTimer)}
+              className={`h-9 px-2 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all active:scale-95 whitespace-nowrap ${
+                showLiveTimer
+                  ? 'border-accent/50 bg-accent-soft text-accent'
+                  : 'border-line bg-surface text-ink-muted hover:text-ink'
+              }`}
+            >
+              <Clock className="w-4 h-4 flex-shrink-0" />
+              <span>{showLiveTimer ? bi('藏计时', 'Hide Timer') : bi('显计时', 'Show Timer')}</span>
+            </button>
           )}
         </div>
-      </div>
-
-      {/* Slim progress hairline */}
-      <div className="h-1.5 w-full rounded-full bg-surface-muted overflow-hidden">
-        <div className="h-full bg-accent transition-all duration-500 ease-out" style={{ width: `${pct}%` }} />
       </div>
 
       <div
@@ -1070,7 +1176,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
         )}
 
         <div className={q.psg ? 'md:col-span-6 space-y-4' : 'space-y-4'}>
-          <Card padding="lg" className="space-y-3.5">
+          <Card padding="none" className="p-4 sm:p-6 space-y-3.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-1.5">
                 <Badge tone="accent">{typeLabelMap[q.type] || q.type}</Badge>
@@ -1081,7 +1187,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
               <span className="text-xs text-ink-muted truncate">{q.sub} / {q.chap}</span>
             </div>
 
-            <div className="text-base sm:text-[17px] font-bold text-ink leading-relaxed">
+            <div className="text-[16px] sm:text-[17px] font-bold text-ink leading-relaxed">
               <MediaContent text={q.q} media={q.media} extraMedia={getUnreferencedMedia(q)} />
             </div>
 
@@ -1147,7 +1253,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                         setConfidence(active ? undefined : c.val);
                         setConfHighlight(false);
                       }}
-                      className={`px-2 sm:px-2.5 py-1.5 sm:py-1 rounded-lg border text-xs font-medium transition-all text-center ${
+                      className={`min-h-10 sm:min-h-0 px-2 sm:px-2.5 py-2 sm:py-1 rounded-xl sm:rounded-lg border text-xs font-medium transition-all text-center active:scale-95 ${
                         active
                           ? `${c.cls} ring-1 ring-current font-semibold`
                           : 'border-line bg-canvas text-ink-muted hover:text-ink'
@@ -1236,18 +1342,18 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                         }
                       }}
                       style={{ '--stagger-i': visIdx } as React.CSSProperties}
-                      className={`anim-stagger w-full text-left p-4 rounded-2xl border transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      className={`anim-stagger w-full min-h-[54px] text-left p-3.5 sm:p-4 rounded-2xl border transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                         !optDisabled
                           ? 'cursor-pointer hover:translate-x-0.5 active:scale-[0.985]'
                           : 'cursor-default'
-                      } flex items-start gap-3.5 ${boxCls}`}
+                      } flex items-start gap-3 sm:gap-3.5 ${boxCls}`}
                     >
                       <span
                         className={`w-7 h-7 rounded-lg border text-xs font-mono font-semibold flex items-center justify-center flex-shrink-0 transition-colors ${badgeCls}`}
                       >
                         {displayLetter}
                       </span>
-                      <span className="text-sm text-ink leading-relaxed pt-0.5 flex-1 min-w-0">
+                      <span className="text-[15px] sm:text-sm text-ink leading-relaxed pt-0.5 flex-1 min-w-0">
                         <MediaContent text={optText} media={q.media} compact />
                       </span>
                     </div>
@@ -1255,11 +1361,15 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                 })}
 
                 {q.type === 'multi' && !isAnswered && (
-                  <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                  <div className="pt-1 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                     <span className="text-xs text-ink-muted">
-                      {bi('可选择多项，完成后点击提交或按 Enter', 'Select multiple, then submit')}
+                      {bi('可选择多项，完成后点击提交', 'Select multiple, then submit')}
                     </span>
-                    <Button variant="primary" onClick={submitMulti} className="whitespace-nowrap">
+                    <Button
+                      variant="primary"
+                      onClick={submitMulti}
+                      className="w-full sm:w-auto min-h-11 sm:min-h-9 whitespace-nowrap"
+                    >
                       <Check className="w-4 h-4" />
                       {bi('确认多选答案', 'Submit Multi')}
                     </Button>
@@ -1328,6 +1438,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                           fillInputRefs.current[blankIdx] = el;
                         }}
                         type="text"
+                        enterKeyHint={blankIdx < fillBlankCount - 1 ? 'next' : 'done'}
                         disabled={isAnswered}
                         value={val}
                         onChange={(e) => {
@@ -1350,14 +1461,18 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                             ? bi(`输入第 ${blankIdx + 1} 空答案…`, `Type blank #${blankIdx + 1}…`)
                             : bi('在此输入填空答案…', 'Type your answer…')
                         }
-                        className={`flex-1 min-w-0 h-10 px-3.5 rounded-xl border text-sm outline-none transition-colors disabled:opacity-90 ${inputStateCls}`}
+                        className={`flex-1 min-w-0 h-11 sm:h-10 px-3.5 rounded-xl border text-base sm:text-sm outline-none transition-colors disabled:opacity-90 ${inputStateCls}`}
                       />
                     </div>
                   );
                 })}
                 {!isAnswered && (
                   <div className="flex justify-end pt-1">
-                    <Button variant="primary" onClick={submitFill}>
+                    <Button
+                      variant="primary"
+                      onClick={submitFill}
+                      className="w-full sm:w-auto min-h-11 sm:min-h-9"
+                    >
                       {bi('提交答案', 'Submit')}
                     </Button>
                   </div>
@@ -1379,15 +1494,21 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                     value={drafts[item.instanceId] || ''}
                     onChange={(e) => setDraft(item.instanceId, e.target.value)}
                     placeholder={bi('写下核心关键词后再核对参考答案…', 'Jot down keywords before revealing…')}
-                    className="w-full p-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent resize-y leading-relaxed"
+                    className="w-full p-3 rounded-xl bg-canvas border border-line text-base sm:text-sm text-ink outline-none focus:border-accent resize-y leading-relaxed"
                   />
                 </div>
               )}
 
               {!isAnswered && !qaRevealed ? (
                 <div className="flex justify-end">
-                  <Button variant="primary" onClick={() => setQaRevealed(true)} data-testid="lab-qa-reveal-btn">
-                    {bi('查看参考答案 [Space]', 'Reveal Answer [Space]')}
+                  <Button
+                    variant="primary"
+                    onClick={() => setQaRevealed(true)}
+                    data-testid="lab-qa-reveal-btn"
+                    className="w-full sm:w-auto min-h-11 sm:min-h-9"
+                  >
+                    {bi('查看参考答案', 'Reveal Answer')}
+                    <span className="hidden sm:inline">[Space]</span>
                   </Button>
                 </div>
               ) : (
@@ -1593,20 +1714,45 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
             </Card>
           )}
 
-          {/* Bottom Nav */}
-          <div className="flex items-center justify-between gap-2 pt-2 pb-[env(safe-area-inset-bottom)]">
-            <Button variant="outline" disabled={idx === 0} onClick={() => setIndex(idx - 1)}>
+          {/* Bottom Nav: Sticky Thumb-Zone Bar on Mobile, Inline on Tablet/Desktop */}
+          <div
+            data-testid="lab-bottom-bar"
+            className="fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur-md border-t border-line px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(0,0,0,0.06)] sm:static sm:bg-transparent sm:backdrop-blur-none sm:border-t-0 sm:shadow-none sm:px-0 sm:pt-2 sm:pb-0 flex items-center justify-between gap-2"
+          >
+            <Button
+              variant="outline"
+              disabled={idx === 0}
+              onClick={() => setIndex(idx - 1)}
+              className="min-h-11 sm:min-h-9 px-3.5 sm:px-4 flex-shrink-0"
+            >
               <ArrowLeft className="w-4 h-4" />
-              {bi('上一题', 'Previous')}
+              <span>{bi('上一题', 'Prev')}</span>
             </Button>
+
+            {/* Mobile Thumb-Zone Question Map Shortcut */}
+            <button
+              type="button"
+              onClick={() => setSheetOpen(true)}
+              data-testid="lab-mobile-map-btn"
+              className="sm:hidden h-11 px-3 rounded-xl border border-line bg-canvas text-ink text-xs font-mono font-semibold tabular-nums inline-flex items-center justify-center gap-1.5 active:scale-95 transition-transform flex-shrink-0"
+              aria-label={bi('打开答题卡', 'Open Question Map')}
+            >
+              <Grid3X3 className="w-4 h-4 text-accent flex-shrink-0" />
+              <span>{idx + 1}/{queue.length}</span>
+            </button>
 
             <span className="hidden md:inline text-[11px] text-ink-muted">
               {bi('快捷键：Z/X/C 把握度 | Space 展开 | Enter 下一题 | S 收藏', 'Keys: Z/X/C conf | Space reveal | Enter next | S star')}
             </span>
 
             {idx < queue.length - 1 ? (
-              <Button variant="primary" onClick={() => setIndex(idx + 1)} data-testid="lab-next-btn">
-                {bi('下一题', 'Next')}
+              <Button
+                variant="primary"
+                onClick={() => setIndex(idx + 1)}
+                data-testid="lab-next-btn"
+                className="flex-1 sm:flex-none min-h-11 sm:min-h-9"
+              >
+                <span>{bi('下一题', 'Next')}</span>
                 <ArrowRight className="w-4 h-4" />
               </Button>
             ) : (
@@ -1616,9 +1762,10 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                 disabled={submittingDelayed}
                 onClick={() => void handleFinishSession()}
                 data-testid="lab-finish-btn"
+                className="flex-1 sm:flex-none min-h-11 sm:min-h-9"
               >
                 <Check className="w-4 h-4" />
-                {settings.delayedFeedback ? bi('交卷并查看精析', 'Submit Exam') : bi('完成并结算', 'Finish Session')}
+                <span>{settings.delayedFeedback ? bi('交卷看精析', 'Submit Exam') : bi('完成结算', 'Finish')}</span>
               </Button>
             )}
           </div>

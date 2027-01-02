@@ -654,7 +654,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
             onChange={(e) => setStem(e.target.value)}
             onPaste={(e) => handleTextareaPaste(e, 'stem')}
             placeholder={bi('输入题干文本，可直接粘贴截图或点击右上角插入图片…', 'Enter stem or paste a screenshot directly…')}
-            className="w-full p-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent resize-y"
+            className="w-full p-3 rounded-xl bg-canvas border border-line text-base sm:text-sm text-ink outline-none focus:border-accent resize-y"
           />
         </div>
 
@@ -692,7 +692,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                         setOptions(copy);
                       }}
                       placeholder={`${bi('选项内容', 'Option')} ${letter}`}
-                      className="flex-1 min-w-0 h-9 px-2.5 sm:px-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
+                      className="flex-1 min-w-0 h-10 sm:h-9 px-2.5 sm:px-3 rounded-xl bg-canvas border border-line text-base sm:text-sm text-ink outline-none focus:border-accent"
                     />
                     <label className="flex items-center gap-1.5 px-2 sm:px-2.5 h-9 rounded-xl border border-line bg-surface-muted/40 text-xs cursor-pointer select-none whitespace-nowrap flex-shrink-0">
                       <input
@@ -797,7 +797,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                     }}
                     data-testid={`fill-editor-blank-${idx}`}
                     placeholder={idx === 0 ? 'TCP|传输控制协议' : bi(`第 ${idx + 1} 空标准答案…`, `Blank #${idx + 1} answer…`)}
-                    className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
+                    className="flex-1 min-w-0 h-10 sm:h-9 px-3 rounded-xl bg-canvas border border-line text-base sm:text-sm text-ink outline-none focus:border-accent"
                   />
                   {fillBlanks.length > 1 && (
                     <button
@@ -841,7 +841,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
               onPaste={(e) => handleTextareaPaste(e, 'qa')}
               data-testid="qa-answer-input"
               placeholder={bi('输入问答题的完整参考答案或得分要点，方便直接在题库背诵查看…', 'Enter full model answer or key grading points…')}
-              className="w-full p-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent resize-y leading-relaxed"
+              className="w-full p-3 rounded-xl bg-canvas border border-line text-base sm:text-sm text-ink outline-none focus:border-accent resize-y leading-relaxed"
             />
           </div>
         )}

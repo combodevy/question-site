@@ -136,15 +136,15 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
     return (
       <div className="lab-theme min-h-screen bg-canvas flex flex-col">
         {sessionExpired && (
-          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
             <span>{bi('登录已过期，精练记录继续安全保存在本机。', 'Session expired; lab records remain safe locally.')}</span>
-            <Button size="sm" variant="secondary" onClick={() => setReauthOpen(true)}>
+            <Button size="sm" variant="secondary" onClick={() => setReauthOpen(true)} className="whitespace-nowrap flex-shrink-0">
               {bi('重新登录', 'Sign In')}
             </Button>
           </div>
         )}
-        <main className="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-6">{children}</main>
-        <BackToTop compactBottom />
+        <main className="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-4 sm:py-6">{children}</main>
+        <BackToTop />
         <LabReauthModal open={reauthOpen} onClose={() => setReauthOpen(false)} />
       </div>
     );
@@ -490,12 +490,18 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
               aria-current={active ? 'page' : undefined}
               aria-label={item.label}
               onClick={() => onSelectTab(item.key)}
-              className={`sidebar-focus relative flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-medium transition-transform duration-[120ms] active:scale-95 ${
-                active ? 'text-accent' : 'text-[#6B7280] dark:text-[#94A3B8]'
+              className={`sidebar-focus relative flex flex-col items-center justify-center py-1.5 rounded-lg text-[10px] font-medium transition-transform duration-[120ms] active:scale-95 ${
+                active ? 'text-accent font-semibold' : 'text-[#6B7280] dark:text-[#94A3B8]'
               }`}
             >
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 w-5 h-0.5 rounded-full bg-accent"
+                />
+              )}
               <span className="relative inline-flex">
-                <Icon className="w-5 h-5" strokeWidth={1.75} />
+                <Icon className="w-5 h-5" strokeWidth={active ? 2 : 1.75} />
                 {item.alert && (
                   <span
                     aria-hidden="true"

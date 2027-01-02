@@ -217,7 +217,7 @@ export const LabMistakesView: React.FC<LabMistakesViewProps> = ({ data, stats })
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={bi('搜索题干或解析…', 'Search…')}
-                className="w-full h-9 pl-8 pr-3 rounded-xl bg-canvas border border-line text-xs text-ink outline-none focus:border-accent transition-colors"
+                className="w-full h-10 sm:h-9 pl-8 pr-3 rounded-xl bg-canvas border border-line text-base sm:text-xs text-ink outline-none focus:border-accent transition-colors"
               />
             </div>
             <CustomSelect

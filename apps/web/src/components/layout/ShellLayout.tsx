@@ -230,15 +230,15 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
     return (
       <div className="min-h-screen bg-canvas flex flex-col">
         {sessionExpired && (
-          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
             <span>{bi('登录已过期，答卷继续安全保存在本机，随时可重新登录同步。', 'Session expired; your answers remain safe locally.')}</span>
             <Button size="sm" variant="secondary" onClick={() => setReauthOpen(true)} className="whitespace-nowrap flex-shrink-0">
               {bi('重新登录', 'Sign In')}
             </Button>
           </div>
         )}
-        <main className="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-6">{children}</main>
-        <BackToTop compactBottom />
+        <main className="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-4 sm:py-6">{children}</main>
+        <BackToTop />
         <ReauthModal open={reauthOpen} onClose={() => setReauthOpen(false)} />
       </div>
     );
@@ -763,16 +763,22 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
               aria-current={active ? 'page' : undefined}
               aria-label={item.label}
               onClick={() => onSelectTab(item.key)}
-              className={`sidebar-focus relative flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-medium transition-transform duration-[120ms] active:scale-95 ${
-                active ? 'text-accent' : 'text-[#6B7280] dark:text-[#94A3B8]'
+              className={`sidebar-focus relative flex flex-col items-center justify-center py-1.5 rounded-lg text-[10px] font-medium transition-transform duration-[120ms] active:scale-95 ${
+                active ? 'text-accent font-semibold' : 'text-[#6B7280] dark:text-[#94A3B8]'
               }`}
             >
-              <Icon className="w-5 h-5" strokeWidth={1.75} />
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 w-5 h-0.5 rounded-full bg-accent"
+                />
+              )}
+              <Icon className="w-5 h-5" strokeWidth={active ? 2 : 1.75} />
               <span className="mt-0.5 truncate max-w-full px-0.5">{item.shortLabel}</span>
               {item.alert && (
                 <span
                   aria-hidden="true"
-                  className="absolute top-1 right-3 w-2 h-2 rounded-full bg-red-600 dark:bg-red-400"
+                  className="absolute top-1.5 right-3 w-2 h-2 rounded-full bg-red-600 dark:bg-red-400"
                 />
               )}
             </button>

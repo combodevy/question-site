@@ -472,7 +472,7 @@ export const PracticeSetupView: React.FC<PracticeSetupViewProps> = ({
             </div>
           </div>
 
-          <div className="pt-3 border-t border-line flex flex-wrap items-center justify-between gap-3">
+          <div className="pt-3 border-t border-line flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3">
             <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
               <div className="text-xs text-ink-muted tabular-nums inline-flex items-baseline gap-1">
                 <span>{bi('符合条件', '')}</span>
@@ -493,6 +493,7 @@ export const PracticeSetupView: React.FC<PracticeSetupViewProps> = ({
               disabled={candidateCount === 0}
               onClick={() => launch()}
               data-testid="setup-start-btn"
+              className="w-full sm:w-auto"
             >
               <Play className="w-4 h-4" />
               {bi('开始练习', 'Start Session')}

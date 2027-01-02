@@ -13,7 +13,8 @@ import { getUnreferencedMedia, parseMediaSegments } from '../src/lib/text';
 import { sanitizeSvgForRaster } from '../src/lib/mediaUpload';
 import { questionContentKey, samplePracticeQuestions } from '../src/lib/sampler';
 import { readPaperAttemptHistory } from '../src/lib/englishUtils';
-import { computeSelectPopoverPosition } from '../src/components/ui/CustomSelect';
+import { CustomSelect, computeSelectPopoverPosition } from '../src/components/ui/CustomSelect';
+import { Button } from '../src/components/ui/Button';
 import { Modal } from '../src/components/ui/Modal';
 import { useBi } from '../src/i18n/useBi';
 import { EnglishView, matchClozeBlankOffsets } from '../src/features/english/EnglishView';
@@ -438,5 +439,26 @@ describe('Full deep audit web regressions', () => {
     expect(mapOrigLettersToDisplay('A', [2, 0, 3, 1])).toBe('B');
     expect(mapOrigLettersToDisplay('AC', [2, 0, 3, 1])).toBe('AB');
     expect(mapOrigLettersToDisplay('B', [2, 0, 3, 1])).toBe('D');
+  });
+
+  it('Button icon sizes use p-0 without px-3 collision so icons never collapse', () => {
+    const { container, unmount } = mount(
+      <div>
+        <Button size="icon" aria-label="back">
+          <svg width="18" height="18" />
+        </Button>
+        <Button size="icon-sm" aria-label="star">
+          <svg width="16" height="16" />
+        </Button>
+      </div>,
+    );
+    const buttons = Array.from(container.querySelectorAll('button'));
+    expect(buttons[0].className).toContain('p-0');
+    expect(buttons[0].className).not.toContain('px-3');
+    expect(buttons[0].className).toContain('w-9 h-9');
+    expect(buttons[1].className).toContain('p-0');
+    expect(buttons[1].className).not.toContain('px-3');
+    expect(buttons[1].className).toContain('w-8 h-8');
+    unmount();
   });
 });
