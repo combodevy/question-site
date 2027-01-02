@@ -508,6 +508,7 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
 
   detachSession: () => {
     set((s) => ({
+      userId: '',
       sessionId: s.sessionId + 1,
       active: false,
       queue: [],

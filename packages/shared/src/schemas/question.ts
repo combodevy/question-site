@@ -8,6 +8,13 @@ export const UNSAFE_OBJECT_KEYS = new Set([
     'toString',
     'valueOf',
     'hasOwnProperty',
+    'isPrototypeOf',
+    'propertyIsEnumerable',
+    'toLocaleString',
+    '__defineGetter__',
+    '__defineSetter__',
+    '__lookupGetter__',
+    '__lookupSetter__',
 ]);
 
 export function isSafeKey(k: unknown): k is string {
@@ -15,30 +22,166 @@ export function isSafeKey(k: unknown): k is string {
         typeof k === 'string' &&
         k.trim().length > 0 &&
         k.length <= 200 &&
-        !UNSAFE_OBJECT_KEYS.has(k)
+        !UNSAFE_OBJECT_KEYS.has(k) &&
+        !UNSAFE_OBJECT_KEYS.has(k.trim())
     );
 }
 
 export const QuestionTypeSchema = z.enum(['mcq', 'multi', 'tf', 'fill', 'qa']);
 export type QuestionType = z.infer<typeof QuestionTypeSchema>;
 
-const SAFE_HTTPS_URL_RE =
-    /^https:\/\/(?!(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|\[::ffff:127(?:\.\d{1,3}){3}\])(?::\d+)?(?:\/|$|\?|#))[^\s"'<>\\`]+$/i;
 const SAFE_LOCAL_MEDIA_RE =
     /^\/media\/(?!.*(?:\.\.|\\))[\w\-./]+\.(?:png|jpe?g|gif|webp)$/i;
 const SAFE_RASTER_DATA_URL_RE =
     /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 const SAFE_SVG_DATA_URL_RE = /^data:image\/svg\+xml(?:;[^,]*)?,/i;
 
+function isBlockedHostOrIp(rawHostname: string): boolean {
+    const host = rawHostname.toLowerCase().replace(/\.+$/, '');
+    if (!host) return true;
+    if (
+        host === 'localhost' ||
+        host.endsWith('.localhost') ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal')
+    ) {
+        return true;
+    }
+
+    // IPv6 literal (WHATWG URL wraps IPv6 hostnames in brackets)
+    if (host.startsWith('[') && host.endsWith(']')) {
+        const inner = host.slice(1, -1).toLowerCase();
+        if (
+            inner === '::' ||
+            inner === '::1' ||
+            inner === '0:0:0:0:0:0:0:0' ||
+            inner === '0:0:0:0:0:0:0:1' ||
+            inner.startsWith('fe8') ||
+            inner.startsWith('fe9') ||
+            inner.startsWith('fea') ||
+            inner.startsWith('feb') ||
+            inner.startsWith('fc') ||
+            inner.startsWith('fd') ||
+            inner.startsWith('::ffff:') ||
+            inner.startsWith('0:0:0:0:0:ffff:')
+        ) {
+            return true;
+        }
+        return false;
+    }
+
+    // Canonical IPv4 dotted quad (WHATWG URL normalizes decimal/hex/short IPv4 to dotted quad)
+    const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (v4) {
+        const a = Number(v4[1]);
+        const b = Number(v4[2]);
+        const c = Number(v4[3]);
+        const d = Number(v4[4]);
+        if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+        if (a === 0 || a === 10 || a === 127) return true;
+        if (a === 169 && b === 254) return true; // link-local & cloud metadata
+        if (a === 172 && b >= 16 && b <= 31) return true;
+        if (a === 192 && b === 168) return true;
+        if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+        if (a >= 224) return true; // multicast/reserved
+        return false;
+    }
+
+    // Reject raw numeric / hex integer IPv4 encodings if runtime URL parser left them unnormalized
+    if (/^(?:0x[0-9a-f]+|\d+|0[0-7]+)$/i.test(host)) return true;
+    return false;
+}
+
+/**
+ * Strictly validates that an external URL is public HTTPS without credentials,
+ * loopback, RFC1918 private networks, link-local/metadata IPs, or unsafe markup characters.
+ */
+export function isSafePublicHttpsUrl(raw: unknown): raw is string {
+    if (typeof raw !== 'string') return false;
+    const s = raw.trim();
+    if (!s || s.length > 4096 || /[\s"'<>\\`\x00-\x1f\x7f]/.test(s)) return false;
+    if (!/^https:\/\//i.test(s)) return false;
+    try {
+        const u = new URL(s);
+        if (u.protocol !== 'https:') return false;
+        if (u.username !== '' || u.password !== '') return false;
+        if (isBlockedHostOrIp(u.hostname)) return false;
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function hasValidRasterBase64Magic(dataUrl: string): boolean {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return false;
+    const b64Head = dataUrl.slice(commaIdx + 1, commaIdx + 64).replace(/\s+/g, '');
+    if (b64Head.length < 16) return false;
+    const padded = b64Head.slice(0, 16);
+    try {
+        let bytes: Uint8Array;
+        if (typeof Buffer !== 'undefined') {
+            bytes = Buffer.from(padded, 'base64');
+        } else if (typeof atob === 'function') {
+            const bin = atob(padded);
+            bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        } else {
+            return true;
+        }
+        if (bytes.length < 12) return false;
+        // PNG
+        if (
+            bytes[0] === 0x89 &&
+            bytes[1] === 0x50 &&
+            bytes[2] === 0x4e &&
+            bytes[3] === 0x47 &&
+            bytes[4] === 0x0d &&
+            bytes[5] === 0x0a &&
+            bytes[6] === 0x1a &&
+            bytes[7] === 0x0a
+        ) {
+            return true;
+        }
+        // JPEG
+        if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true;
+        // GIF87a / GIF89a
+        if (
+            bytes[0] === 0x47 &&
+            bytes[1] === 0x49 &&
+            bytes[2] === 0x46 &&
+            bytes[3] === 0x38 &&
+            (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+            bytes[5] === 0x61
+        ) {
+            return true;
+        }
+        // WebP (RIFF....WEBP)
+        if (
+            bytes[0] === 0x52 &&
+            bytes[1] === 0x49 &&
+            bytes[2] === 0x46 &&
+            bytes[3] === 0x46 &&
+            bytes[8] === 0x57 &&
+            bytes[9] === 0x45 &&
+            bytes[10] === 0x42 &&
+            bytes[11] === 0x50
+        ) {
+            return true;
+        }
+        return false;
+    } catch {
+        return false;
+    }
+}
+
 export function isServerSafeImageUrl(raw: unknown): raw is string {
     if (typeof raw !== 'string') return false;
     const s = raw.trim();
     if (!s || s.length > 7_000_000) return false;
-    return (
-        SAFE_LOCAL_MEDIA_RE.test(s) ||
-        SAFE_RASTER_DATA_URL_RE.test(s) ||
-        (s.length <= 4096 && SAFE_HTTPS_URL_RE.test(s))
-    );
+    if (SAFE_LOCAL_MEDIA_RE.test(s)) return true;
+    if (SAFE_RASTER_DATA_URL_RE.test(s)) return hasValidRasterBase64Magic(s);
+    return isSafePublicHttpsUrl(s);
 }
 
 export function isClientSafeImageUrl(raw: unknown): raw is string {
@@ -61,41 +204,189 @@ const ALLOWED_TABLE_TAG_NAMES = new Set([
     'col',
 ]);
 
+const DROP_BLOCK_TAG_NAMES = new Set([
+    'script',
+    'style',
+    'iframe',
+    'object',
+    'embed',
+    'svg',
+    'math',
+    'noscript',
+    'template',
+]);
+
+function escapeHtmlTextNode(text: string): string {
+    return text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function parseBoundedCellSpanAttrs(rawAttrs: string): string {
+    let out = '';
+    const csMatch = /\bcolspan\s*=\s*(?:"(\d{1,4})"|'(\d{1,4})'|(\d{1,4}))/i.exec(rawAttrs);
+    if (csMatch) {
+        const n = Math.min(50, Math.max(1, parseInt(csMatch[1] || csMatch[2] || csMatch[3] || '1', 10) || 1));
+        out += ` colspan="${n}"`;
+    }
+    const rsMatch = /\browspan\s*=\s*(?:"(\d{1,4})"|'(\d{1,4})'|(\d{1,4}))/i.exec(rawAttrs);
+    if (rsMatch) {
+        const n = Math.min(50, Math.max(1, parseInt(rsMatch[1] || rsMatch[2] || rsMatch[3] || '1', 10) || 1));
+        out += ` rowspan="${n}"`;
+    }
+    return out;
+}
+
 /**
- * Dependency-free HTML table sanitizer for backend storage boundaries (defense-in-depth
- * alongside frontend DOMParser sanitization). Removes all scripts/styles/handlers/tags
- * outside the safe table allowlist and bounds colspan/rowspan to 1..50.
+ * Linear-time O(N) deterministic state-machine HTML table sanitizer for backend
+ * storage boundaries. Immune to ReDoS and single-pass tag-reconstruction attacks:
+ * - Drops executable/embedded rawtext blocks completely (even unclosed or spaced close tags)
+ * - Emits ONLY allowlisted table tags (strictly inside a single outer <table>...</table>)
+ * - Preserves ONLY bounded numeric colspan/rowspan (1..50) on td/th
+ * - HTML-escapes every character outside verified allowlisted tokens
  */
 export function sanitizeMediaTableHtmlText(rawHtml: string): string {
-    let s = String(rawHtml ?? '').slice(0, 100_000);
-    // Strip executable/embedded blocks entirely including inner content
-    s = s.replace(
-        /<(script|style|iframe|object|embed|svg|math|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi,
-        ''
-    );
-    s = s.replace(/<!--[\s\S]*?-->/g, '');
-    // Rewrite every tag against strict allowlist and strip all attributes except bounded colspan/rowspan
-    s = s.replace(/<\/?([a-zA-Z][a-zA-Z0-9:-]*)\b([^>]*)>/g, (full, rawTag: string, rawAttrs: string) => {
-        const tag = rawTag.toLowerCase();
-        if (!ALLOWED_TABLE_TAG_NAMES.has(tag)) return '';
-        const isClosing = full.startsWith('</');
-        if (isClosing) return `</${tag}>`;
-        let attrs = '';
-        if (tag === 'td' || tag === 'th') {
-            const csMatch = rawAttrs.match(/\bcolspan\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i);
-            if (csMatch) {
-                const n = Math.min(50, Math.max(1, parseInt(csMatch[1] || csMatch[2] || csMatch[3] || '1', 10) || 1));
-                attrs += ` colspan="${n}"`;
-            }
-            const rsMatch = rawAttrs.match(/\browspan\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i);
-            if (rsMatch) {
-                const n = Math.min(50, Math.max(1, parseInt(rsMatch[1] || rsMatch[2] || rsMatch[3] || '1', 10) || 1));
-                attrs += ` rowspan="${n}"`;
+    const s = String(rawHtml ?? '').slice(0, 100_000);
+    const len = s.length;
+    const out: string[] = [];
+    let i = 0;
+    let tableDepth = 0;
+    let emittedRootTable = false;
+    let tagCount = 0;
+    const MAX_TAGS = 5000;
+
+    const findTagEnd = (startIdx: number): number => {
+        let quote = '';
+        for (let j = startIdx; j < len; j += 1) {
+            const ch = s[j];
+            if (quote) {
+                if (ch === quote) quote = '';
+            } else if (ch === '"' || ch === "'") {
+                quote = ch;
+            } else if (ch === '>') {
+                return j;
             }
         }
-        return `<${tag}${attrs}>`;
-    });
-    return s.trim();
+        return -1;
+    };
+
+    const skipUntilClosingBlockTag = (startIdx: number, tagName: string): number => {
+        const lower = s.toLowerCase();
+        const needle = `</${tagName}`;
+        let pos = startIdx;
+        while (pos < len) {
+            const hit = lower.indexOf(needle, pos);
+            if (hit < 0) return len;
+            let k = hit + needle.length;
+            while (k < len && (s[k] === ' ' || s[k] === '\t' || s[k] === '\r' || s[k] === '\n')) {
+                k += 1;
+            }
+            if (k < len && s[k] === '>') {
+                return k + 1;
+            }
+            pos = hit + needle.length;
+        }
+        return len;
+    };
+
+    while (i < len) {
+        const lt = s.indexOf('<', i);
+        if (lt < 0) {
+            if (tableDepth === 1) out.push(escapeHtmlTextNode(s.slice(i)));
+            break;
+        }
+        if (lt > i && tableDepth === 1) {
+            out.push(escapeHtmlTextNode(s.slice(i, lt)));
+        }
+
+        // HTML comment <!-- ... -->
+        if (s.startsWith('<!--', lt)) {
+            const endComment = s.indexOf('-->', lt + 4);
+            i = endComment >= 0 ? endComment + 3 : len;
+            continue;
+        }
+
+        // Processing instruction / DOCTYPE / CDATA
+        if (s[lt + 1] === '!' || s[lt + 1] === '?') {
+            const endDecl = s.indexOf('>', lt + 2);
+            i = endDecl >= 0 ? endDecl + 1 : len;
+            continue;
+        }
+
+        const isClosing = s[lt + 1] === '/';
+        const nameStart = isClosing ? lt + 2 : lt + 1;
+        let nameEnd = nameStart;
+        while (nameEnd < len && /[a-zA-Z0-9:-]/.test(s[nameEnd])) {
+            nameEnd += 1;
+        }
+
+        // Stray '<' that is not a valid tag opener -> emit escaped text if inside table
+        if (nameEnd === nameStart || !/[a-zA-Z]/.test(s[nameStart])) {
+            if (tableDepth === 1) out.push('&lt;');
+            i = lt + 1;
+            continue;
+        }
+
+        const tagEnd = findTagEnd(nameEnd);
+        if (tagEnd < 0) {
+            // Unclosed tag at EOF -> drop safely
+            break;
+        }
+
+        const tag = s.slice(nameStart, nameEnd).toLowerCase();
+        const rawAttrs = s.slice(nameEnd, tagEnd);
+        i = tagEnd + 1;
+
+        if (!isClosing && DROP_BLOCK_TAG_NAMES.has(tag)) {
+            if (!rawAttrs.trimEnd().endsWith('/')) {
+                i = skipUntilClosingBlockTag(i, tag);
+            }
+            continue;
+        }
+
+        if (!ALLOWED_TABLE_TAG_NAMES.has(tag)) {
+            continue;
+        }
+
+        if (tag === 'table') {
+            if (!isClosing) {
+                if (!emittedRootTable) {
+                    emittedRootTable = true;
+                    tableDepth = 1;
+                    out.push('<table>');
+                    tagCount += 1;
+                } else {
+                    tableDepth += 1;
+                }
+            } else if (tableDepth > 0) {
+                if (tableDepth === 1) {
+                    out.push('</table>');
+                    tableDepth = 0;
+                    break;
+                }
+                tableDepth -= 1;
+            }
+            continue;
+        }
+
+        if (tableDepth !== 1) continue;
+        if (tagCount >= MAX_TAGS) continue;
+        tagCount += 1;
+
+        if (isClosing) {
+            out.push(`</${tag}>`);
+        } else {
+            const attrs = tag === 'td' || tag === 'th' ? parseBoundedCellSpanAttrs(rawAttrs) : '';
+            out.push(`<${tag}${attrs}>`);
+        }
+    }
+
+    if (!emittedRootTable) return '';
+    if (tableDepth > 0) out.push('</table>');
+    return out.join('').trim();
 }
 
 export function sanitizeMediaListForStorage(media: MediaItem[] | undefined): MediaItem[] | undefined {
@@ -105,7 +396,7 @@ export function sanitizeMediaListForStorage(media: MediaItem[] | undefined): Med
         if (!item || typeof item !== 'object') continue;
         if (item.type === 'table') {
             const cleanHtml = sanitizeMediaTableHtmlText(item.html);
-            if (!cleanHtml || !/<table[\s>]/i.test(cleanHtml)) continue;
+            if (!cleanHtml || !cleanHtml.startsWith('<table>') || !cleanHtml.endsWith('</table>')) continue;
             out.push({
                 type: 'table',
                 key: String(item.key || '').slice(0, 100),

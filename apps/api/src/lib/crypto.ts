@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import zlib from 'node:zlib';
+
+const gunzipAsync = promisify(zlib.gunzip);
 
 export const MAX_JSON_BYTES = 10 * 1024 * 1024;
 export const MAX_AUTH_BYTES = 16 * 1024;
@@ -105,10 +108,13 @@ export function verifyJwt(token: string, secret: string): JwtPayload | null {
             return null;
         }
         const nowSec = Math.floor(Date.now() / 1000);
-        if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp < nowSec) {
+        if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp <= nowSec) {
             return null;
         }
-        if (typeof payload.nbf === 'number' && (!Number.isFinite(payload.nbf) || payload.nbf > nowSec + 60)) {
+        if (
+            payload.nbf !== undefined &&
+            (typeof payload.nbf !== 'number' || !Number.isFinite(payload.nbf) || payload.nbf > nowSec + 60)
+        ) {
             return null;
         }
         return payload;
@@ -121,62 +127,70 @@ function deriveVaultKey(secret: string): Buffer {
     return crypto.createHmac('sha256', secret).update('qs-vault-cookie-aes256gcm-v1', 'utf8').digest();
 }
 
+const VAULT_GCM_AAD = Buffer.from('qs-vault-v1', 'utf8');
+
 /**
- * Authenticates & encrypts the multi-account vault cookie payload with AES-256-GCM
+ * Authenticates & encrypts the multi-account vault cookie payload with AES-256-GCM + AAD
  * so raw refresh tokens are never exposed or tamperable in cookie storage.
  */
 export function encryptVaultPayload(plaintextJson: string, secret: string): string {
     const key = deriveVaultKey(secret);
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    cipher.setAAD(VAULT_GCM_AAD);
     const encrypted = Buffer.concat([cipher.update(plaintextJson, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
     return `${VAULT_ENC_PREFIX}${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
 }
 
 /**
- * Decrypts AES-256-GCM vault cookies (v1.*) with seamless read fallback for legacy
- * base64url JSON vault cookies so currently signed-in users never lose sessions.
+ * Strictly decrypts & verifies AES-256-GCM vault cookies (v1.*).
+ * Rejects unauthenticated/forged non-v1 cookie payloads to eliminate sibling-subdomain cookie tossing.
+ * Supports reading earlier v1.* tokens minted prior to AAD adoption and seamlessly re-encrypts them.
  */
 export function decryptVaultPayload(rawCookie: string, secret: string): string | null {
     if (!rawCookie || rawCookie.length > 8192) return null;
-    if (rawCookie.startsWith(VAULT_ENC_PREFIX)) {
-        const rest = rawCookie.slice(VAULT_ENC_PREFIX.length);
-        const parts = rest.split('.');
-        if (parts.length !== 3) return null;
+    if (!rawCookie.startsWith(VAULT_ENC_PREFIX)) return null;
+    const rest = rawCookie.slice(VAULT_ENC_PREFIX.length);
+    const parts = rest.split('.');
+    if (parts.length !== 3) return null;
+    try {
+        const iv = Buffer.from(parts[0], 'base64url');
+        const tag = Buffer.from(parts[1], 'base64url');
+        const ciphertext = Buffer.from(parts[2], 'base64url');
+        if (iv.length !== 12 || tag.length !== 16) return null;
+        const key = deriveVaultKey(secret);
         try {
-            const iv = Buffer.from(parts[0], 'base64url');
-            const tag = Buffer.from(parts[1], 'base64url');
-            const ciphertext = Buffer.from(parts[2], 'base64url');
-            if (iv.length !== 12 || tag.length !== 16) return null;
-            const key = deriveVaultKey(secret);
             const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+            decipher.setAAD(VAULT_GCM_AAD);
             decipher.setAuthTag(tag);
             const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
             return decrypted.toString('utf8');
         } catch {
-            return null;
+            // Backward-compatible verification for authenticated v1.* ciphertexts created without AAD
+            const legacyDecipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+            legacyDecipher.setAuthTag(tag);
+            const decrypted = Buffer.concat([legacyDecipher.update(ciphertext), legacyDecipher.final()]);
+            return decrypted.toString('utf8');
         }
-    }
-    // Legacy unencrypted base64url fallback (auto-upgraded on next writeVault)
-    try {
-        return Buffer.from(rawCookie, 'base64url').toString('utf8');
     } catch {
         return null;
     }
 }
 
 /**
- * Scrubs sensitive credential patterns (JWTs, Bearer headers, Cookie headers, configured secrets)
- * from operational log output before returning to Admin UI.
+ * Scrubs sensitive credential patterns (JWTs, Bearer/Basic headers, Cookie headers, query secrets,
+ * and configured secrets) from operational log output before returning to Admin UI.
  */
 export function redactSecretsFromText(input: string, extraSecrets: string[] = []): string {
     let out = String(input ?? '');
     if (!out) return out;
-    // Redact Bearer tokens & raw JWT strings
-    out = out.replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[REDACTED]');
+    out = out.replace(/(Bearer\s+|Basic\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[REDACTED]');
     out = out.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]');
-    out = out.replace(/((?:qs_refresh|qs_vault|authorization|cookie)\s*[=:]\s*)([^\s;,"']+)/gi, '$1[REDACTED]');
+    out = out.replace(
+        /((?:qs_refresh|qs_vault|authorization|cookie|token|password|passwd|secret|api_key|apikey)\s*[=:]\s*)([^\s;,&"']+)/gi,
+        '$1[REDACTED]'
+    );
     for (const sec of extraSecrets) {
         if (sec && sec.length >= 8) {
             out = out.split(sec).join('[REDACTED_SECRET]');
@@ -226,22 +240,38 @@ export async function readStreamWithLimit(
 }
 
 function safeJsonParse(text: string): unknown {
+    // Fast-path normal JSON payloads while guaranteeing __proto__/constructor/prototype
+    // (including \uXXXX unicode-escaped variants) are always stripped.
+    if (!/__proto__|constructor|prototype|\\u/i.test(text)) {
+        return JSON.parse(text);
+    }
     return JSON.parse(text, (key, value) => {
         if (PROTO_POLLUTION_KEYS.has(key)) return undefined;
         return value;
     });
 }
 
+const DISALLOWED_CSRF_SIMPLE_CT_RE = /^(?:text\/plain|application\/x-www-form-urlencoded|multipart\/form-data)(?:\s*;|$)/i;
+
 export async function readJsonBody<T = Record<string, unknown>>(
     request: Request,
     maxBytes = MAX_JSON_BYTES,
-    options?: { allowEmpty?: boolean }
+    options?: { allowEmpty?: boolean; allowGzip?: boolean }
 ): Promise<T | null> {
     try {
+        const ct = (request.headers.get('content-type') || '').trim();
+        if (ct && DISALLOWED_CSRF_SIMPLE_CT_RE.test(ct)) {
+            return null;
+        }
+
         const len = parseInt(request.headers.get('content-length') || '0', 10);
         if (Number.isFinite(len) && len > maxBytes) return null;
 
-        const encoding = (request.headers.get('content-encoding') || '').toLowerCase();
+        const encoding = (request.headers.get('content-encoding') || '').trim().toLowerCase();
+        if (encoding === 'gzip' && options?.allowGzip === false) {
+            return null;
+        }
+
         let rawBytes: Uint8Array | null = null;
 
         if (request.body && typeof request.body.getReader === 'function') {
@@ -255,14 +285,15 @@ export async function readJsonBody<T = Record<string, unknown>>(
         if (!rawBytes) return null;
 
         let text: string;
+        const bufView = Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
         if (encoding === 'gzip') {
             if (rawBytes.byteLength === 0 && options?.allowEmpty) {
                 return {} as T;
             }
-            const gunzipped = zlib.gunzipSync(Buffer.from(rawBytes), { maxOutputLength: maxBytes });
+            const gunzipped = await gunzipAsync(bufView, { maxOutputLength: maxBytes });
             text = gunzipped.toString('utf8');
         } else {
-            text = Buffer.from(rawBytes).toString('utf8');
+            text = bufView.toString('utf8');
         }
         if (text.length > maxBytes) return null;
 

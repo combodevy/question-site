@@ -285,6 +285,7 @@ export const useQuizStore = create<QuizStoreState>((set, get) => ({
 
     const engine = getSyncEngine();
     if (capturedRid && engine) {
+      if (engine.userId !== capturedUserId) return 'stale';
       const res = await engine.updateHistoryEntry(capturedRid, {
         r: markCorrect,
         expectedQuestionId: qid,
@@ -298,8 +299,9 @@ export const useQuizStore = create<QuizStoreState>((set, get) => ({
     }
 
     if (engine) {
+      if (engine.userId !== capturedUserId) return 'stale';
       const legacyRid = await engine.findLatestHistoryRidForQuestion(qid, capturedRecordedAt);
-      if (!isStillSameAttempt()) return 'stale';
+      if (!isStillSameAttempt() || getSyncEngine()?.userId !== capturedUserId) return 'stale';
       if (legacyRid) {
         const res = await engine.updateHistoryEntry(legacyRid, {
           r: markCorrect,
@@ -366,6 +368,7 @@ export const useQuizStore = create<QuizStoreState>((set, get) => ({
 
   detachSession: () => {
     set((s) => ({
+      userId: '',
       sessionId: s.sessionId + 1,
       active: false,
       queue: [],

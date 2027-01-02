@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isSafePublicHttpsUrl, sanitizeMediaTableHtmlText } from '@qs/shared';
 import { createTestContext, reqJson } from './test-helper.js';
 import { loadConfig } from '../src/config.js';
 import {
@@ -88,7 +89,7 @@ describe('Comprehensive API security hardening', () => {
         expect(authRes.headers.get('x-permitted-cross-domain-policies')).toBe('none');
     });
 
-    it('encrypts qs_vault with AES-256-GCM, uses SameSite=Strict, detects tamper, and upgrades legacy base64url vaults', async () => {
+    it('encrypts qs_vault with AES-256-GCM+AAD, uses SameSite=Strict, detects tamper, and rejects forged unauthenticated base64url vaults', async () => {
         const { db, app, config } = createTestContext();
         cleanups.push(() => db.close());
 
@@ -114,17 +115,24 @@ describe('Comprehensive API security hardening', () => {
         const enc = encryptVaultPayload(JSON.stringify([{ u: 'u1', t: 'tok' }]), config.jwtSecret);
         expect(decryptVaultPayload(enc, config.jwtSecret)).toBe(JSON.stringify([{ u: 'u1', t: 'tok' }]));
 
-        // Legacy unencrypted base64url vault cookie still works seamlessly and upgrades to v1.*
+        // Forged unauthenticated base64url vault cookie (cookie-tossing attack) MUST be rejected!
         const refreshVal = refreshSet.split(';')[0].slice('qs_refresh='.length);
-        const legacyVault = Buffer.from(JSON.stringify([{ u: uid, t: refreshVal }]), 'utf8').toString('base64url');
+        const forgedVault = Buffer.from(JSON.stringify([{ u: uid, t: refreshVal }]), 'utf8').toString('base64url');
+        expect(decryptVaultPayload(forgedVault, config.jwtSecret)).toBeNull();
         const sw = await reqJson(app, '/api/auth/switch', {
             method: 'POST',
-            cookie: `qs_vault=${legacyVault}`,
+            cookie: `qs_vault=${forgedVault}`,
             body: { userId: uid },
         });
-        expect(sw.status).toBe(200);
-        const upgradedVault = sw.setCookies.find((c) => c.startsWith('qs_vault='))!.split(';')[0].slice('qs_vault='.length);
-        expect(upgradedVault.startsWith('v1.')).toBe(true);
+        expect(sw.status).toBe(401);
+
+        // Genuine server-encrypted v1.* vault cookie switches cleanly
+        const realSw = await reqJson(app, '/api/auth/switch', {
+            method: 'POST',
+            cookie: `qs_vault=${vaultVal}`,
+            body: { userId: uid },
+        });
+        expect(realSw.status).toBe(200);
     });
 
     it('revokes entire session family on post-grace refresh token replay without killing independent device sessions', async () => {
@@ -151,6 +159,7 @@ describe('Comprehensive API security hardening', () => {
             cookie: dev1Token1,
         });
         expect(rot.status).toBe(200);
+        const dev1Jwt2 = rot.json?.token as string;
         const dev1Token2 = rot.setCookies.find((c) => c.startsWith('qs_refresh='))!.split(';')[0];
 
         // Simulate 30 seconds passing since rotation (past 15s multi-tab race grace window)
@@ -159,12 +168,19 @@ describe('Comprehensive API security hardening', () => {
             uid
         );
 
-        // Attacker replays stolen dev1Token1 -> 401 AND revokes dev1Token2 in same family!
+        // Attacker replays stolen dev1Token1 -> 401, revokes dev1Token2 in same family, AND bumps token_version!
         const attackerReplay = await reqJson(app, '/api/auth/refresh', {
             method: 'POST',
             cookie: dev1Token1,
         });
         expect(attackerReplay.status).toBe(401);
+
+        // Even the previously issued 1h access JWT is immediately invalidated due to token_version bump!
+        const stolenJwtCheck = await reqJson(app, '/api/auth/me', {
+            method: 'GET',
+            token: dev1Jwt2,
+        });
+        expect(stolenJwtCheck.status).toBe(401);
 
         // Device 1's active token2 is now revoked immediately!
         const dev1Followup = await reqJson(app, '/api/auth/refresh', {
@@ -209,7 +225,7 @@ describe('Comprehensive API security hardening', () => {
         );
         expect(siblingSub.status).toBe(403);
 
-        // Sec-Fetch-Site: cross-site without trusted Origin blocked with 403
+        // Sec-Fetch-Site: cross-site AND same-site without trusted Origin blocked with 403
         const crossSite = await app.fetch(
             new Request('https://quiz.devy.cc.cd/api/auth/logout', {
                 method: 'POST',
@@ -217,6 +233,24 @@ describe('Comprehensive API security hardening', () => {
             })
         );
         expect(crossSite.status).toBe(403);
+
+        const sameSiteUntrusted = await app.fetch(
+            new Request('https://quiz.devy.cc.cd/api/auth/logout', {
+                method: 'POST',
+                headers: { 'Sec-Fetch-Site': 'same-site' },
+            })
+        );
+        expect(sameSiteUntrusted.status).toBe(403);
+
+        // Simple-request CSRF Content-Type (text/plain) rejected on JSON endpoints
+        const textPlainCsrf = await app.fetch(
+            new Request('https://quiz.devy.cc.cd/api/auth/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain' },
+                body: JSON.stringify({ username: 'a', password: 'password123' }),
+            })
+        );
+        expect(textPlainCsrf.status).toBe(400);
 
         // Trusted production domains (both quiz.devy.cc.cd and quiz.combodevy.cv) allowed + PATCH in CORS
         const loadedCfg = loadConfig({
@@ -421,5 +455,173 @@ describe('Comprehensive API security hardening', () => {
         expect(() =>
             loadConfig({ NODE_ENV: 'production', JWT_SECRET: 'question-site-secret' })
         ).toThrow();
+    });
+
+    it('enforces payload bounds on /api/client-errors, /api/save-question-set, and strict query validation on admin routes', async () => {
+        const { db, app } = createTestContext();
+        cleanups.push(() => db.close());
+
+        const adminId = crypto.randomUUID();
+        const salt = generateSalt();
+        const hash = await hashPassword('AdminPass123!', salt);
+        db.prepare(
+            'INSERT INTO users (id, username, password_hash, salt, token_version) VALUES (?, ?, ?, ?, 1)'
+        ).run(adminId, 'admin', hash, salt);
+
+        const admLogin = await reqJson(app, '/api/auth/login', {
+            method: 'POST',
+            body: { username: 'admin', password: 'AdminPass123!' },
+        });
+        const adminToken = admLogin.json?.token as string;
+
+        // Oversized client-error (>16KB) rejected
+        const bigErr = await reqJson(app, '/api/client-errors', {
+            method: 'POST',
+            token: adminToken,
+            body: { message: 'x'.repeat(20_000) },
+        });
+        expect(bigErr.status).toBe(400);
+
+        // Invalid non-integer setId returns 400 cleanly
+        const badSetId = await reqJson(app, '/api/admin/set-details?setId=abc', {
+            method: 'GET',
+            token: adminToken,
+        });
+        expect(badSetId.status).toBe(400);
+
+        const negSetId = await reqJson(app, '/api/admin/set-details?setId=-5', {
+            method: 'GET',
+            token: adminToken,
+        });
+        expect(negSetId.status).toBe(400);
+
+        // Oversized incremental historyAppend (>5000) rejected
+        const hugeHist = Array.from({ length: 5001 }, (_, i) => ({ id: 'q1', r: true, t: 1000 + i }));
+        const overSave = await reqJson(app, '/api/save-question-set', {
+            method: 'POST',
+            token: adminToken,
+            body: {
+                name: 'TestBank',
+                statePartial: true,
+                historyAppend: hugeHist,
+            },
+        });
+        expect(overSave.status).toBe(400);
+
+        // Excessive delete-users batch (>500) rejected
+        const tooManyIds = Array.from({ length: 501 }, (_, i) => `uid-${i}`);
+        const overDel = await reqJson(app, '/api/admin/delete-users', {
+            method: 'POST',
+            token: adminToken,
+            body: { userIds: tooManyIds },
+        });
+        expect(overDel.status).toBe(400);
+    });
+
+    it('immediately revokes single-session JWT via jti blacklist, blocks peer-admin takeover, hardens table/URL sanitizers, and whitelists legacy sync delta', async () => {
+        const { db, app } = createTestContext({ adminUsernames: ['admin', 'admin2'] });
+        cleanups.push(() => db.close());
+
+        // 1. Single-session logout immediately revokes Bearer JWT via v2_revoked_jti
+        const uRes = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'jti_victim', password: 'Password123' },
+        });
+        const userJwt = uRes.json?.token as string;
+        const userCookie = uRes.setCookies.find((c) => c.startsWith('qs_refresh='))!.split(';')[0];
+
+        expect((await reqJson(app, '/api/auth/me', { method: 'GET', token: userJwt })).status).toBe(200);
+        const logoutRes = await reqJson(app, '/api/auth/logout', {
+            method: 'POST',
+            token: userJwt,
+            cookie: userCookie,
+        });
+        expect(logoutRes.status).toBe(200);
+        // Same access token is immediately rejected before 1h expiry!
+        expect((await reqJson(app, '/api/auth/me', { method: 'GET', token: userJwt })).status).toBe(401);
+
+        // 2. Peer-admin protection: admin cannot delete or reset admin2's password
+        const a1Id = crypto.randomUUID();
+        const a2Id = crypto.randomUUID();
+        const s1 = generateSalt();
+        const s2 = generateSalt();
+        db.prepare('INSERT INTO users (id, username, password_hash, salt, token_version) VALUES (?, ?, ?, ?, 1)').run(
+            a1Id,
+            'admin',
+            await hashPassword('AdminPass123!', s1),
+            s1
+        );
+        db.prepare('INSERT INTO users (id, username, password_hash, salt, token_version) VALUES (?, ?, ?, ?, 1)').run(
+            a2Id,
+            'admin2',
+            await hashPassword('AdminPass456!', s2),
+            s2
+        );
+        const admLogin = await reqJson(app, '/api/auth/login', {
+            method: 'POST',
+            body: { username: 'admin', password: 'AdminPass123!' },
+        });
+        const admToken = admLogin.json?.token as string;
+
+        const peerDel = await reqJson(app, '/api/admin/delete-users', {
+            method: 'POST',
+            token: admToken,
+            body: { userIds: [a2Id] },
+        });
+        expect(peerDel.status).toBe(403);
+
+        const peerReset = await reqJson(app, '/api/admin/reset-user-password', {
+            method: 'POST',
+            token: admToken,
+            body: { userId: a2Id, newPassword: 'HijackedPassword1!' },
+        });
+        expect(peerReset.status).toBe(403);
+
+        // 3. Legacy save-question-set delta whitelist strips forged audit fields
+        const u2Res = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'delta_forger', password: 'Password123' },
+        });
+        const u2Id = (u2Res.json?.user as { id: string }).id;
+        const u2Token = u2Res.json?.token as string;
+        const saveForged = await reqJson(app, '/api/save-question-set', {
+            method: 'POST',
+            token: u2Token,
+            body: {
+                name: 'TestBank',
+                questions: [],
+                state: { history: [], trash: {}, starred: [], hiddenMistakeIds: [] },
+                delta: { action: 'save', adminAction: 'forged-delete', actor: 'admin', event: 'fake' },
+            },
+        });
+        expect(saveForged.status).toBe(200);
+        const logged = db
+            .prepare("SELECT delta FROM sync_logs WHERE user_id = ? AND status = 'success' ORDER BY id DESC LIMIT 1")
+            .get(u2Id) as { delta: string };
+        expect(logged.delta).toContain('"action":"save"');
+        expect(logged.delta).not.toContain('adminAction');
+        expect(logged.delta).not.toContain('forged-delete');
+
+        // 4. Deterministic state-machine HTML table sanitizer prevents nested tag reconstruction & ReDoS
+        const nestedTagAttack =
+            '<table><tr><td colspan="2"><scr<script>ipt>alert(1)</scr</script>ipt><img/onerror=alert(1) src=x>Hello</td></tr></table>';
+        const safeTbl = sanitizeMediaTableHtmlText(nestedTagAttack);
+        expect(safeTbl.startsWith('<table>')).toBe(true);
+        expect(safeTbl.endsWith('</table>')).toBe(true);
+        expect(safeTbl).not.toMatch(/<script/i);
+        expect(safeTbl).not.toMatch(/<img/i);
+        expect(safeTbl).not.toMatch(/onerror/i);
+        expect(safeTbl).toContain('colspan="2"');
+        expect(safeTbl).toContain('Hello');
+
+        // 5. Strict WHATWG URL SSRF guard blocks metadata/private/userinfo/decimal/IPv6-mapped hosts
+        expect(isSafePublicHttpsUrl('https://cdn.example.com/diagram.png')).toBe(true);
+        expect(isSafePublicHttpsUrl('https://169.254.169.254/latest/meta-data/')).toBe(false);
+        expect(isSafePublicHttpsUrl('https://10.0.0.1/internal.png')).toBe(false);
+        expect(isSafePublicHttpsUrl('https://192.168.1.5/lan.png')).toBe(false);
+        expect(isSafePublicHttpsUrl('https://user:pass@cdn.example.com/a.png')).toBe(false);
+        expect(isSafePublicHttpsUrl('https://2130706433/loopback.png')).toBe(false);
+        expect(isSafePublicHttpsUrl('https://localhost./secret.png')).toBe(false);
+        expect(isSafePublicHttpsUrl('https://[::ffff:127.0.0.1]/secret.png')).toBe(false);
     });
 });

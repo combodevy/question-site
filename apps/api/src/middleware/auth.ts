@@ -18,6 +18,15 @@ export async function authenticateRequest(
     const payload = verifyJwt(token, config.jwtSecret);
     if (!payload) return null;
 
+    // Immediate single-session logout revocation via JTI denylist
+    if (typeof payload.jti === 'string' && payload.jti) {
+        const rawDb = c.get('rawDb');
+        const revoked = rawDb
+            .prepare('SELECT 1 FROM v2_revoked_jti WHERE jti = ? AND expires_at > ?')
+            .get(payload.jti, Math.floor(Date.now() / 1000));
+        if (revoked) return null;
+    }
+
     const db = c.get('db');
     const userRow = db
         .select({

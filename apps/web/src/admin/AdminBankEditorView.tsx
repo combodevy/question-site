@@ -89,10 +89,18 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
   const loadSeqRef = useRef(0);
   const draftRevRef = useRef(0);
   const savingRef = useRef(false);
+  const mountedRef = useRef(true);
   const selectedUidRef = useRef(selectedUid);
   selectedUidRef.current = selectedUid;
   const loadedCtxRef = useRef<LoadedBankContext | null>(loadedCtx);
   loadedCtxRef.current = loadedCtx;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (initialUserId) setSelectedUid(initialUserId);
@@ -400,7 +408,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         message: '当前用户题库有未保存的草稿修改，切换用户将放弃未保存内容。确定继续吗？',
         danger: true,
       });
-      if (!ok) return;
+      if (!ok || !mountedRef.current) return;
     }
     setSelectedUid(nextUid);
     writeSelectMemory('admin_bank_uid', nextUid);
@@ -464,7 +472,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         message: `目标用户：${targetLabel}\n题库名称：${saveBankName}\n本次保存将永久移除 ${deletesToSend.length} 道已有题目（原共 ${loadedCtx.serverQuestionIds.length} 道，保存后保留 ${payloadQs.length} 道，对应题目的星标也会同步清除）。确认继续吗？`,
         danger: true,
       });
-      if (!okDelete) return;
+      if (!okDelete || !mountedRef.current) return;
       if (
         savingRef.current ||
         !isAdminSaveSnapshotCurrent({
@@ -492,6 +500,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
         saveExpectedVersion,
         deletesToSend,
       );
+      if (!mountedRef.current) return;
       const nextVersion = typeof res.version === 'number' ? res.version : saveExpectedVersion + 1;
       const reconciled = reconcileAdminSaveResponse({
         snapshot: saveSnapshot,

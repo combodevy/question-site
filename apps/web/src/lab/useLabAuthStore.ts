@@ -9,16 +9,13 @@ import {
   type AuthUserSummary,
   type SavedAccountItem,
 } from '@/lib/api';
-import { deleteLabDb } from '@/lab/db';
+import { purgeUserLocalData } from '@/lib/localCleanup';
 import {
   getLabSyncEngine,
   startLabSyncEngine,
   stopLabSyncEngine,
 } from '@/lab/syncEngine';
-import {
-  clearUnfinishedLabSnapshot,
-  useLabQuizStore,
-} from '@/lab/useLabQuizStore';
+import { useLabQuizStore } from '@/lab/useLabQuizStore';
 import { flushPendingUiPrefs, useUiStore } from '@/store/useUiStore';
 
 export type LabAuthStatus = 'booting' | 'authenticated' | 'unauthenticated';
@@ -218,11 +215,13 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
     dismissOpenUiDialog();
     useLabQuizStore.getState().detachSession();
     stopLabSyncEngine();
-    setStoredToken(null);
-    await authApi.logout(logoutAll);
-    if (clearLocalDb && uid) {
-      clearUnfinishedLabSnapshot(uid);
-      await deleteLabDb(uid).catch(() => undefined);
+    try {
+      await authApi.logout(logoutAll);
+    } finally {
+      setStoredToken(null);
+    }
+    if (clearLocalDb) {
+      await purgeUserLocalData(uid);
     }
     set({ status: 'unauthenticated', user: null, sessionExpired: false });
     void get().fetchSavedAccounts();
@@ -313,8 +312,8 @@ onSessionExpired(() => {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (ev) => {
-    if (ev.key !== TOKEN_STORAGE_KEY) return;
-    const nextToken = ev.newValue;
+    if (ev.key !== null && ev.key !== TOKEN_STORAGE_KEY) return;
+    const nextToken = ev.key === null ? getStoredToken() : ev.newValue;
     const st = useLabAuthStore.getState();
     if (!nextToken) {
       if (st.status === 'authenticated') {

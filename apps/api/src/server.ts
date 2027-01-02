@@ -26,6 +26,7 @@ db.pragma('synchronous = NORMAL');
 db.pragma('busy_timeout = 5000');
 db.pragma('cache_size = -16000');
 db.pragma('foreign_keys = ON');
+db.pragma('secure_delete = ON');
 
 ensureV2Schema(db);
 const migrationReport = migrateLegacyToV2(db);

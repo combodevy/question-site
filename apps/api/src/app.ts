@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { Hono } from 'hono';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import type { AppConfig } from './config.js';
 import { createDrizzleDb } from './db/index.js';
 import { securityAndCorsMiddleware } from './middleware/cors.js';
@@ -21,6 +22,14 @@ export function createApp({ db, config }: { db: Database.Database; config: AppCo
         c.set('config', config);
         c.set('rawDb', db);
         c.set('db', drizzleDb);
+        try {
+            const info = getConnInfo(c);
+            if (info?.remote?.address) {
+                c.set('socketIp', info.remote.address);
+            }
+        } catch {
+            // In-memory unit tests without a TCP socket
+        }
         await next();
         // Suppress timing precision on auth endpoints to eliminate remote timing side-channels
         if (!c.req.path.startsWith('/api/auth/')) {

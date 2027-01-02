@@ -1,3 +1,5 @@
+import { isSafePublicHttpsUrl } from '@qs/shared';
+
 export const ENG_FONT_STORAGE_KEY = 'qs_eng_psg_font_v1';
 export const ENG_HIGHLIGHTS_PREFIX = 'qs_eng_highlights_v1_';
 export const ENG_FLAGS_PREFIX = 'qs_eng_flags_v1_';
@@ -98,9 +100,32 @@ export function readPaperHighlights(
     );
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
       const clean: Record<string, PassageHighlight[]> = Object.create(null);
+      let keyCount = 0;
       for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
         if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-        if (Array.isArray(v)) clean[k] = v as PassageHighlight[];
+        if (!Array.isArray(v)) continue;
+        if (++keyCount > 500) break;
+        const validItems: PassageHighlight[] = [];
+        for (const item of v) {
+          if (validItems.length >= 200) break;
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Partial<PassageHighlight>;
+          if (
+            typeof rec.id === 'string' &&
+            rec.id.length > 0 &&
+            rec.id.length <= 128 &&
+            typeof rec.text === 'string' &&
+            rec.text.length > 0 &&
+            (rec.style === 'highlight' || rec.style === 'underline')
+          ) {
+            validItems.push({
+              id: rec.id,
+              text: rec.text.slice(0, 500),
+              style: rec.style,
+            });
+          }
+        }
+        if (validItems.length > 0) clean[k] = validItems;
       }
       return clean;
     }
@@ -388,6 +413,21 @@ export interface WordLookupResult {
 
 const wordLookupCache = new Map<string, WordLookupResult>();
 
+function isSafeExternalAudioUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!isSafePublicHttpsUrl(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (typeof window !== 'undefined' && parsed.origin === window.location.origin) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function fetchDictionaryEntry(word: string): Promise<{
   matchedWord: string;
   phonetic?: string;
@@ -399,7 +439,7 @@ async function fetchDictionaryEntry(word: string): Promise<{
   try {
     const res = await fetch(
       `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`,
-      { signal: controller.signal },
+      { signal: controller.signal, credentials: 'omit', referrerPolicy: 'no-referrer' },
     );
     if (!res.ok) return null;
     const data = (await res.json()) as Array<{
@@ -414,8 +454,8 @@ async function fetchDictionaryEntry(word: string): Promise<{
     if (!first) return null;
     const phonetic =
       first.phonetic || first.phonetics?.find((p) => p.text)?.text || undefined;
-    const rawAudio = first.phonetics?.find((p) => p.audio && /^https:\/\//i.test(p.audio))?.audio;
-    const audioUrl = rawAudio && !/[\s"'<>]/.test(rawAudio) ? rawAudio : undefined;
+    const rawAudio = first.phonetics?.find((p) => isSafeExternalAudioUrl(p.audio))?.audio;
+    const audioUrl = isSafeExternalAudioUrl(rawAudio) ? rawAudio : undefined;
     const meanings: WordLookupResult['meanings'] = [];
     for (const m of first.meanings || []) {
       const def = m.definitions?.[0];
@@ -442,7 +482,7 @@ async function fetchChineseGloss(text: string): Promise<string | undefined> {
   try {
     const res = await fetch(
       `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=en|zh-CN`,
-      { signal: controller.signal },
+      { signal: controller.signal, credentials: 'omit', referrerPolicy: 'no-referrer' },
     );
     if (!res.ok) return undefined;
     const data = (await res.json()) as {
@@ -520,9 +560,11 @@ export async function lookupEnglishWord(rawWord: string): Promise<WordLookupResu
 
 export function speakEnglishWord(word: string, audioUrl?: string): void {
   if (typeof window === 'undefined' || !word) return;
-  if (audioUrl && /^https:\/\/[^\s"'<>]+$/i.test(audioUrl)) {
+  if (isSafeExternalAudioUrl(audioUrl)) {
     try {
-      const audio = new Audio(audioUrl);
+      const audio = new Audio();
+      audio.crossOrigin = 'anonymous';
+      audio.src = audioUrl;
       void audio.play().catch(() => speakViaWebSpeech(word));
       return;
     } catch {

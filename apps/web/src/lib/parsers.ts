@@ -1,4 +1,5 @@
 import {
+  UNSAFE_OBJECT_KEYS,
   UpsertQuestionDataSchema,
   countStemBlanks,
   formatFillAnswerDisplay,
@@ -13,11 +14,11 @@ import {
   allocateNextMediaKey,
   escapeHtml,
   getUnreferencedMedia,
+  isSafeImgUrl,
   naturalCompare,
   normalizeQuestionText,
   parseMediaSegments,
   sanitizeTableHTML,
-  SAFE_IMG_URL_RE,
 } from './text';
 import { decodeSvgDataUrl, rasterizeSvgToPngBlob } from './mediaUpload';
 
@@ -260,14 +261,7 @@ export interface SanitizedImportResult {
   stats: SanitizeStats;
 }
 
-const UNSAFE_KEYS = new Set([
-  '__proto__',
-  'prototype',
-  'constructor',
-  'toString',
-  'valueOf',
-  'hasOwnProperty',
-]);
+const UNSAFE_KEYS = UNSAFE_OBJECT_KEYS;
 
 function stripCtrl(s: unknown): string {
   return String(s ?? '')
@@ -292,7 +286,40 @@ const MAX_IMPORT_IMG_SRC_LEN = 7_000_000;
 const IMPORT_SVG_DATA_URL_RE = /^data:image\/svg\+xml(?:;[^,]*)?,/i;
 
 const LOCAL_IMG_FILENAME_RE = /\.(?:png|jpe?g|webp|gif)$/i;
-const MARKDOWN_IMG_RE = /!\[([^\]\r\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g;
+const MARKDOWN_IMG_RE =
+  /!\[([^\]\r\n]{0,200})\]\(\s*<?([^)\s>]{1,2048})>?(?:\s+["'][^"'\r\n]{0,200}["'])?\s*\)/g;
+
+function detectValidRasterMime(bytes: Uint8Array): string | null {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+    return 'image/gif';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
 
 function extractLocalImageFilename(rawSrc: string): string | null {
   const clean = rawSrc.trim();
@@ -316,7 +343,7 @@ function resolveUploadedMediaSrc(
 ): string {
   const clean = rawSrc.trim();
   if (!clean || !uploadedMediaByName) return clean;
-  if (SAFE_IMG_URL_RE.test(clean)) return clean;
+  if (isSafeImgUrl(clean)) return clean;
 
   const normalized = clean.replace(/\\/g, '/').replace(/^\.\//, '');
   const base = normalized.split('/').pop() || normalized;
@@ -341,8 +368,9 @@ function resolveUploadedMediaSrc(
     decodedBase.toLowerCase(),
   ];
   for (const key of candidates) {
+    if (!Object.prototype.hasOwnProperty.call(uploadedMediaByName, key)) continue;
     const hit = uploadedMediaByName[key];
-    if (hit && SAFE_IMG_URL_RE.test(hit)) return hit;
+    if (hit && isSafeImgUrl(hit)) return hit;
   }
   return clean;
 }
@@ -364,7 +392,7 @@ export function sanitizeImportedBank(
   sanitizeOpts?: SanitizeBankOptions,
 ): SanitizedImportResult {
   const allowed = new Set<QuestionType>(['mcq', 'multi', 'tf', 'fill', 'qa']);
-  const grouped: Record<string, Record<string, Question[]>> = {};
+  const grouped: Record<string, Record<string, Question[]>> = Object.create(null);
   const flat: Question[] = [];
   const seenIds = new Set<string>();
   const invalidItems: InvalidImportItem[] = [];
@@ -378,7 +406,7 @@ export function sanitizeImportedBank(
   }
 
   const groupFlatList = (arr: unknown[]): Record<string, Record<string, unknown[]>> => {
-    const out: Record<string, Record<string, unknown[]>> = {};
+    const out: Record<string, Record<string, unknown[]>> = Object.create(null);
     for (const q of arr) {
       if (!q || typeof q !== 'object') {
         ignored++;
@@ -391,8 +419,8 @@ export function sanitizeImportedBank(
       const cClean = stripCtrl(cRaw) || defaultChap;
       const s = UNSAFE_KEYS.has(sClean) ? defaultSub : sClean;
       const c = UNSAFE_KEYS.has(cClean) ? defaultChap : cClean;
-      if (!out[s]) out[s] = {};
-      if (!out[s][c]) out[s][c] = [];
+      if (!Object.prototype.hasOwnProperty.call(out, s)) out[s] = Object.create(null);
+      if (!Object.prototype.hasOwnProperty.call(out[s], c)) out[s][c] = [];
       out[s][c].push(r);
     }
     return out;
@@ -417,14 +445,16 @@ export function sanitizeImportedBank(
     bank = groupFlatList([rawObj]);
     autoFixed++;
   } else {
-    bank = {};
+    bank = Object.create(null);
     for (const [k, v] of Object.entries(rawObj)) {
       if (UNSAFE_KEYS.has(k)) {
         ignored++;
         continue;
       }
       if (Array.isArray(v)) {
-        bank[k] = { [defaultChap]: v };
+        const chapMap: Record<string, unknown> = Object.create(null);
+        chapMap[defaultChap] = v;
+        bank[k] = chapMap;
         autoFixed++;
       } else if (v && typeof v === 'object') {
         bank[k] = v;
@@ -745,7 +775,7 @@ export function sanitizeImportedBank(
             sanitizeOpts?.uploadedMediaByName,
           );
           const isSafeRaster =
-            SAFE_IMG_URL_RE.test(resolvedSrc) && resolvedSrc.length <= MAX_IMPORT_IMG_SRC_LEN;
+            isSafeImgUrl(resolvedSrc) && resolvedSrc.length <= MAX_IMPORT_IMG_SRC_LEN;
           const isAllowedSvg =
             Boolean(sanitizeOpts?.allowSvgDataUrl) &&
             IMPORT_SVG_DATA_URL_RE.test(resolvedSrc) &&
@@ -844,7 +874,7 @@ export function sanitizeImportedBank(
 
         // Extract inline Markdown images ![alt](src) in stem, options, answer, explanation, and passage
         const extractMarkdownImages = (txt: string): string => {
-          if (!txt || !txt.includes('![')) return txt;
+          if (!txt || txt.length > 200_000 || !txt.includes('![')) return txt;
           const rx = new RegExp(MARKDOWN_IMG_RE.source, 'g');
           return txt.replace(rx, (full, alt: string, rawSrc: string) => {
             const key = addResolvedImage(rawSrc, undefined, alt);
@@ -883,7 +913,7 @@ export function sanitizeImportedBank(
       });
 
       if (cleanedQs.length > 0) {
-        if (!grouped[sub]) grouped[sub] = {};
+        if (!Object.prototype.hasOwnProperty.call(grouped, sub)) grouped[sub] = Object.create(null);
         grouped[sub][chap] = (grouped[sub][chap] || []).concat(cleanedQs);
       }
     }
@@ -992,7 +1022,13 @@ function matchHeadingDirective(line: string): { kind: 'sub' | 'chap'; value: str
   const mdHeading = clean.match(/^(#{1,3})\s+(.+)$/);
   if (mdHeading) {
     const level = mdHeading[1].length;
-    const title = mdHeading[2].replace(/\s+#+$/, '').trim();
+    let rawTitle = mdHeading[2].trimEnd();
+    let hashEnd = rawTitle.length;
+    while (hashEnd > 0 && rawTitle[hashEnd - 1] === '#') hashEnd -= 1;
+    if (hashEnd < rawTitle.length && hashEnd > 0 && /\s/.test(rawTitle[hashEnd - 1])) {
+      rawTitle = rawTitle.slice(0, hashEnd).trimEnd();
+    }
+    const title = rawTitle.trim();
     if (!title || title.length > 200) return null;
     if (level === 1 && !CHAPTER_LIKE_TITLE_RE.test(title)) {
       return { kind: 'sub', value: title };
@@ -1281,10 +1317,30 @@ export function extractDocxHtmlStructured(html: string): {
 } {
   if (!html) return { text: '', tables: [] };
   const doc = new DOMParser().parseFromString(html, 'text/html');
+  if (!doc.body) return { text: '', tables: [] };
   const out: string[] = [];
   const tables: ExtractedHtmlTable[] = [];
+  const MAX_DOM_DEPTH = 64;
+  const MAX_DOM_NODES = 100_000;
+  const MAX_EXTRACTED_TABLES = 200;
+  let visitedNodes = 0;
 
-  const emitNode = (node: Node, olDepth: number): void => {
+  const childNodesGetter =
+    typeof Node !== 'undefined'
+      ? Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes')?.get
+      : undefined;
+  const tagNameGetter =
+    typeof Element !== 'undefined'
+      ? Object.getOwnPropertyDescriptor(Element.prototype, 'tagName')?.get
+      : undefined;
+  const getChildren = (n: Node): Node[] =>
+    Array.from((childNodesGetter ? childNodesGetter.call(n) : n.childNodes) as ArrayLike<Node>);
+  const getTag = (el: Element): string =>
+    String(tagNameGetter ? tagNameGetter.call(el) : el.tagName).toUpperCase();
+
+  const emitNode = (node: Node, olDepth: number, domDepth: number): void => {
+    if (domDepth > MAX_DOM_DEPTH || visitedNodes >= MAX_DOM_NODES) return;
+    visitedNodes += 1;
     if (node.nodeType === 3) {
       const txt = (node.textContent || '').replace(/\r/g, '');
       if (txt) out.push(txt);
@@ -1292,7 +1348,7 @@ export function extractDocxHtmlStructured(html: string): {
     }
     if (node.nodeType !== 1) return;
     const el = node as Element;
-    const tag = el.tagName;
+    const tag = getTag(el);
 
     if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') {
       return;
@@ -1304,7 +1360,7 @@ export function extractDocxHtmlStructured(html: string): {
     }
 
     if (tag === 'IMG') {
-      const src = (el.getAttribute('src') || '').trim();
+      const src = (Element.prototype.getAttribute.call(el, 'src') || '').trim();
       if (/^__QS_DOCX_IMG_\d+__$/.test(src)) {
         out.push(` ${src} `);
       }
@@ -1313,8 +1369,8 @@ export function extractDocxHtmlStructured(html: string): {
 
     if (tag === 'H1' || tag === 'H2' || tag === 'H3') {
       const bufStart = out.length;
-      for (const child of Array.from(el.childNodes)) {
-        emitNode(child, olDepth);
+      for (const child of getChildren(el)) {
+        emitNode(child, olDepth, domDepth + 1);
       }
       const hText = out.slice(bufStart).join('').replace(/\s+/g, ' ').trim();
       out.length = bufStart;
@@ -1343,6 +1399,7 @@ export function extractDocxHtmlStructured(html: string): {
       const looksLikeExamLayoutTable =
         /(?:【?答案】?|参考答案|正确答案|Answer)\s*[:：]/i.test(rawInnerText);
       if (
+        tables.length < MAX_EXTRACTED_TABLES &&
         rows.length >= 2 &&
         maxCols >= 2 &&
         !hasEmbeddedImg &&
@@ -1358,13 +1415,15 @@ export function extractDocxHtmlStructured(html: string): {
     }
 
     if (tag === 'OL') {
-      const startAttr = parseInt(el.getAttribute('start') || '1', 10);
+      const startAttr = parseInt(Element.prototype.getAttribute.call(el, 'start') || '1', 10);
       const startNum = Number.isFinite(startAttr) ? startAttr : 1;
-      const items = Array.from(el.children).filter((c) => c.tagName === 'LI');
+      const items = getChildren(el).filter(
+        (c): c is Element => c.nodeType === 1 && getTag(c as Element) === 'LI',
+      );
       items.forEach((li, idx) => {
         const bufStart = out.length;
-        for (const child of Array.from(li.childNodes)) {
-          emitNode(child, olDepth + 1);
+        for (const child of getChildren(li)) {
+          emitNode(child, olDepth + 1, domDepth + 1);
         }
         const itemText = out.slice(bufStart).join('').trim();
         out.length = bufStart;
@@ -1390,21 +1449,25 @@ export function extractDocxHtmlStructured(html: string): {
     }
 
     if (tag === 'UL') {
-      for (const child of Array.from(el.children)) {
+      for (const child of getChildren(el)) {
+        if (child.nodeType !== 1) continue;
         out.push('\n');
-        emitNode(child, olDepth);
+        emitNode(child, olDepth, domDepth + 1);
         out.push('\n');
       }
       return;
     }
 
     if (tag === 'TR') {
-      const cells = Array.from(el.children).filter((c) => c.tagName === 'TD' || c.tagName === 'TH');
+      const cells = getChildren(el).filter(
+        (c): c is Element =>
+          c.nodeType === 1 && (getTag(c as Element) === 'TD' || getTag(c as Element) === 'TH'),
+      );
       const cellTexts: string[] = [];
       for (const cell of cells) {
         const bufStart = out.length;
-        for (const child of Array.from(cell.childNodes)) {
-          emitNode(child, olDepth);
+        for (const child of getChildren(cell)) {
+          emitNode(child, olDepth, domDepth + 1);
         }
         const t = out.slice(bufStart).join('').replace(/\s+/g, ' ').trim();
         out.length = bufStart;
@@ -1426,14 +1489,14 @@ export function extractDocxHtmlStructured(html: string): {
       /^H[1-6]$/.test(tag);
 
     if (isBlock) out.push('\n');
-    for (const child of Array.from(el.childNodes)) {
-      emitNode(child, olDepth);
+    for (const child of getChildren(el)) {
+      emitNode(child, olDepth, domDepth + 1);
     }
     if (isBlock) out.push('\n');
   };
 
-  for (const child of Array.from(doc.body.childNodes)) {
-    emitNode(child, 0);
+  for (const child of getChildren(doc.body)) {
+    emitNode(child, 0, 0);
   }
 
   const text = out
@@ -1599,6 +1662,9 @@ async function extractHtmlBankContent(
   zipPendingBlobs?: Map<string, Blob>,
 ): Promise<ExtractedFileResult> {
   const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+  if (!doc.body) {
+    return { kind: 'text', text: '', images: [], tables: [], skippedImages: 0 };
+  }
 
   // Check if HTML embeds a canonical JSON bank inside <script type="application/json">
   const jsonScripts = Array.from(doc.querySelectorAll('script[type="application/json"]'));
@@ -1620,8 +1686,14 @@ async function extractHtmlBankContent(
   const images: ExtractedDocxImage[] = [];
   let skippedImages = 0;
 
-  // Replace inline <svg> diagrams with rasterized PNG tokens
+  // Replace inline <svg> diagrams with rasterized PNG tokens (bounded + skip disconnected nested SVGs)
   for (const svgEl of Array.from(doc.body.querySelectorAll('svg'))) {
+    if (!svgEl.isConnected) continue;
+    if (images.length >= MAX_DOCX_IMAGES) {
+      skippedImages += 1;
+      svgEl.remove();
+      continue;
+    }
     const raster = await rasterizeSvgToPngBlob(svgEl.outerHTML);
     if (raster) {
       const token = `__QS_DOCX_IMG_${images.length}__`;
@@ -1642,8 +1714,15 @@ async function extractHtmlBankContent(
 
   // Replace <img> tags (data:image/*, local zip image paths, or data:image/svg+xml) with tokens
   for (const imgEl of Array.from(doc.body.querySelectorAll('img'))) {
-    const rawSrc = (imgEl.getAttribute('src') || '').trim();
+    if (!imgEl.isConnected) continue;
+    const rawSrc = (Element.prototype.getAttribute.call(imgEl, 'src') || '').trim();
     if (!rawSrc) continue;
+    if (/^__QS_DOCX_IMG_\d+__$/.test(rawSrc)) continue;
+    if (images.length >= MAX_DOCX_IMAGES) {
+      skippedImages += 1;
+      imgEl.remove();
+      continue;
+    }
     if (IMPORT_SVG_DATA_URL_RE.test(rawSrc)) {
       const svgMarkup = decodeSvgDataUrl(rawSrc);
       const raster = svgMarkup ? await rasterizeSvgToPngBlob(svgMarkup) : null;
@@ -1687,9 +1766,9 @@ async function extractHtmlBankContent(
       imgEl.setAttribute('src', token);
       continue;
     }
-    if (SAFE_IMG_URL_RE.test(resolved)) {
+    if (isSafeImgUrl(resolved)) {
       // Keep external https:// or /media/... as Markdown image so sanitizeImportedBank binds it
-      const alt = (imgEl.getAttribute('alt') || '配图').replace(/[\[\]()]/g, '');
+      const alt = (Element.prototype.getAttribute.call(imgEl, 'alt') || '配图').replace(/[\[\]()]/g, '');
       imgEl.replaceWith(doc.createTextNode(` ![${alt}](${resolved}) `));
     }
   }
@@ -1710,15 +1789,20 @@ const MAX_ZIP_UNCOMPRESSED_BYTES = 120 * 1024 * 1024;
 const MAX_ZIP_TEXT_ENTRY_BYTES = 25 * 1024 * 1024;
 const MAX_ZIP_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_ZIP_SVG_BYTES = 512 * 1024;
+const MAX_DOCX_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_DOCX_IMAGES = 300;
 const MAX_DOCX_SINGLE_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_PDF_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_PDF_PAGES = 500;
+const MAX_TEXT_FILE_BYTES = 25 * 1024 * 1024;
 
 export function isSafeZipEntryPath(rawPath: string): boolean {
   if (!rawPath || rawPath.includes('\0') || /^[a-zA-Z]:/.test(rawPath)) return false;
+  // Block absolute POSIX/Windows/UNC paths (CVE-2026-152875 / GHSA-j83x-g55v-wv2r)
+  if (rawPath.startsWith('/') || rawPath.startsWith('\\')) return false;
   const norm = rawPath.replace(/\\/g, '/');
   const parts = norm.split('/');
-  return !parts.some((seg) => seg === '..');
+  return !parts.some((seg) => seg === '..' || UNSAFE_KEYS.has(seg));
 }
 
 function getZipEntryDeclaredSize(entry: unknown): number {
@@ -1774,6 +1858,75 @@ function readFileAsText(blob: Blob): Promise<string> {
   });
 }
 
+async function readZipEntryStreamBounded(
+  entry: {
+    async: (type: 'uint8array') => Promise<Uint8Array>;
+    internalStream?: (type: 'uint8array') => {
+      on: (event: string, cb: (...args: unknown[]) => void) => unknown;
+      pause?: () => void;
+      resume?: () => void;
+    };
+  },
+  singleLimit: number,
+  remainingTotalBudget: number,
+): Promise<Uint8Array> {
+  const effectiveMax = Math.min(singleLimit, remainingTotalBudget);
+  if (effectiveMax <= 0) {
+    throw new Error('ZIP 解压后体积超过安全上限');
+  }
+  if (typeof entry.internalStream !== 'function') {
+    const bytes = await entry.async('uint8array');
+    if (bytes.byteLength > effectiveMax) {
+      throw new Error('ZIP 解压后体积超过安全上限');
+    }
+    return bytes;
+  }
+
+  return new Promise<Uint8Array>((resolve, reject) => {
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    let settled = false;
+    const stream = entry.internalStream!('uint8array');
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      try {
+        stream.pause?.();
+      } catch {
+        // ignore
+      }
+      reject(err);
+    };
+
+    stream.on('data', (chunk: unknown) => {
+      if (settled) return;
+      const u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk as ArrayBuffer);
+      received += u8.byteLength;
+      if (received > effectiveMax) {
+        fail(new Error('ZIP 解压后体积超过安全上限'));
+        return;
+      }
+      chunks.push(u8);
+    });
+    stream.on('error', (err: unknown) => {
+      fail(err instanceof Error ? err : new Error(String(err || 'ZIP 解压失败')));
+    });
+    stream.on('end', () => {
+      if (settled) return;
+      settled = true;
+      const out = new Uint8Array(received);
+      let offset = 0;
+      for (const c of chunks) {
+        out.set(c, offset);
+        offset += c.byteLength;
+      }
+      resolve(out);
+    });
+    stream.resume?.();
+  });
+}
+
 async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
   if (file.size > MAX_ZIP_FILE_BYTES) {
     throw new Error('ZIP 文件体积超过 100MB 安全上限');
@@ -1782,8 +1935,17 @@ async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
   const JSZip = (JSZipMod.default || JSZipMod) as typeof JSZipMod.default;
   const zip = await JSZip.loadAsync(await readFileAsArrayBuffer(file));
 
-  const allEntries = Object.values(zip.files).filter((entry) => {
+  const rawEntries = Object.values(zip.files);
+  if (rawEntries.length > MAX_ZIP_ENTRIES * 2) {
+    throw new Error(`ZIP 压缩包内条目过多（${rawEntries.length} > ${MAX_ZIP_ENTRIES * 2}）`);
+  }
+
+  const allEntries = rawEntries.filter((entry) => {
     if (entry.dir) return false;
+    // Skip Unix symlink entries (0120000 in st_mode)
+    if (typeof entry.unixPermissions === 'number' && (entry.unixPermissions & 0o170000) === 0o120000) {
+      return false;
+    }
     const rawEntryName =
       (entry as unknown as { unsafeOriginalName?: string }).unsafeOriginalName || entry.name;
     if (!isSafeZipEntryPath(rawEntryName) || !isSafeZipEntryPath(entry.name)) return false;
@@ -1807,14 +1969,12 @@ async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
     if (declared > singleLimit || totalBytes + declared > MAX_ZIP_UNCOMPRESSED_BYTES) {
       throw new Error('ZIP 解压后体积超过安全上限');
     }
-    const bytes = await entry.async('uint8array');
-    if (bytes.byteLength > singleLimit) {
-      throw new Error('ZIP 内单个文件体积超过安全上限');
-    }
+    const bytes = await readZipEntryStreamBounded(
+      entry,
+      singleLimit,
+      MAX_ZIP_UNCOMPRESSED_BYTES - totalBytes,
+    );
     totalBytes += bytes.byteLength;
-    if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
-      throw new Error('ZIP 解压后体积超过 120MB 安全上限');
-    }
     return bytes;
   };
   const readBoundedText = async (entry: (typeof allEntries)[number]): Promise<string> => {
@@ -1822,7 +1982,7 @@ async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
     return new TextDecoder('utf-8').decode(bytes);
   };
 
-  const zipMediaByName: Record<string, string> = {};
+  const zipMediaByName: Record<string, string> = Object.create(null);
   const zipPendingBlobs = new Map<string, Blob>();
   let skippedImages = 0;
 
@@ -1844,16 +2004,19 @@ async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
       if (totalBytes + declared > MAX_ZIP_UNCOMPRESSED_BYTES) {
         throw new Error('ZIP 解压后体积超过 120MB 安全上限');
       }
-      const bytes = await entry.async('uint8array');
-      totalBytes += bytes.byteLength;
-      if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
-        throw new Error('ZIP 解压后体积超过 120MB 安全上限');
+      let bytes: Uint8Array;
+      try {
+        bytes = await readZipEntryStreamBounded(
+          entry,
+          maxForImg,
+          MAX_ZIP_UNCOMPRESSED_BYTES - totalBytes,
+        );
+      } catch {
+        skippedImages += 1;
+        continue;
       }
+      totalBytes += bytes.byteLength;
       if (imgMime === 'image/svg+xml') {
-        if (bytes.byteLength > MAX_ZIP_SVG_BYTES) {
-          skippedImages += 1;
-          continue;
-        }
         const svgText = new TextDecoder('utf-8').decode(bytes);
         const raster = await rasterizeSvgToPngBlob(svgText);
         if (raster) {
@@ -1864,15 +2027,17 @@ async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
         }
         continue;
       }
-      if (bytes.byteLength <= 0 || bytes.byteLength > MAX_ZIP_IMAGE_BYTES) {
+      const verifiedMime = detectValidRasterMime(bytes);
+      if (!verifiedMime) {
         skippedImages += 1;
         continue;
       }
       const b64 = uint8ToBase64(bytes);
-      const previewUrl = `data:${imgMime};base64,${b64}`;
-      const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
-        type: imgMime,
-      });
+      const previewUrl = `data:${verifiedMime};base64,${b64}`;
+      const blob = new Blob(
+        [bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer],
+        { type: verifiedMime },
+      );
       zipPendingBlobs.set(previewUrl, blob);
       registerZipImageLookup(zipMediaByName, entry.name, previewUrl);
       continue;
@@ -1974,17 +2139,53 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
     return extractZipBankFile(file);
   }
   if (name.endsWith('.json')) {
+    if (file.size > MAX_TEXT_FILE_BYTES) {
+      throw new Error('JSON 文件体积超过 25MB 安全上限');
+    }
     return { kind: 'json', text: await readFileAsText(file) };
   }
   if (name.endsWith('.html') || name.endsWith('.htm')) {
+    if (file.size > MAX_TEXT_FILE_BYTES) {
+      throw new Error('HTML 文件体积超过 25MB 安全上限');
+    }
     return extractHtmlBankContent(await readFileAsText(file));
   }
   if (name.endsWith('.docx')) {
+    if (file.size > MAX_DOCX_FILE_BYTES) {
+      throw new Error('Word (.docx) 文件体积超过 50MB 安全上限');
+    }
+    const arrayBuffer = await readFileAsArrayBuffer(file);
+    // Pre-validate OOXML ZIP container against ZIP bombs before invoking mammoth
+    const JSZipMod = await import('jszip');
+    const JSZip = (JSZipMod.default || JSZipMod) as typeof JSZipMod.default;
+    const docxZip = await JSZip.loadAsync(arrayBuffer);
+    const docxEntries = Object.values(docxZip.files);
+    if (docxEntries.length > 2000) {
+      throw new Error('Word (.docx) 内部文件数超过安全上限');
+    }
+    let docxTotalUncompressed = 0;
+    for (const entry of docxEntries) {
+      if (entry.dir) continue;
+      if (!isSafeZipEntryPath(entry.name)) {
+        throw new Error('Word (.docx) 包含不安全路径条目');
+      }
+      const declared = getZipEntryDeclaredSize(entry);
+      const entryMax = /\.xml$/i.test(entry.name) ? MAX_ZIP_TEXT_ENTRY_BYTES : MAX_DOCX_FILE_BYTES;
+      if (declared > entryMax) {
+        throw new Error('Word (.docx) 解压后条目体积超过安全上限');
+      }
+      docxTotalUncompressed += declared;
+      if (docxTotalUncompressed > MAX_ZIP_UNCOMPRESSED_BYTES) {
+        throw new Error('Word (.docx) 解压后总体积超过 120MB 安全上限');
+      }
+    }
+
     const mammothMod = await import('mammoth');
     const mammoth = (mammothMod.default || mammothMod) as typeof mammothMod;
-    const arrayBuffer = await readFileAsArrayBuffer(file);
     const images: ExtractedDocxImage[] = [];
     let skippedImages = 0;
+    let totalDocxImageBytes = 0;
+    const MAX_DOCX_TOTAL_IMAGE_BYTES = 50 * 1024 * 1024;
 
     if (typeof mammoth.convertToHtml === 'function' && mammoth.images?.imgElement) {
       const res = await mammoth.convertToHtml(
@@ -1997,6 +2198,11 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
             }
             const rawMime = String(image.contentType || '').toLowerCase();
             const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+            // Reject unsupported MIME types BEFORE allocating base64 strings in memory
+            if (mime !== 'image/svg+xml' && !SUPPORTED_DOCX_IMG_MIMES.has(mime)) {
+              skippedImages += 1;
+              return { src: '' };
+            }
             const reader = image as unknown as {
               readAsBase64String?: () => Promise<string>;
               read?: (encoding: string) => Promise<string>;
@@ -2007,17 +2213,22 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
                 : typeof reader.read === 'function'
                   ? await reader.read('base64')
                   : '';
-            if (!b64 || b64.length > Math.ceil((MAX_DOCX_SINGLE_IMAGE_BYTES * 4) / 3)) {
+            const maxSingleB64 =
+              mime === 'image/svg+xml'
+                ? Math.ceil((MAX_ZIP_SVG_BYTES * 4) / 3)
+                : Math.ceil((MAX_DOCX_SINGLE_IMAGE_BYTES * 4) / 3);
+            if (!b64 || b64.length > maxSingleB64) {
               skippedImages += 1;
               return { src: '' };
             }
             if (mime === 'image/svg+xml') {
               const svgMarkup = decodeSvgDataUrl(`data:image/svg+xml;base64,${b64}`);
               const raster = svgMarkup ? await rasterizeSvgToPngBlob(svgMarkup) : null;
-              if (!raster) {
+              if (!raster || totalDocxImageBytes + raster.blob.size > MAX_DOCX_TOTAL_IMAGE_BYTES) {
                 skippedImages += 1;
                 return { src: '' };
               }
+              totalDocxImageBytes += raster.blob.size;
               const token = `__QS_DOCX_IMG_${images.length}__`;
               images.push({
                 token,
@@ -2027,17 +2238,20 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
               });
               return { src: token };
             }
-            if (!SUPPORTED_DOCX_IMG_MIMES.has(mime)) {
+            const blob = base64ToBlob(b64, mime);
+            const rawBytes = new Uint8Array(await readFileAsArrayBuffer(blob));
+            const verifiedMime = detectValidRasterMime(rawBytes);
+            if (!verifiedMime || totalDocxImageBytes + rawBytes.byteLength > MAX_DOCX_TOTAL_IMAGE_BYTES) {
               skippedImages += 1;
               return { src: '' };
             }
+            totalDocxImageBytes += rawBytes.byteLength;
             const token = `__QS_DOCX_IMG_${images.length}__`;
-            const blob = base64ToBlob(b64, mime);
             images.push({
               token,
-              blob,
-              mime,
-              previewDataUrl: `data:${mime};base64,${b64}`,
+              blob: verifiedMime === mime ? blob : new Blob([rawBytes], { type: verifiedMime }),
+              mime: verifiedMime,
+              previewDataUrl: `data:${verifiedMime};base64,${b64}`,
             });
             return { src: token };
           }),
@@ -2057,56 +2271,90 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
     return { kind: 'text', text: res.value || '', images: [], skippedImages: 0 };
   }
   if (name.endsWith('.pdf')) {
+    if (file.size > MAX_PDF_FILE_BYTES) {
+      throw new Error('PDF 文件体积超过 50MB 安全上限');
+    }
     const pdfjs = await import('pdfjs-dist');
     const workerUrl = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url);
     pdfjs.GlobalWorkerOptions.workerSrc = workerUrl.toString();
     const bytes = new Uint8Array(await readFileAsArrayBuffer(file));
-    const doc = await pdfjs.getDocument({ data: bytes }).promise;
+    // Disable PDF JavaScript evaluation, active scripting, and font-face execution (CVE-2024-4367 / CVE-2026-16633)
+    const loadingTask = pdfjs.getDocument({
+      data: bytes,
+      isEvalSupported: false,
+      enableScripting: false,
+      disableFontFace: true,
+      useSystemFonts: false,
+    } as Parameters<typeof pdfjs.getDocument>[0]);
+    const doc = await loadingTask.promise;
     const pages: string[] = [];
-    const maxPages = Math.min(doc.numPages, MAX_PDF_PAGES);
-    for (let i = 1; i <= maxPages; i++) {
-      const page = await doc.getPage(i);
-      const content = await page.getTextContent();
-      const lines: string[] = [];
-      let curLine = '';
-      let prevY: number | null = null;
-      let prevLineHeight = 12;
-      for (const rawIt of content.items) {
-        if (!('str' in rawIt)) continue;
-        const item = rawIt as { str: string; hasEOL?: boolean; transform?: number[]; height?: number };
-        const str = item.str;
-        const y = Array.isArray(item.transform) && typeof item.transform[5] === 'number' ? item.transform[5] : null;
-        const h = typeof item.height === 'number' && item.height > 2 ? item.height : prevLineHeight;
+    const MAX_PDF_TOTAL_CHARS = 10_000_000;
+    let totalPdfChars = 0;
+    try {
+      const maxPages = Math.min(doc.numPages, MAX_PDF_PAGES);
+      for (let i = 1; i <= maxPages; i++) {
+        const page = await doc.getPage(i);
+        try {
+          const content = await page.getTextContent();
+          const lines: string[] = [];
+          let curLine = '';
+          let prevY: number | null = null;
+          let prevLineHeight = 12;
+          for (const rawIt of content.items) {
+            if (!('str' in rawIt)) continue;
+            const item = rawIt as { str: string; hasEOL?: boolean; transform?: number[]; height?: number };
+            const str = item.str;
+            const y = Array.isArray(item.transform) && typeof item.transform[5] === 'number' ? item.transform[5] : null;
+            const h = typeof item.height === 'number' && item.height > 2 ? item.height : prevLineHeight;
 
-        if (prevY !== null && y !== null && Math.abs(y - prevY) > Math.max(4, h * 0.45)) {
-          if (curLine.trim()) lines.push(curLine.trimEnd());
-          curLine = '';
-        }
-        if (str) {
-          if (curLine && !curLine.endsWith(' ') && !str.startsWith(' ')) {
-            // Insert space only between ASCII words; avoid breaking CJK tokens unnecessarily
-            const prevCh = curLine[curLine.length - 1];
-            const nextCh = str[0];
-            if (/[A-Za-z0-9.,;:!?)]/.test(prevCh) && /[A-Za-z0-9(]/.test(nextCh)) {
-              curLine += ' ';
+            if (prevY !== null && y !== null && Math.abs(y - prevY) > Math.max(4, h * 0.45)) {
+              if (curLine.trim()) lines.push(curLine.trimEnd());
+              curLine = '';
+            }
+            if (str) {
+              if (curLine && !curLine.endsWith(' ') && !str.startsWith(' ')) {
+                // Insert space only between ASCII words; avoid breaking CJK tokens unnecessarily
+                const prevCh = curLine[curLine.length - 1];
+                const nextCh = str[0];
+                if (/[A-Za-z0-9.,;:!?)]/.test(prevCh) && /[A-Za-z0-9(]/.test(nextCh)) {
+                  curLine += ' ';
+                }
+              }
+              curLine += str;
+            }
+            if (y !== null) {
+              prevY = y;
+              prevLineHeight = h;
+            }
+            if (item.hasEOL) {
+              if (curLine.trim()) lines.push(curLine.trimEnd());
+              curLine = '';
+              prevY = null;
             }
           }
-          curLine += str;
-        }
-        if (y !== null) {
-          prevY = y;
-          prevLineHeight = h;
-        }
-        if (item.hasEOL) {
           if (curLine.trim()) lines.push(curLine.trimEnd());
-          curLine = '';
-          prevY = null;
+          const pageText = lines.join('\n');
+          totalPdfChars += pageText.length;
+          if (totalPdfChars > MAX_PDF_TOTAL_CHARS) {
+            pages.push(pageText.slice(0, Math.max(0, MAX_PDF_TOTAL_CHARS - (totalPdfChars - pageText.length))));
+            break;
+          }
+          pages.push(pageText);
+        } finally {
+          try {
+            page.cleanup();
+          } catch {
+            // ignore page cleanup error
+          }
         }
       }
-      if (curLine.trim()) lines.push(curLine.trimEnd());
-      pages.push(lines.join('\n'));
+      return { kind: 'text', text: pages.join('\n\n') };
+    } finally {
+      await loadingTask.destroy().catch(() => undefined);
     }
-    return { kind: 'text', text: pages.join('\n\n') };
+  }
+  if (file.size > MAX_TEXT_FILE_BYTES) {
+    throw new Error('文本文件体积超过 25MB 安全上限');
   }
   const text = await readFileAsText(file);
   const trimmed = text.trim();
@@ -2218,7 +2466,7 @@ export function openPrintableSheet(
           const cap = seg.caption ? `<div class="media-cap">${escapeHtml(seg.caption)}</div>` : '';
           return `<div class="media-table">${cap}${seg.html}</div>`;
         }
-        return `<div><img class="media-img" src="${escapeHtml(seg.src)}" alt="${escapeHtml(seg.alt)}"></div>`;
+        return `<div><img class="media-img" referrerpolicy="no-referrer" src="${escapeHtml(seg.src)}" alt="${escapeHtml(seg.alt)}"></div>`;
       })
       .join('');
   };
@@ -2239,8 +2487,8 @@ export function openPrintableSheet(
           .map((m) =>
             m.type === 'table'
               ? `<div class="media-table">${sanitizeTableHTML(m.html)}</div>`
-              : SAFE_IMG_URL_RE.test(m.src)
-                ? `<div><img class="media-img" src="${escapeHtml(m.src)}" alt="${escapeHtml(m.alt || m.key)}"></div>`
+              : isSafeImgUrl(m.src)
+                ? `<div><img class="media-img" referrerpolicy="no-referrer" src="${escapeHtml(m.src)}" alt="${escapeHtml(m.alt || m.key)}"></div>`
                 : '',
           )
           .join('');
@@ -2290,6 +2538,7 @@ export function openPrintableSheet(
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
+<meta name="referrer" content="no-referrer" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: https:; script-src 'sha256-BlBvc6gJq+CRVSYukOaBWbEwhbGyH2JSxB1QacmcFBg='; base-uri 'none'; form-action 'none'; object-src 'none'" />
 <title>${title}</title>
 <style>

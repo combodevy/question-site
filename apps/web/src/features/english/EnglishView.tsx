@@ -301,16 +301,18 @@ function applyPassageAnnotations(
   keyPrefix: string,
 ): React.ReactNode {
   if (!highlights.length || !text) return text;
-  const escaped = highlights
-    .map((h) => h.text.trim())
+  const bounded = highlights.slice(0, 200);
+  const escaped = bounded
+    .map((h) => String(h.text || '').trim().slice(0, 300))
     .filter((t) => t.length >= 2)
     .sort((a, b) => b.length - a.length)
     .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   if (!escaped.length) return text;
 
   const styleByText = new Map<string, 'highlight' | 'underline'>();
-  for (const h of highlights) {
-    styleByText.set(h.text.trim().toLowerCase(), h.style);
+  for (const h of bounded) {
+    const key = String(h.text || '').trim().slice(0, 300).toLowerCase();
+    if (key.length >= 2) styleByText.set(key, h.style);
   }
   const re = new RegExp(`(${escaped.join('|')})`, 'gi');
   const parts = text.split(re);
@@ -605,15 +607,18 @@ export const EnglishView: React.FC<{
     (nextSess: ActiveSession, skipRemoteSync = false) => {
       setSess(nextSess);
       if (!skipRemoteSync && !nextSess.retryWrongOnly) {
+        const expectedUid = userId;
+        const engine = getSyncEngine();
+        if (!engine || (expectedUid && engine.userId !== expectedUid)) return;
         setLastSavedAt(Date.now());
-        void getSyncEngine()?.saveEnglishProgress(nextSess.id, {
+        void engine.saveEnglishProgress(nextSess.id, {
           answers: nextSess.answers,
           graded: nextSess.graded,
           result: nextSess.result as Record<string, unknown> | null,
         });
       }
     },
-    [],
+    [userId],
   );
 
   // Measure passage scroll overflow for bottom gradient mask
@@ -657,6 +662,15 @@ export const EnglishView: React.FC<{
   }, []);
 
   const openPaper = async (meta: PaperMeta) => {
+    if (
+      !meta.file ||
+      meta.file.startsWith('/') ||
+      meta.file.includes('..') ||
+      !/^[a-zA-Z0-9._/-]+\.json$/.test(meta.file)
+    ) {
+      pushToast(bi('试卷路径无效', 'Invalid paper path'), 'error');
+      return;
+    }
     openPaperAbortRef.current?.abort();
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     openPaperAbortRef.current = controller;

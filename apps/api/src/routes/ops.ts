@@ -154,7 +154,10 @@ export function createOpsRouter(): Hono<AppEnv> {
 
     let cachedMetrics: Record<string, unknown> | null = null;
     let lastMetricsTime = 0;
+    let metricsGeneration = 0;
     let inflightMetrics: Promise<Record<string, unknown>> | null = null;
+    let backupInFlight = false;
+    let restartScheduled = false;
 
     const handleMetrics = async (c: Context<AppEnv>) => {
         const config = c.get('config');
@@ -166,14 +169,17 @@ export function createOpsRouter(): Hono<AppEnv> {
         if (cachedMetrics && now - lastMetricsTime < METRICS_TTL_MS) {
             return c.json({ ok: true, metrics: cachedMetrics, cached: true }, 200);
         }
+        const genAtStart = metricsGeneration;
         if (!inflightMetrics) {
             inflightMetrics = collectSystemMetrics(config.dbPath, [config.jwtSecret]).finally(() => {
                 inflightMetrics = null;
             });
         }
         const metrics = await inflightMetrics;
-        cachedMetrics = metrics;
-        lastMetricsTime = Date.now();
+        if (genAtStart === metricsGeneration) {
+            cachedMetrics = metrics;
+            lastMetricsTime = Date.now();
+        }
         return c.json({ ok: true, metrics }, 200);
     };
 
@@ -195,13 +201,25 @@ export function createOpsRouter(): Hono<AppEnv> {
         }
 
         const action = typeof body.action === 'string' ? body.action : '';
+        if (action !== 'backup' && action !== 'restart-api') {
+            return c.json({ error: '不支持的运维操作' }, 400);
+        }
+
+        metricsGeneration += 1;
         cachedMetrics = null;
         lastMetricsTime = 0;
 
-        const ip = clientIp(c.req.raw, { trustCfProxy: config.trustCfProxy });
+        const ip = clientIp(c.req.raw, {
+            trustCfProxy: config.trustCfProxy,
+            socketIp: c.get('socketIp'),
+        });
         const ua = (c.req.header('user-agent') || 'unknown').slice(0, 200);
 
         if (action === 'backup') {
+            if (backupInFlight) {
+                return c.json({ error: '已有备份任务正在执行，请等待完成后重试' }, 409);
+            }
+            backupInFlight = true;
             try {
                 const { stdout } = await execFileAsync('/opt/question-site/manage.sh', ['backup'], {
                     encoding: 'utf8',
@@ -215,8 +233,8 @@ export function createOpsRouter(): Hono<AppEnv> {
                             JSON.stringify({ adminAction: 'ops-backup', actor: authUser.username, ip, ua }),
                             'admin:ops-backup'
                         );
-                } catch {
-                    // ignore audit error
+                } catch (auditErr) {
+                    console.error('[Ops] audit log error:', auditErr);
                 }
                 return c.json(
                     {
@@ -228,41 +246,57 @@ export function createOpsRouter(): Hono<AppEnv> {
                 );
             } catch (err) {
                 console.error('[Ops] backup failed:', err);
-                return c.json({ error: '备份执行失败，请查看服务端日志' }, 500);
-            }
-        }
-
-        if (action === 'restart-api') {
-            try {
-                rawDb
-                    .prepare('INSERT INTO sync_logs (user_id, delta, status, error) VALUES (?, ?, ?, NULL)')
-                    .run(
-                        authUser.id,
-                        JSON.stringify({ adminAction: 'ops-restart-api', actor: authUser.username, ip, ua }),
-                        'admin:ops-restart-api'
-                    );
-            } catch {
-                // ignore audit error
-            }
-            // 先返回 200 让 Nginx/前端收到确认，再延迟 200ms 脱离当前进程发起重启
-            setTimeout(() => {
                 try {
-                    const child = spawn('/opt/question-site/manage.sh', ['restart'], {
-                        detached: true,
-                        stdio: 'ignore',
-                    });
-                    child.on('error', (err) => {
-                        console.error('[Ops] restart-api spawn failed:', err);
-                    });
-                    child.unref();
-                } catch (err) {
-                    console.error('[Ops] restart-api failed:', err);
+                    rawDb
+                        .prepare('INSERT INTO sync_logs (user_id, delta, status, error) VALUES (?, ?, ?, ?)')
+                        .run(
+                            authUser.id,
+                            JSON.stringify({ adminAction: 'ops-backup', actor: authUser.username, ip, ua }),
+                            'admin:ops-backup-failed',
+                            'Backup command failed'
+                        );
+                } catch (auditErr) {
+                    console.error('[Ops] audit log error:', auditErr);
                 }
-            }, 200);
-            return c.json({ ok: true, message: 'API 服务已触发重启' }, 200);
+                return c.json({ error: '备份执行失败，请查看服务端日志' }, 500);
+            } finally {
+                backupInFlight = false;
+            }
         }
 
-        return c.json({ error: '不支持的运维操作' }, 400);
+        if (restartScheduled) {
+            return c.json({ error: 'API 重启指令已触发，请稍候片刻再刷新' }, 409);
+        }
+        restartScheduled = true;
+        try {
+            rawDb
+                .prepare('INSERT INTO sync_logs (user_id, delta, status, error) VALUES (?, ?, ?, NULL)')
+                .run(
+                    authUser.id,
+                    JSON.stringify({ adminAction: 'ops-restart-api', actor: authUser.username, ip, ua }),
+                    'admin:ops-restart-api'
+                );
+        } catch (auditErr) {
+            console.error('[Ops] audit log error:', auditErr);
+        }
+        // 先返回 200 让 Nginx/前端收到确认，再延迟 200ms 脱离当前进程发起重启
+        setTimeout(() => {
+            try {
+                const child = spawn('/opt/question-site/manage.sh', ['restart'], {
+                    detached: true,
+                    stdio: 'ignore',
+                });
+                child.on('error', (err) => {
+                    restartScheduled = false;
+                    console.error('[Ops] restart-api spawn failed:', err);
+                });
+                child.unref();
+            } catch (err) {
+                restartScheduled = false;
+                console.error('[Ops] restart-api failed:', err);
+            }
+        }, 200);
+        return c.json({ ok: true, message: 'API 服务已触发重启' }, 200);
     });
 
     return router;

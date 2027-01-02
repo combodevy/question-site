@@ -37,7 +37,10 @@ function recordAdminAudit(
         const rawDb = c.get('rawDb');
         const config = c.get('config');
         const authUser = c.get('authUser');
-        const ip = clientIp(c.req.raw, { trustCfProxy: config.trustCfProxy });
+        const ip = clientIp(c.req.raw, {
+            trustCfProxy: config.trustCfProxy,
+            socketIp: c.get('socketIp'),
+        });
         const ua = (c.req.header('user-agent') || 'unknown').slice(0, 200);
         rawDb
             .prepare('INSERT INTO sync_logs (user_id, delta, status, error) VALUES (?, ?, ?, NULL)')
@@ -46,8 +49,8 @@ function recordAdminAudit(
                 JSON.stringify({ adminAction: action, actor: authUser.username, ...details, ip, ua }),
                 `admin:${action}`
             );
-    } catch {
-        // non-fatal audit logging failure
+    } catch (err) {
+        console.error(`[AdminAudit] Failed to record action "${action}":`, err);
     }
 }
 
@@ -103,9 +106,9 @@ export function createAdminRouter(): Hono<AppEnv> {
         const config = c.get('config');
         const rawDb = c.get('rawDb');
 
-        const page = Math.max(1, parseInt(c.req.query('page') || '1', 10) || 1);
+        const page = Math.min(10_000, Math.max(1, parseInt(c.req.query('page') || '1', 10) || 1));
         const pageSize = Math.min(100, Math.max(1, parseInt(c.req.query('pageSize') || '20', 10) || 20));
-        const searchQ = (c.req.query('q') || '').trim().toLowerCase();
+        const searchQ = (c.req.query('q') || '').trim().toLowerCase().slice(0, 100);
         const searchEscaped = searchQ.replace(/[\\%_]/g, '\\$&');
         const whereSql = searchQ ? "WHERE lower(u.username) LIKE ? ESCAPE '\\'" : '';
 
@@ -243,6 +246,8 @@ export function createAdminRouter(): Hono<AppEnv> {
             .prepare('SELECT id, username, created_at FROM users WHERE id = ?')
             .get(targetUid) as { id: string; username: string; created_at: string } | undefined;
         if (!user) return c.json({ error: 'User not found' }, 404);
+
+        recordAdminAudit(c, 'user-dossier', { targetUserId: targetUid, targetUsername: user.username });
 
         const isAdmin = config.adminUsernames.includes(user.username.toLowerCase());
 
@@ -395,17 +400,18 @@ export function createAdminRouter(): Hono<AppEnv> {
                     is_admin: isAdmin,
                     email: `${user.username}@user.local`,
                 },
-                sets: meta
-                    ? [
-                          {
-                              id: meta.legacy_set_id ?? 1,
-                              name: meta.bank_name,
-                              version: meta.version,
-                              question_count: activeIds.size,
-                              created_at: new Date(meta.updated_at).toISOString(),
-                          },
-                      ]
-                    : [],
+                sets:
+                    meta && meta.legacy_set_id != null
+                        ? [
+                              {
+                                  id: meta.legacy_set_id,
+                                  name: meta.bank_name,
+                                  version: meta.version,
+                                  question_count: activeIds.size,
+                                  created_at: new Date(meta.updated_at).toISOString(),
+                              },
+                          ]
+                        : [],
                 studyStats,
                 network: {
                     uniqueIps: Array.from(ipSet),
@@ -576,21 +582,32 @@ export function createAdminRouter(): Hono<AppEnv> {
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
 
-        const body = await readJsonBody<{ userIds?: unknown }>(c.req.raw, MAX_JSON_BYTES);
-        if (!body) return c.json({ error: '无效的 JSON 请求体' }, 400);
+        const body = await readJsonBody<{ userIds?: unknown }>(c.req.raw, 256 * 1024);
+        if (!body) return c.json({ error: '无效的 JSON 请求体或体积超限' }, 400);
 
         const userIds = Array.isArray(body.userIds)
             ? Array.from(
                   new Set(
-                      body.userIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
+                      body.userIds.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 128)
                   )
               )
             : [];
         if (userIds.length === 0) {
             return c.json({ error: 'userIds array is required' }, 400);
         }
+        if (userIds.length > 500) {
+            return c.json({ error: '单次最多删除 500 个账号' }, 400);
+        }
         if (userIds.includes(authUser.id)) {
             return c.json({ error: '不能删除当前登录的管理员账号' }, 400);
+        }
+
+        const lookupUser = rawDb.prepare('SELECT id, username FROM users WHERE id = ?');
+        for (const uid of userIds) {
+            const targetRow = lookupUser.get(uid) as { id: string; username: string } | undefined;
+            if (targetRow && config.adminUsernames.includes(targetRow.username.toLowerCase())) {
+                return c.json({ error: '不允许删除管理员账号' }, 403);
+            }
         }
 
         const deletedIds: string[] = [];
@@ -643,10 +660,14 @@ export function createAdminRouter(): Hono<AppEnv> {
             return c.json({ error: '请使用「修改密码」功能修改自己的密码' }, 400);
         }
 
+        const config = c.get('config');
         const target = rawDb
-            .prepare('SELECT id FROM users WHERE id = ?')
-            .get(targetUid);
+            .prepare('SELECT id, username FROM users WHERE id = ?')
+            .get(targetUid) as { id: string; username: string } | undefined;
         if (!target) return c.json({ error: '用户不存在' }, 404);
+        if (config.adminUsernames.includes(target.username.toLowerCase())) {
+            return c.json({ error: '不允许重置其他管理员账号的密码' }, 403);
+        }
 
         const salt = generateSalt();
         const hash = await hashPassword(newPassword, salt);
@@ -685,6 +706,9 @@ export function createAdminRouter(): Hono<AppEnv> {
         const { target, userId: targetUserId, userIds, bankName, questions } = body;
         if (!Array.isArray(questions) || questions.length === 0) {
             return c.json({ error: 'Invalid payload: questions array is required' }, 400);
+        }
+        if (questions.length > 50_000) {
+            return c.json({ error: '单次下发题目数不能超过 50000 题' }, 400);
         }
 
         const safeName = (
@@ -782,7 +806,12 @@ export function createAdminRouter(): Hono<AppEnv> {
                     400
                 );
             }
-            template.push(checked.question);
+            const sanitizedMedia = sanitizeMediaListForStorage(checked.question.media);
+            template.push(
+                sanitizedMedia
+                    ? { ...checked.question, media: sanitizedMedia }
+                    : { ...checked.question, media: undefined }
+            );
         }
 
         let successCount = 0;
@@ -893,7 +922,7 @@ export function createAdminRouter(): Hono<AppEnv> {
         const rawDb = c.get('rawDb');
         const rows = rawDb
             .prepare(
-                `SELECT s.id, u.username, s.delta, s.status, s.error, s.created_at
+                `SELECT s.id, u.username, SUBSTR(s.delta, 1, 4096) AS delta, s.status, s.error, s.created_at
                  FROM sync_logs s
                  JOIN users u ON s.user_id = u.id
                  ORDER BY s.id DESC
@@ -940,7 +969,7 @@ export function createAdminRouter(): Hono<AppEnv> {
               }
             | undefined;
 
-        if (!meta) {
+        if (!meta || meta.legacy_set_id == null) {
             return c.json({ ok: true, sets: [] }, 200);
         }
 
@@ -955,7 +984,7 @@ export function createAdminRouter(): Hono<AppEnv> {
                 ok: true,
                 sets: [
                     {
-                        id: meta.legacy_set_id ?? 1,
+                        id: meta.legacy_set_id,
                         name: meta.bank_name,
                         version: meta.version,
                         created_at: new Date(meta.updated_at).toISOString(),
@@ -972,7 +1001,10 @@ export function createAdminRouter(): Hono<AppEnv> {
         const rawDb = c.get('rawDb');
         const setIdRaw = c.req.query('setId');
         if (!setIdRaw) return c.json({ error: 'Missing setId parameter' }, 400);
-        const setId = parseInt(setIdRaw, 10);
+        const setId = Number(setIdRaw);
+        if (!Number.isInteger(setId) || setId <= 0) {
+            return c.json({ error: 'Invalid setId parameter' }, 400);
+        }
 
         const meta = rawDb
             .prepare('SELECT * FROM v2_user_sync_meta WHERE legacy_set_id = ?')
@@ -986,6 +1018,8 @@ export function createAdminRouter(): Hono<AppEnv> {
               }
             | undefined;
         if (!meta) return c.json({ error: 'Set not found' }, 404);
+
+        recordAdminAudit(c, 'set-details', { setId, targetUserId: meta.user_id });
 
         const rows = rawDb
             .prepare(

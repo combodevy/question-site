@@ -4,11 +4,17 @@ import type { Question } from '@qs/shared';
 import { adminApi, type AdminUserRow } from '@/lib/api';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
 import {
+  bindExtractedImagesToQuestions,
+  dataUrlToBlob,
   extractTextFromFile,
   parseLooseJson,
   parsePlainTextQuestions,
+  prepareImportedSvgs,
   sanitizeImportedBank,
+  type ExtractedDocxImage,
+  type ExtractedHtmlTable,
 } from '@/lib/parsers';
+import { uploadMediaBatch } from '@/lib/mediaUpload';
 import { useUiStore } from '@/store/useUiStore';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -19,6 +25,11 @@ export const AdminBroadcastView: React.FC = () => {
   const { confirm, pushToast } = useUiStore();
   const fileRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
+  const pendingBlobsRef = useRef<Map<string, Blob>>(new Map());
+  const extractedImagesRef = useRef<ExtractedDocxImage[]>([]);
+  const extractedTablesRef = useRef<ExtractedHtmlTable[]>([]);
+  const zipMediaByNameRef = useRef<Record<string, string>>({});
+  const zipPendingBlobsRef = useRef<Map<string, Blob>>(new Map());
 
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [usersTotal, setUsersTotal] = useState(0);
@@ -123,33 +134,52 @@ export const AdminBroadcastView: React.FC = () => {
     }
   };
 
-  const parseContent = (
+  const parseContent = async (
     text: string,
     kind: 'json' | 'text' = 'json',
-    uploadedMediaByName?: Record<string, string>,
-  ): number => {
+    uploadedMediaByName: Record<string, string> = zipMediaByNameRef.current,
+    extractedImages: ExtractedDocxImage[] = extractedImagesRef.current,
+    extractedTables: ExtractedHtmlTable[] = extractedTablesRef.current,
+    zipBlobs: Map<string, Blob> = zipPendingBlobsRef.current,
+  ): Promise<number> => {
     setRawInput(text);
     setSummary(null);
+    const hasMediaMap = Object.keys(uploadedMediaByName).length > 0;
+    const opts = {
+      ...(hasMediaMap ? { uploadedMediaByName } : {}),
+      allowSvgDataUrl: true,
+    };
+
+    let san: ReturnType<typeof sanitizeImportedBank>;
     if (kind === 'text') {
-      const res = parsePlainTextQuestions(text, bankName || '公共题库', '导入章节', {
-        uploadedMediaByName,
-      });
-      applyParseResult(res);
-      return res.questions.length;
+      san = parsePlainTextQuestions(text, bankName || '公共题库', '导入章节', opts);
+    } else {
+      const loose = parseLooseJson(text);
+      if (loose.data) {
+        san = sanitizeImportedBank(loose.data, bankName || '公共题库', '导入章节', opts);
+      } else {
+        san = parsePlainTextQuestions(text, bankName || '公共题库', '导入章节', opts);
+      }
     }
-    const loose = parseLooseJson(text);
-    if (loose.data) {
-      const san = sanitizeImportedBank(loose.data, bankName || '公共题库', '导入章节', {
-        uploadedMediaByName,
-      });
-      applyParseResult(san);
-      return san.questions.length;
+
+    const combinedBlobs = new Map<string, Blob>();
+    let candidateQs = san.questions;
+    if (extractedImages.length > 0 || extractedTables.length > 0) {
+      const bound = bindExtractedImagesToQuestions(candidateQs, extractedImages, extractedTables);
+      candidateQs = bound.questions;
+      for (const [k, v] of bound.pendingBlobBySrc) combinedBlobs.set(k, v);
     }
-    const res = parsePlainTextQuestions(text, bankName || '公共题库', '导入章节', {
-      uploadedMediaByName,
-    });
-    applyParseResult(res);
-    return res.questions.length;
+    const svgRes = await prepareImportedSvgs(candidateQs);
+    if (!mountedRef.current) return 0;
+    candidateQs = svgRes.questions;
+    for (const [k, v] of svgRes.pendingBlobBySrc) combinedBlobs.set(k, v);
+    for (const [k, v] of zipBlobs) {
+      if (!combinedBlobs.has(k)) combinedBlobs.set(k, v);
+    }
+    pendingBlobsRef.current = combinedBlobs;
+
+    applyParseResult({ ...san, questions: candidateQs });
+    return candidateQs.length;
   };
 
   const handleFile = async (f: File) => {
@@ -158,7 +188,19 @@ export const AdminBroadcastView: React.FC = () => {
     try {
       const ext = await extractTextFromFile(f);
       if (!mountedRef.current) return;
-      const count = parseContent(ext.text, ext.kind, ext.zipMediaByName);
+      extractedImagesRef.current = ext.images || [];
+      extractedTablesRef.current = ext.tables || [];
+      zipMediaByNameRef.current = ext.zipMediaByName || {};
+      zipPendingBlobsRef.current = ext.zipPendingBlobs || new Map();
+      const count = await parseContent(
+        ext.text,
+        ext.kind,
+        zipMediaByNameRef.current,
+        extractedImagesRef.current,
+        extractedTablesRef.current,
+        zipPendingBlobsRef.current,
+      );
+      if (!mountedRef.current) return;
       if (count > 0) {
         pushToast(`已从 ${f.name} 解析出 ${count} 道有效题目`, 'success');
       } else {
@@ -201,12 +243,56 @@ export const AdminBroadcastView: React.FC = () => {
 
     setBusy(true);
     try {
+      let broadcastQs = parsedQs;
+      const pendingMap = pendingBlobsRef.current;
+      const uploadItems: Array<{ id: string; blob: Blob }> = [];
+      const queuedSrcs = new Set<string>();
+      for (const q of broadcastQs) {
+        if (!Array.isArray(q.media)) continue;
+        for (const m of q.media) {
+          if (m.type === 'table' || queuedSrcs.has(m.src)) continue;
+          if (pendingMap.has(m.src)) {
+            queuedSrcs.add(m.src);
+            uploadItems.push({ id: m.src, blob: pendingMap.get(m.src)! });
+          } else if (m.src.startsWith('data:image/')) {
+            const blob = dataUrlToBlob(m.src);
+            if (!blob) {
+              throw new Error(`题目 "${q.id}" 中包含无效的 Base64 图片数据，无法下发`);
+            }
+            queuedSrcs.add(m.src);
+            uploadItems.push({ id: m.src, blob });
+          }
+        }
+      }
+      if (uploadItems.length > 0) {
+        const uploadedUrlByPreview = await uploadMediaBatch(uploadItems, { concurrency: 4 });
+        if (!mountedRef.current) return;
+        broadcastQs = broadcastQs.map((q) => {
+          if (!Array.isArray(q.media)) return q;
+          return {
+            ...q,
+            media: q.media.map((m) =>
+              m.type !== 'table' && uploadedUrlByPreview.has(m.src)
+                ? { ...m, src: uploadedUrlByPreview.get(m.src)! }
+                : m,
+            ),
+          };
+        });
+        for (const q of broadcastQs) {
+          if (q.media?.some((m) => m.type !== 'table' && m.src.startsWith('data:'))) {
+            throw new Error('部分配图未能成功上传到服务器，已中止广播下发');
+          }
+        }
+        setParsedQs(broadcastQs);
+        pendingBlobsRef.current = new Map();
+      }
+
       const res = await adminApi.pushBroadcast({
         target,
         userId: target === 'user' ? singleUid : undefined,
         userIds: target === 'multi' ? Array.from(multiUids) : undefined,
         bankName: bankName.trim() || 'Global Broadcast Bank',
-        questions: parsedQs,
+        questions: broadcastQs,
       });
       if (!mountedRef.current) return;
       setSummary(res.summary);
@@ -472,7 +558,7 @@ export const AdminBroadcastView: React.FC = () => {
                 </>
               )}
             </div>
-            <Button size="sm" variant="secondary" onClick={() => parseContent(rawInput)}>
+            <Button size="sm" variant="secondary" onClick={() => void parseContent(rawInput)}>
               解析并预览 ({rawInput.length} 字符)
             </Button>
           </div>

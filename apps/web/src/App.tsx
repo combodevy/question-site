@@ -4,7 +4,7 @@ import type { LocalQuestion } from '@/db';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useQuizStore } from '@/store/useQuizStore';
 import { useLiveStudyData, useStudyStats } from '@/sync/hooks';
-import { syncApi } from '@/lib/api';
+import { getStoredToken, syncApi } from '@/lib/api';
 import { naturalCompare } from '@/lib/text';
 import { ShellLayout, type NavTab } from '@/components/layout/ShellLayout';
 import { ToastHost } from '@/components/ui/ToastHost';
@@ -270,9 +270,14 @@ class ErrorBoundary extends React.Component<
     return { error };
   }
   componentDidCatch(error: Error, info: React.ErrorInfo) {
+    if (!getStoredToken()) return;
+    const scrub = (s: string) =>
+      s
+        .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+        .replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[JWT_REDACTED]');
     void syncApi.reportClientError(
-      error.message,
-      `${error.stack || ''}\n${info.componentStack || ''}`,
+      scrub(error.message || 'Render error'),
+      scrub(`${error.stack || ''}\n${info.componentStack || ''}`),
       window.location.hash || '/',
     );
   }

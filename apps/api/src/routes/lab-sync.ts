@@ -12,6 +12,12 @@ import { checkRateLimit } from '../middleware/rate-limit.js';
 import type { AppEnv } from '../types.js';
 
 const MAX_PUSH_HISTORY_ENTRIES = 5000;
+const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+function clampClientTs(ts: number | null | undefined, now: number): number {
+    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts < 0) return now;
+    return Math.min(ts, now + MAX_CLOCK_SKEW_MS);
+}
 
 interface LabMetaRow {
     user_id: string;
@@ -184,8 +190,9 @@ export function createLabSyncRouter(): Hono<AppEnv> {
                     for (const h of m.entries) {
                         if (h.t > maxEntryT) maxEntryT = h.t;
                     }
-                    if (typeof m.lastPracticeTime === 'number' && m.lastPracticeTime > maxEntryT) {
-                        maxEntryT = m.lastPracticeTime;
+                    if (typeof m.lastPracticeTime === 'number') {
+                        const clampedPt = clampClientTs(m.lastPracticeTime, now);
+                        if (clampedPt > maxEntryT) maxEntryT = clampedPt;
                     }
                     if (maxEntryT > 0) lastPracticeTime = maxEntryT;
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
@@ -301,41 +308,45 @@ export function createLabSyncRouter(): Hono<AppEnv> {
                         | { starred: number; mistake_hidden: number; updated_at: number }
                         | undefined;
 
-                    const opUpdatedAt = m.updatedAt ?? now;
-                    if (!existingFlag || opUpdatedAt >= existingFlag.updated_at) {
-                        const nextStarred =
-                            typeof m.starred === 'boolean'
-                                ? m.starred
-                                    ? 1
-                                    : 0
-                                : (existingFlag?.starred ?? 0);
-                        const nextHidden =
-                            typeof m.mistakeHidden === 'boolean'
-                                ? m.mistakeHidden
-                                    ? 1
-                                    : 0
-                                : (existingFlag?.mistake_hidden ?? 0);
-
-                        rawDb
-                            .prepare(
-                                `INSERT INTO lab_question_flags
-                                    (user_id, question_id, starred, mistake_hidden, updated_at, sync_seq)
-                                 VALUES (?, ?, ?, ?, ?, ?)
-                                 ON CONFLICT(user_id, question_id) DO UPDATE SET
-                                    starred = excluded.starred,
-                                    mistake_hidden = excluded.mistake_hidden,
-                                    updated_at = excluded.updated_at,
-                                    sync_seq = excluded.sync_seq`
-                            )
-                            .run(
-                                authUser.id,
-                                m.questionId,
-                                nextStarred,
-                                nextHidden,
-                                opUpdatedAt,
-                                seq
-                            );
+                    const opUpdatedAt = clampClientTs(m.updatedAt, now);
+                    if (existingFlag && opUpdatedAt < existingFlag.updated_at) {
+                        syncSeq -= 1;
+                        recordApplied.run(authUser.id, m.opId, now);
+                        results.push({ opId: m.opId, op: m.op, status: 'stale' });
+                        continue;
                     }
+                    const nextStarred =
+                        typeof m.starred === 'boolean'
+                            ? m.starred
+                                ? 1
+                                : 0
+                            : (existingFlag?.starred ?? 0);
+                    const nextHidden =
+                        typeof m.mistakeHidden === 'boolean'
+                            ? m.mistakeHidden
+                                ? 1
+                                : 0
+                            : (existingFlag?.mistake_hidden ?? 0);
+
+                    rawDb
+                        .prepare(
+                            `INSERT INTO lab_question_flags
+                                (user_id, question_id, starred, mistake_hidden, updated_at, sync_seq)
+                             VALUES (?, ?, ?, ?, ?, ?)
+                             ON CONFLICT(user_id, question_id) DO UPDATE SET
+                                starred = excluded.starred,
+                                mistake_hidden = excluded.mistake_hidden,
+                                updated_at = excluded.updated_at,
+                                sync_seq = excluded.sync_seq`
+                        )
+                        .run(
+                            authUser.id,
+                            m.questionId,
+                            nextStarred,
+                            nextHidden,
+                            opUpdatedAt,
+                            seq
+                        );
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
                 } else if (m.op === 'lab_restore_hidden_mistakes') {
                     rawDb

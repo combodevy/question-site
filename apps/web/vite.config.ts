@@ -7,6 +7,8 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 
+const ALLOWED_STATIC_PREFIXES = ['/english/', '/fonts/', '/media/'] as const;
+
 const MIME_MAP: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
   '.woff2': 'font/woff2',
@@ -15,41 +17,86 @@ const MIME_MAP: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
-  '.svg': 'image/svg+xml',
   '.gif': 'image/gif',
 };
 
 function serveRootStaticPlugin(): Plugin {
   const handler = (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     const rawUrl = (req.url || '/').split('?')[0];
-    if (
-      !rawUrl.startsWith('/english/') &&
-      !rawUrl.startsWith('/fonts/') &&
-      !rawUrl.startsWith('/media/')
-    ) {
+    // Never serve uploaded user media from repo root; /media/u/ is proxied to the API server
+    if (rawUrl.startsWith('/media/u/')) {
       next();
       return;
     }
-    let rel: string;
+    const matchedPrefix = ALLOWED_STATIC_PREFIXES.find((p) => rawUrl.startsWith(p));
+    if (!matchedPrefix) {
+      next();
+      return;
+    }
+    const method = (req.method || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      res.statusCode = 405;
+      res.setHeader('Allow', 'GET, HEAD');
+      res.end('Method Not Allowed');
+      return;
+    }
+    let decoded: string;
     try {
-      rel = decodeURIComponent(rawUrl).replace(/^\/+/, '');
+      decoded = decodeURIComponent(rawUrl);
     } catch {
       res.statusCode = 400;
       res.end('Bad Request');
       return;
     }
+    if (decoded.includes('\0') || decoded.includes('\\')) {
+      res.statusCode = 400;
+      res.end('Bad Request');
+      return;
+    }
+    const subdirName = matchedPrefix.slice(1, -1);
+    const allowedDir = path.resolve(REPO_ROOT, subdirName);
+    const rel = decoded.replace(/^\/+/, '');
     const resolved = path.resolve(REPO_ROOT, rel);
-    if (resolved !== REPO_ROOT && !resolved.startsWith(REPO_ROOT + path.sep)) {
+    if (!resolved.startsWith(allowedDir + path.sep)) {
       res.statusCode = 403;
       res.end('Forbidden');
       return;
     }
     try {
-      const stat = fs.statSync(resolved);
+      const realAllowedDir = fs.realpathSync(allowedDir);
+      const realFile = fs.realpathSync(resolved);
+      if (!realFile.startsWith(realAllowedDir + path.sep)) {
+        res.statusCode = 403;
+        res.end('Forbidden');
+        return;
+      }
+      const stat = fs.statSync(realFile);
       if (stat.isFile()) {
-        const ext = path.extname(resolved).toLowerCase();
-        res.setHeader('Content-Type', MIME_MAP[ext] || 'application/octet-stream');
-        fs.createReadStream(resolved).pipe(res);
+        const ext = path.extname(realFile).toLowerCase();
+        const contentType = MIME_MAP[ext];
+        if (!contentType) {
+          res.statusCode = 403;
+          res.end('Forbidden');
+          return;
+        }
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+        if (method === 'HEAD') {
+          res.setHeader('Content-Length', String(stat.size));
+          res.end();
+          return;
+        }
+        const stream = fs.createReadStream(realFile);
+        stream.on('error', () => {
+          if (!res.headersSent) {
+            res.statusCode = 500;
+            res.end('Read Error');
+          } else {
+            res.destroy();
+          }
+        });
+        stream.pipe(res);
         return;
       }
     } catch {
@@ -75,6 +122,7 @@ export default defineConfig({
     serveRootStaticPlugin(),
     VitePWA({
       registerType: 'autoUpdate',
+      injectRegister: null,
       filename: 'sw.js',
       includeAssets: [],
       manifest: {
@@ -100,12 +148,12 @@ export default defineConfig({
         skipWaiting: true,
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [
-          /^\/api\//,
-          /^\/admin(?:\/|\.html|$)/,
-          /^\/lab(?:\/|\.html|$)/,
-          /^\/english\//,
-          /^\/fonts\//,
-          /^\/media\//,
+          /^\/api(?:\/|$)/i,
+          /^\/admin(?:\/|\.html|$)/i,
+          /^\/lab(?:\/|\.html|$)/i,
+          /^\/english\//i,
+          /^\/fonts\//i,
+          /^\/media\//i,
         ],
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         globIgnores: ['**/admin.html', '**/assets/admin-*'],
@@ -120,7 +168,7 @@ export default defineConfig({
                 maxAgeSeconds: 30 * 24 * 60 * 60,
               },
               cacheableResponse: {
-                statuses: [0, 200],
+                statuses: [200],
               },
             },
           },
@@ -134,7 +182,7 @@ export default defineConfig({
                 maxAgeSeconds: 90 * 24 * 60 * 60,
               },
               cacheableResponse: {
-                statuses: [0, 200],
+                statuses: [200],
               },
             },
           },

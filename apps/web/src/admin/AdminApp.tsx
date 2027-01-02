@@ -22,6 +22,7 @@ import {
   type AuthUserSummary,
 } from '@/lib/api';
 import { isEditableEventTarget } from '@/lib/sidebar';
+import { purgeUserLocalData } from '@/lib/localCleanup';
 import { useUiStore } from '@/store/useUiStore';
 import { Button } from '@/components/ui/Button';
 import { ToastHost } from '@/components/ui/ToastHost';
@@ -119,6 +120,8 @@ export const AdminApp: React.FC = () => {
     const unsub = onSessionExpired(() => {
       sessionSeqRef.current += 1;
       const wasReady = stateRef.current === 'ready';
+      useUiStore.getState().dismissDialog();
+      bindAccountPrefs(null);
       setUser(null);
       setPassword('');
       setLoginPhase('idle');
@@ -128,9 +131,12 @@ export const AdminApp: React.FC = () => {
       }
     });
     const onStorage = (ev: StorageEvent) => {
-      if (ev.key !== TOKEN_STORAGE_KEY) return;
-      if (!ev.newValue) {
+      if (ev.key !== null && ev.key !== TOKEN_STORAGE_KEY) return;
+      const nextToken = ev.key === null ? getStoredToken() : ev.newValue;
+      if (!nextToken) {
         sessionSeqRef.current += 1;
+        useUiStore.getState().dismissDialog();
+        bindAccountPrefs(null);
         setUser(null);
         setPassword('');
         setBankTargetUid(undefined);
@@ -145,7 +151,7 @@ export const AdminApp: React.FC = () => {
       unsub();
       window.removeEventListener('storage', onStorage);
     };
-  }, [checkSession, pushToast]);
+  }, [bindAccountPrefs, checkSession, pushToast]);
 
   // Keyboard shortcuts: `[` collapses desktop sidebar, `1`-`5` switches admin tabs
   useEffect(() => {
@@ -222,9 +228,16 @@ export const AdminApp: React.FC = () => {
   };
 
   const handleLogout = async () => {
+    const uid = user?.id;
     sessionSeqRef.current += 1;
-    await authApi.logout(false);
-    setStoredToken(null);
+    useUiStore.getState().dismissDialog();
+    bindAccountPrefs(null);
+    try {
+      await authApi.logout(false);
+    } finally {
+      setStoredToken(null);
+    }
+    await purgeUserLocalData(uid, { includeAdminKeys: true });
     setUser(null);
     setPassword('');
     setBankTargetUid(undefined);

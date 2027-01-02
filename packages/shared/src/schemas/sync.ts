@@ -40,11 +40,12 @@ const EnglishResultRecordSchema = z
     .record(z.string().min(1).max(64), z.unknown())
     .refine((rec) => {
         try {
-            return Object.keys(rec).length <= 100 && JSON.stringify(rec).length <= 200_000;
+            const keys = Object.keys(rec);
+            return keys.length <= 100 && keys.every((k) => isSafeKey(k)) && JSON.stringify(rec).length <= 200_000;
         } catch {
             return false;
         }
-    }, '英语真题评分结果体积超限');
+    }, '英语真题评分结果键名不合法或体积超限');
 
 export const SyncMutationSchema = z.discriminatedUnion('op', [
     z.object({
@@ -59,7 +60,7 @@ export const SyncMutationSchema = z.discriminatedUnion('op', [
         questionId: z.string().min(1).max(200),
         reason: z.string().max(100).optional(),
         deletedBy: z.string().max(50).optional(),
-        deletedAt: z.number().finite().optional(),
+        deletedAt: z.number().finite().min(0).max(8.64e15).optional(),
     }),
     z.object({
         opId: z.string().min(1).max(200),
@@ -81,7 +82,7 @@ export const SyncMutationSchema = z.discriminatedUnion('op', [
         opId: z.string().min(1).max(200),
         op: z.literal('append_history'),
         entries: z.array(HistoryEntrySchema).max(2000),
-        lastPracticeTime: z.number().finite().nullable().optional(),
+        lastPracticeTime: z.number().finite().min(0).max(8.64e15).nullable().optional(),
     }),
     z.object({
         opId: z.string().min(1).max(200),
@@ -89,7 +90,7 @@ export const SyncMutationSchema = z.discriminatedUnion('op', [
         rid: z.string().min(1).max(200),
         r: z.boolean(),
         questionId: z.string().min(1).max(200).optional(),
-        answeredAt: z.number().finite().optional(),
+        answeredAt: z.number().finite().min(0).max(8.64e15).optional(),
         dependsOnOpId: z.string().min(1).max(200).optional(),
     }),
     z.object({
@@ -106,7 +107,7 @@ export const SyncMutationSchema = z.discriminatedUnion('op', [
         questionId: z.string().min(1).max(200),
         starred: z.boolean().optional(),
         mistakeHidden: z.boolean().optional(),
-        updatedAt: z.number().finite().optional(),
+        updatedAt: z.number().finite().min(0).max(8.64e15).optional(),
     }),
     z.object({
         opId: z.string().min(1).max(200),
@@ -116,7 +117,7 @@ export const SyncMutationSchema = z.discriminatedUnion('op', [
         opId: z.string().min(1).max(200),
         op: z.literal('update_meta'),
         bankName: z.string().max(200).nullable().optional(),
-        lastPracticeTime: z.number().finite().nullable().optional(),
+        lastPracticeTime: z.number().finite().min(0).max(8.64e15).nullable().optional(),
     }),
     z.object({
         opId: z.string().min(1).max(200),
@@ -125,7 +126,7 @@ export const SyncMutationSchema = z.discriminatedUnion('op', [
         answers: EnglishAnswersRecordSchema,
         graded: z.boolean(),
         result: EnglishResultRecordSchema.nullable().optional(),
-        updatedAt: z.number().finite().optional(),
+        updatedAt: z.number().finite().min(0).max(8.64e15).optional(),
     }),
 ]);
 export type SyncMutation = z.infer<typeof SyncMutationSchema>;

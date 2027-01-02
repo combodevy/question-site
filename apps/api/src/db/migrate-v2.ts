@@ -1,5 +1,6 @@
+import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { isSafeKey, normalizeQuestion } from '@qs/shared';
+import { isSafeKey, normalizeQuestion, sanitizeMediaListForStorage } from '@qs/shared';
 
 export interface MigrationReport {
     dryRun: boolean;
@@ -100,6 +101,12 @@ CREATE TABLE IF NOT EXISTS v2_refresh_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_v2_refresh_tokens_user ON v2_refresh_tokens(user_id);
 
+CREATE TABLE IF NOT EXISTS v2_revoked_jti (
+    jti TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_v2_revoked_jti_exp ON v2_revoked_jti(expires_at);
+
 CREATE TABLE IF NOT EXISTS v2_user_sync_meta (
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     legacy_set_id INTEGER,
@@ -110,6 +117,9 @@ CREATE TABLE IF NOT EXISTS v2_user_sync_meta (
     last_practice_time INTEGER,
     updated_at INTEGER NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_v2_user_sync_meta_legacy_set_id
+    ON v2_user_sync_meta(legacy_set_id)
+    WHERE legacy_set_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS v2_questions (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -255,6 +265,18 @@ export function ensureV2Schema(rawDb: Database.Database): void {
     rawDb.exec(
         'CREATE INDEX IF NOT EXISTS idx_v2_refresh_tokens_family ON v2_refresh_tokens(user_id, family_id)'
     );
+    // 为历史未带 family_id 的刷新令牌补发独立随机家族 ID，防止重放检测误伤无关会话
+    const nullFamilies = rawDb
+        .prepare('SELECT id FROM v2_refresh_tokens WHERE family_id IS NULL')
+        .all() as Array<{ id: string }>;
+    if (nullFamilies.length > 0) {
+        const backfillFamily = rawDb.prepare(
+            'UPDATE v2_refresh_tokens SET family_id = ? WHERE id = ?'
+        );
+        for (const row of nullFamilies) {
+            backfillFamily.run(crypto.randomUUID(), row.id);
+        }
+    }
 }
 
 interface LegacySetRow {
@@ -412,6 +434,7 @@ export function migrateLegacyToV2(
                 }
                 seenQuestionIds.add(qid);
 
+                const safeMedia = sanitizeMediaListForStorage(normalized.media);
                 insertQuestion.run(
                     s.user_id,
                     qid,
@@ -422,7 +445,7 @@ export function migrateLegacyToV2(
                     JSON.stringify(normalized.o || []),
                     normalized.a,
                     normalized.d || '',
-                    normalized.media ? JSON.stringify(normalized.media) : null,
+                    safeMedia ? JSON.stringify(safeMedia) : null,
                     normalized.psg ?? null,
                     typeof normalized.selfCheck === 'boolean' ? (normalized.selfCheck ? 1 : 0) : null,
                     typeof normalized._editedAt === 'number' ? normalized._editedAt : null,
@@ -495,6 +518,7 @@ export function migrateLegacyToV2(
                                 typeof rawT.reason === 'string' ? rawT.reason : 'manual-delete';
                             const wasStarred = rawT.wasStarred ? 1 : 0;
 
+                            const safeTrashMedia = sanitizeMediaListForStorage(normalized.media);
                             insertQuestion.run(
                                 s.user_id,
                                 tid,
@@ -505,7 +529,7 @@ export function migrateLegacyToV2(
                                 JSON.stringify(normalized.o || []),
                                 normalized.a,
                                 normalized.d || '',
-                                normalized.media ? JSON.stringify(normalized.media) : null,
+                                safeTrashMedia ? JSON.stringify(safeTrashMedia) : null,
                                 normalized.psg ?? null,
                                 typeof normalized.selfCheck === 'boolean'
                                     ? normalized.selfCheck

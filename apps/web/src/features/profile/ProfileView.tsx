@@ -85,13 +85,17 @@ export const ProfileView: React.FC<{
   const [pwBusy, setPwBusy] = useState(false);
 
   const loadCloudData = async () => {
+    const expectedUid = user?.id;
+    if (!expectedUid) return;
     setLoadingCloud(true);
     try {
+      const engine = getSyncEngine();
       const [bRes, lRes, qOps] = await Promise.all([
-        syncApi.listBackups(),
-        syncApi.listLogs(),
-        getSyncEngine()?.getQuarantinedOps() ?? Promise.resolve([]),
+        syncApi.listBackups(undefined, expectedUid),
+        syncApi.listLogs(expectedUid),
+        engine && engine.userId === expectedUid ? engine.getQuarantinedOps() : Promise.resolve([]),
       ]);
+      if (useAuthStore.getState().user?.id !== expectedUid) return;
       setBackups(bRes.backups || []);
       setLogs(lRes.logs || []);
       setQuarantinedOps(qOps);
@@ -360,9 +364,12 @@ export const ProfileView: React.FC<{
       pushToast(bi('两次输入的新密码不一致', 'Passwords do not match'), 'warning');
       return;
     }
+    const expectedUid = user?.id;
+    if (!expectedUid) return;
     setPwBusy(true);
     try {
-      const res = await authApi.changePassword(oldPw, newPw);
+      const res = await authApi.changePassword(oldPw, newPw, expectedUid);
+      if (useAuthStore.getState().user?.id !== expectedUid) return;
       if (res.token) setStoredToken(res.token);
       setPwOpen(false);
       setOldPw('');
@@ -408,7 +415,7 @@ export const ProfileView: React.FC<{
     if (!pw || useAuthStore.getState().user?.id !== expectedUid) return;
 
     try {
-      await authApi.deleteAccount(pw);
+      await authApi.deleteAccount(pw, expectedUid);
       pushToast(bi('账号已永久注销', 'Account deleted'), 'info');
       await logout(true);
     } catch (err) {

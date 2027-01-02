@@ -55,7 +55,7 @@ export const LabSyncMutationSchema = z.discriminatedUnion('op', [
     opId: z.string().min(1).max(200),
     op: z.literal('lab_append_history'),
     entries: z.array(LabHistoryEntrySchema).max(2000),
-    lastPracticeTime: z.number().finite().nullable().optional(),
+    lastPracticeTime: z.number().finite().min(0).max(8.64e15).nullable().optional(),
   }),
   z.object({
     opId: z.string().min(1).max(200),
@@ -65,7 +65,7 @@ export const LabSyncMutationSchema = z.discriminatedUnion('op', [
     conf: LabConfidenceSchema.optional(),
     rating: FsrsRatingSchema.optional(),
     questionId: z.string().min(1).max(200).optional(),
-    answeredAt: z.number().finite().optional(),
+    answeredAt: z.number().finite().min(0).max(8.64e15).optional(),
     dependsOnOpId: z.string().min(1).max(200).optional(),
   }),
   z.object({
@@ -78,7 +78,7 @@ export const LabSyncMutationSchema = z.discriminatedUnion('op', [
     questionId: z.string().min(1).max(200),
     starred: z.boolean().optional(),
     mistakeHidden: z.boolean().optional(),
-    updatedAt: z.number().finite().optional(),
+    updatedAt: z.number().finite().min(0).max(8.64e15).optional(),
   }),
   z.object({
     opId: z.string().min(1).max(200),

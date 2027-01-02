@@ -14,6 +14,7 @@ import {
 import type { LabSettings } from '@qs/shared';
 import type { LiveLabSnapshot, LabStats } from '@/lab/hooks';
 import { getLabSyncEngine, type LabQuarantinedOutboxOp } from '@/lab/syncEngine';
+import { useLabAuthStore } from '@/lab/useLabAuthStore';
 import { useLabSyncStore } from '@/lab/useLabSyncStore';
 import { useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
@@ -36,6 +37,7 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({
   onOpenExport,
 }) => {
   const { bi } = useBi();
+  const user = useLabAuthStore((s) => s.user);
   const sync = useLabSyncStore();
   const { confirm, pushToast } = useUiStore();
   const [settings, setSettings] = useState<LabSettings>(data.settings);
@@ -46,6 +48,8 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({
   const pendingWritesRef = useRef(0);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingDraftRef = useRef<LabSettings | null>(null);
+  const ownerUidRef = useRef<string | undefined>(user?.id);
+  ownerUidRef.current = user?.id;
 
   useEffect(() => {
     if (pendingWritesRef.current === 0 && !debounceTimerRef.current) {
@@ -59,7 +63,10 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({
         clearTimeout(debounceTimerRef.current);
         debounceTimerRef.current = null;
         if (pendingDraftRef.current) {
-          void getLabSyncEngine()?.updateSettings(pendingDraftRef.current);
+          const engine = getLabSyncEngine();
+          if (engine && ownerUidRef.current && engine.userId === ownerUidRef.current) {
+            void engine.updateSettings(pendingDraftRef.current);
+          }
           pendingDraftRef.current = null;
         }
       }
@@ -103,9 +110,11 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({
     const next = target ?? pendingDraftRef.current;
     pendingDraftRef.current = null;
     if (!next) return;
+    const engine = getLabSyncEngine();
+    if (!engine || !ownerUidRef.current || engine.userId !== ownerUidRef.current) return;
     pendingWritesRef.current += 1;
-    void getLabSyncEngine()
-      ?.updateSettings(next)
+    void engine
+      .updateSettings(next)
       .catch(() => undefined)
       .finally(() => {
         pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);

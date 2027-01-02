@@ -1,12 +1,13 @@
 import { Hono } from 'hono';
 import {
+    QuestionSchema,
     isSafeKey,
     normalizeQuestion,
     questionFingerprint,
     sanitizeMediaListForStorage,
     type Question,
 } from '@qs/shared';
-import { MAX_JSON_BYTES, readJsonBody } from '../lib/crypto.js';
+import { MAX_AUTH_BYTES, MAX_JSON_BYTES, readJsonBody } from '../lib/crypto.js';
 import {
     buildLegacyStateFromV2,
     ensureUserSyncMeta,
@@ -15,6 +16,57 @@ import {
 import { requireAuth } from '../middleware/auth.js';
 import { checkRateLimit, clientIp } from '../middleware/rate-limit.js';
 import type { AppEnv } from '../types.js';
+
+const MAX_SAFE_TIMESTAMP = 8.64e15;
+const MAX_FUTURE_DRIFT_MS = 5 * 60_000;
+const ALLOWED_LEGACY_DELTA_KEYS = new Set([
+    'action',
+    'reason',
+    'source',
+    'added',
+    'updated',
+    'deleted',
+    'count',
+    'total',
+    'historyAdded',
+    'bankName',
+    'clientVersion',
+    'version',
+]);
+
+function sanitizeLegacyDelta(
+    delta: Record<string, unknown> | null,
+    ip: string,
+    ua: string
+): Record<string, unknown> {
+    const out: Record<string, unknown> = { ip, ua };
+    if (delta) {
+        for (const key of Object.keys(delta)) {
+            if (!ALLOWED_LEGACY_DELTA_KEYS.has(key)) continue;
+            const val = delta[key];
+            if (typeof val === 'string') {
+                out[key] = val.slice(0, 120);
+            } else if (typeof val === 'number' && Number.isFinite(val)) {
+                out[key] = val;
+            } else if (typeof val === 'boolean') {
+                out[key] = val;
+            }
+        }
+    }
+    try {
+        if (JSON.stringify(out).length > 1024) {
+            return { ip, ua };
+        }
+    } catch {
+        return { ip, ua };
+    }
+    return out;
+}
+
+function clampRecentTimestamp(value: number, now: number): number {
+    if (!Number.isFinite(value) || value < 0) return now;
+    return Math.min(value, now + MAX_FUTURE_DRIFT_MS);
+}
 
 export function createLegacyCompatRouter(): Hono<AppEnv> {
     const router = new Hono<AppEnv>();
@@ -46,12 +98,15 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
         const ifNoneMatch = c.req.header('if-none-match');
         if (ifNoneMatch && ifNoneMatch === fastEtag) {
             c.header('ETag', fastEtag);
+            c.header('Cache-Control', 'private, no-cache');
+            c.header('Vary', 'Origin, Authorization');
             return c.body(null, 304);
         }
 
         const payload = buildLegacyStateFromV2(rawDb, authUser.id, normAfter);
         c.header('ETag', fastEtag);
-        c.header('Cache-Control', 'no-cache');
+        c.header('Cache-Control', 'private, no-cache');
+        c.header('Vary', 'Origin, Authorization');
         return c.json({ ok: true, ...payload }, 200);
     });
 
@@ -69,14 +124,20 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
         const body = await readJsonBody<Record<string, unknown>>(c.req.raw, MAX_JSON_BYTES);
         if (!body) return c.json({ error: '无效的 JSON 请求体或体积超过 10MB 上限' }, 400);
 
-        const name = typeof body.name === 'string' ? body.name : '';
+        const name = typeof body.name === 'string' ? body.name.trim().slice(0, 200) : '';
         if (!name) return c.json({ error: 'name 不能为空' }, 400);
 
         const questions = Array.isArray(body.questions) ? body.questions : [];
+        if (questions.length > 50_000) {
+            return c.json({ error: '单次提交题目数量超过上限（50000 题）' }, 400);
+        }
         const state =
             body.state && typeof body.state === 'object' && !Array.isArray(body.state)
                 ? (body.state as Record<string, unknown>)
                 : null;
+        if (state && Array.isArray(state.history) && state.history.length > 50_000) {
+            return c.json({ error: '作答历史记录数超过上限（50000 条）' }, 400);
+        }
         const delta =
             body.delta && typeof body.delta === 'object' && !Array.isArray(body.delta)
                 ? (body.delta as Record<string, unknown>)
@@ -86,6 +147,9 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
         const historyAppend = Array.isArray(body.historyAppend)
             ? (body.historyAppend as Array<Record<string, unknown>>)
             : null;
+        if (historyAppend && historyAppend.length > 5_000) {
+            return c.json({ error: '单次增量作答记录超过上限（5000 条）' }, 400);
+        }
         const statePartial = body.statePartial === true;
         const partialFields = Array.isArray(body.partialFields)
             ? (body.partialFields as string[])
@@ -100,9 +164,12 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                 ? (body.partialValues as Record<string, unknown>)
                 : {};
 
-        const ip = clientIp(c.req.raw, { trustCfProxy: config.trustCfProxy });
-        const ua = c.req.header('user-agent') || 'unknown';
-        const logDelta = delta ? { ...delta, ip, ua } : { ip, ua };
+        const ip = clientIp(c.req.raw, {
+            trustCfProxy: config.trustCfProxy,
+            socketIp: c.get('socketIp'),
+        });
+        const ua = (c.req.header('user-agent') || 'unknown').slice(0, 200);
+        const logDelta = sanitizeLegacyDelta(delta, ip, ua);
         const now = Date.now();
 
         const result = rawDb.transaction((): {
@@ -243,21 +310,26 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                 );
 
                 if (statePartial && !effectiveState) {
+                    const isStalePartial = !isFirstSave && clientVersion !== currentVersion;
                     // 增量保存模式
                     for (let idx = 0; idx < (historyAppend || []).length; idx += 1) {
                         const h = historyAppend![idx];
                         if (
                             !h ||
                             typeof h.id !== 'string' ||
+                            h.id.length === 0 ||
+                            h.id.length > 200 ||
                             typeof h.r !== 'boolean' ||
                             typeof h.t !== 'number' ||
-                            !Number.isFinite(h.t)
+                            !Number.isFinite(h.t) ||
+                            h.t < 0 ||
+                            h.t > MAX_SAFE_TIMESTAMP
                         ) {
                             continue;
                         }
                         const rid =
                             typeof h.rid === 'string' && h.rid
-                                ? h.rid
+                                ? h.rid.slice(0, 200)
                                 : `inc:${h.id}:${h.t}:${idx}`;
                         insertHist.run(
                             authUser.id,
@@ -265,7 +337,9 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                             h.id,
                             h.r ? 1 : 0,
                             h.t,
-                            typeof h.d === 'number' && h.d >= 0 ? Math.round(h.d) : null,
+                            typeof h.d === 'number' && Number.isFinite(h.d) && h.d >= 0
+                                ? Math.min(86_400_000, Math.round(h.d))
+                                : null,
                             h.capped ? 1 : 0,
                             nextSeq
                         );
@@ -275,15 +349,28 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                         const val = partialValues[field];
                         if (val === undefined) continue;
                         if (field === 'lastPracticeTime') {
+                            const candidate =
+                                typeof val === 'number' && Number.isFinite(val) && val >= 0
+                                    ? clampRecentTimestamp(val, now)
+                                    : 0;
                             lastPracticeTime =
-                                Math.max(Number(lastPracticeTime) || 0, Number(val) || 0) || null;
-                        } else if (field === 'bankName' && typeof val === 'string' && val.trim()) {
-                            bankName = val.trim();
+                                Math.max(Number(lastPracticeTime) || 0, candidate) || null;
+                        } else if (
+                            field === 'bankName' &&
+                            !isStalePartial &&
+                            typeof val === 'string' &&
+                            val.trim()
+                        ) {
+                            bankName = val.trim().slice(0, 200);
                         } else if (field === 'starred' && Array.isArray(val)) {
+                            if (val.length > 50_000) {
+                                return { badRequest: '收藏题目标记超过上限（50000 条）' };
+                            }
                             const ids = val.filter(
-                                (x): x is string => typeof x === 'string' && x.length > 0
+                                (x): x is string =>
+                                    typeof x === 'string' && x.length > 0 && x.length <= 200
                             );
-                            if (replaceFields.includes('starred')) {
+                            if (replaceFields.includes('starred') && !isStalePartial) {
                                 rawDb
                                     .prepare(
                                         'UPDATE v2_question_flags SET starred = 0, updated_at = ?, sync_seq = ? WHERE user_id = ? AND starred = 1'
@@ -292,10 +379,14 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                             }
                             for (const qid of ids) upsertFlagStar.run(authUser.id, qid, now, nextSeq);
                         } else if (field === 'hiddenMistakeIds' && Array.isArray(val)) {
+                            if (val.length > 50_000) {
+                                return { badRequest: '隐藏错题标记超过上限（50000 条）' };
+                            }
                             const ids = val.filter(
-                                (x): x is string => typeof x === 'string' && x.length > 0
+                                (x): x is string =>
+                                    typeof x === 'string' && x.length > 0 && x.length <= 200
                             );
-                            if (replaceFields.includes('hiddenMistakeIds')) {
+                            if (replaceFields.includes('hiddenMistakeIds') && !isStalePartial) {
                                 rawDb
                                     .prepare(
                                         'UPDATE v2_question_flags SET mistake_hidden = 0, updated_at = ?, sync_seq = ? WHERE user_id = ? AND mistake_hidden = 1'
@@ -307,12 +398,21 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                     }
                 } else if (effectiveState) {
                     const st = effectiveState;
+                    const isStaleMetadataOnly =
+                        skipQuestionsUpdate && !isFirstSave && clientVersion !== currentVersion;
                     // 全量 / metadata 保存模式
-                    if (typeof st.bankName === 'string' && st.bankName.trim()) {
-                        bankName = st.bankName.trim();
+                    if (!isStaleMetadataOnly && typeof st.bankName === 'string' && st.bankName.trim()) {
+                        bankName = st.bankName.trim().slice(0, 200);
                     }
-                    if (typeof st.lastPracticeTime === 'number' && Number.isFinite(st.lastPracticeTime)) {
-                        lastPracticeTime = st.lastPracticeTime;
+                    if (
+                        typeof st.lastPracticeTime === 'number' &&
+                        Number.isFinite(st.lastPracticeTime) &&
+                        st.lastPracticeTime >= 0
+                    ) {
+                        const clamped = clampRecentTimestamp(st.lastPracticeTime, now);
+                        lastPracticeTime = isStaleMetadataOnly
+                            ? Math.max(Number(lastPracticeTime) || 0, clamped)
+                            : clamped;
                     } else if (st.lastPracticeTime === null && !skipQuestionsUpdate) {
                         lastPracticeTime = null;
                     }
@@ -354,10 +454,12 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                         for (const rawQ of questions) {
                             const n = normalizeQuestion(rawQ);
                             if (!n) continue;
-                            const fp = questionFingerprint(n);
+                            const parsedQ = QuestionSchema.safeParse(n);
+                            if (!parsedQ.success) continue;
+                            const fp = questionFingerprint(parsedQ.data);
                             if (seenFingerprints.has(fp)) continue;
                             seenFingerprints.add(fp);
-                            uniqueActive.push(n);
+                            uniqueActive.push(parsedQ.data);
                         }
 
                         for (const n of uniqueActive) {
@@ -401,8 +503,6 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                     }
 
                     // 2) 回收站同步（全量态且显式传入 state.trash 时以客户端为准；metadata-only 过时版本不覆写/清空服务端回收站）
-                    const isStaleMetadataOnly =
-                        skipQuestionsUpdate && !isFirstSave && clientVersion !== currentVersion;
                     const hasTrashField =
                         Object.prototype.hasOwnProperty.call(st, 'trash') && st.trash !== undefined;
                     const keptTrashIds = new Set<string>();
@@ -421,14 +521,20 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                                 const arr = chaps[chap];
                                 if (!Array.isArray(arr)) continue;
                                 for (const rawItem of arr) {
+                                    if (trashIdx >= 10_000) {
+                                        return { badRequest: '回收站题目数量超过上限（10000 题）' };
+                                    }
                                     if (!rawItem || typeof rawItem !== 'object') continue;
                                     const rawT = rawItem as Record<string, unknown>;
-                                    const n = normalizeQuestion({
+                                    const normalizedTrash = normalizeQuestion({
                                         ...rawT,
                                         sub: isSafeKey(rawT.sub) ? rawT.sub : sub,
                                         chap: isSafeKey(rawT.chap) ? rawT.chap : chap,
                                     });
-                                    if (!n) continue;
+                                    if (!normalizedTrash) continue;
+                                    const parsedTrash = QuestionSchema.safeParse(normalizedTrash);
+                                    if (!parsedTrash.success) continue;
+                                    const n = parsedTrash.data;
 
                                     let tid = n.id;
                                     if (keptIds.has(tid) || keptTrashIds.has(tid)) {
@@ -455,6 +561,13 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                                               : n.chap;
 
                                     const safeTrashMedia = sanitizeMediaListForStorage(n.media);
+                                    const safeDeletedAt =
+                                        typeof rawT.deletedAt === 'number' &&
+                                        Number.isFinite(rawT.deletedAt) &&
+                                        rawT.deletedAt >= 0 &&
+                                        rawT.deletedAt <= MAX_SAFE_TIMESTAMP
+                                            ? rawT.deletedAt
+                                            : now;
                                     upsertQ.run(
                                         authUser.id,
                                         tid,
@@ -473,10 +586,12 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                                                 : 0
                                             : null,
                                         typeof n._editedAt === 'number' ? n._editedAt : null,
-                                        typeof rawT.deletedAt === 'number' ? rawT.deletedAt : now,
-                                        typeof rawT.deletedBy === 'string' ? rawT.deletedBy : null,
+                                        safeDeletedAt,
+                                        typeof rawT.deletedBy === 'string'
+                                            ? rawT.deletedBy.slice(0, 50)
+                                            : null,
                                         typeof rawT.reason === 'string'
-                                            ? rawT.reason
+                                            ? rawT.reason.slice(0, 100)
                                             : 'manual-delete',
                                         origSub,
                                         origChap,
@@ -537,15 +652,19 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                             if (
                                 !h ||
                                 typeof h.id !== 'string' ||
+                                h.id.length === 0 ||
+                                h.id.length > 200 ||
                                 typeof h.r !== 'boolean' ||
                                 typeof h.t !== 'number' ||
-                                !Number.isFinite(h.t)
+                                !Number.isFinite(h.t) ||
+                                h.t < 0 ||
+                                h.t > MAX_SAFE_TIMESTAMP
                             ) {
                                 continue;
                             }
                             const rid =
                                 typeof h.rid === 'string' && h.rid
-                                    ? h.rid
+                                    ? h.rid.slice(0, 200)
                                     : `full:${h.id}:${h.t}:${idx}`;
                             insertHist.run(
                                 authUser.id,
@@ -553,7 +672,9 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                                 h.id,
                                 h.r ? 1 : 0,
                                 h.t,
-                                typeof h.d === 'number' && h.d >= 0 ? Math.round(h.d) : null,
+                                typeof h.d === 'number' && Number.isFinite(h.d) && h.d >= 0
+                                    ? Math.min(86_400_000, Math.round(h.d))
+                                    : null,
                                 h.capped ? 1 : 0,
                                 nextSeq
                             );
@@ -562,7 +683,13 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
 
                     // 4) 收藏与隐藏错题标志
                     if (Array.isArray(st.starred)) {
-                        if (!skipQuestionsUpdate || replaceFields.includes('starred')) {
+                        if (st.starred.length > 50_000) {
+                            return { badRequest: '收藏题目标记超过上限（50000 条）' };
+                        }
+                        if (
+                            (!skipQuestionsUpdate || replaceFields.includes('starred')) &&
+                            !isStaleMetadataOnly
+                        ) {
                             rawDb
                                 .prepare(
                                     'UPDATE v2_question_flags SET starred = 0, updated_at = ?, sync_seq = ? WHERE user_id = ? AND starred = 1'
@@ -570,14 +697,20 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                                 .run(now, nextSeq, authUser.id);
                         }
                         for (const qid of st.starred) {
-                            if (typeof qid === 'string' && qid) {
+                            if (typeof qid === 'string' && qid.length > 0 && qid.length <= 200) {
                                 upsertFlagStar.run(authUser.id, qid, now, nextSeq);
                             }
                         }
                     }
 
                     if (Array.isArray(st.hiddenMistakeIds)) {
-                        if (!skipQuestionsUpdate || replaceFields.includes('hiddenMistakeIds')) {
+                        if (st.hiddenMistakeIds.length > 50_000) {
+                            return { badRequest: '隐藏错题标记超过上限（50000 条）' };
+                        }
+                        if (
+                            (!skipQuestionsUpdate || replaceFields.includes('hiddenMistakeIds')) &&
+                            !isStaleMetadataOnly
+                        ) {
                             rawDb
                                 .prepare(
                                     'UPDATE v2_question_flags SET mistake_hidden = 0, updated_at = ?, sync_seq = ? WHERE user_id = ? AND mistake_hidden = 1'
@@ -585,7 +718,7 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                                 .run(now, nextSeq, authUser.id);
                         }
                         for (const qid of st.hiddenMistakeIds) {
-                            if (typeof qid === 'string' && qid) {
+                            if (typeof qid === 'string' && qid.length > 0 && qid.length <= 200) {
                                 upsertFlagHidden.run(authUser.id, qid, now, nextSeq);
                             }
                         }
@@ -607,7 +740,7 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                     .run(authUser.id, JSON.stringify(logDelta), 'success', null);
                 rawDb
                     .prepare(
-                        "DELETE FROM sync_logs WHERE user_id = ? AND created_at < datetime('now', '-30 days')"
+                        "DELETE FROM sync_logs WHERE user_id = ? AND status NOT LIKE 'admin:%' AND status != 'security-alert' AND created_at < datetime('now', '-30 days')"
                     )
                     .run(authUser.id);
 
@@ -697,6 +830,10 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
 
+        if (!checkRateLimit(`user-backups-get:${authUser.id}`, 60, 60_000).ok) {
+            return c.json({ error: '读取备份过于频繁，请稍后再试' }, 429);
+        }
+
         const backupId = parseInt(c.req.query('id') || '', 10);
         if (Number.isFinite(backupId) && backupId > 0) {
             const row = rawDb
@@ -741,6 +878,10 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
 
+        if (!checkRateLimit(`sync-logs-get:${authUser.id}`, 60, 60_000).ok) {
+            return c.json({ error: '读取同步日志过于频繁，请稍后再试' }, 429);
+        }
+
         const rows = rawDb
             .prepare(
                 'SELECT id, delta, status, error, created_at FROM sync_logs WHERE user_id = ? ORDER BY id DESC LIMIT 50'
@@ -778,23 +919,23 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
             return c.json({ error: 'Too Many Requests' }, 429);
         }
 
-        const body = await readJsonBody<Record<string, unknown>>(c.req.raw, MAX_JSON_BYTES);
-        if (!body) return c.json({ error: '无效的 JSON 请求体' }, 400);
+        const body = await readJsonBody<Record<string, unknown>>(c.req.raw, MAX_AUTH_BYTES);
+        if (!body) return c.json({ error: '无效的 JSON 请求体或体积超限' }, 400);
 
         const msg = typeof body.message === 'string' ? body.message.slice(0, 300) : 'unknown';
         const stack = typeof body.stack === 'string' ? body.stack.slice(0, 500) : '';
         const page = typeof body.page === 'string' ? body.page.slice(0, 200) : '';
-        const ip = clientIp(c.req.raw, { trustCfProxy: config.trustCfProxy });
+        const ip = clientIp(c.req.raw, {
+            trustCfProxy: config.trustCfProxy,
+            socketIp: c.get('socketIp'),
+        });
+        const ua = (c.req.header('user-agent') || '').slice(0, 200);
 
         rawDb
             .prepare(
                 "INSERT INTO sync_logs (user_id, delta, status, error) VALUES (?, ?, 'client-error', ?)"
             )
-            .run(
-                authUser.id,
-                JSON.stringify({ ip, page, stack, ua: c.req.header('user-agent') || '' }),
-                msg
-            );
+            .run(authUser.id, JSON.stringify({ ip, page, stack, ua }), msg);
 
         return c.json({ ok: true }, 200);
     });

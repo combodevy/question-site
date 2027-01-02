@@ -12,7 +12,7 @@ import {
 import type { LocalQuestion } from '@/db';
 import { getSyncEngine } from '@/sync/engine';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
-import { allocateNextMediaKey, stripMediaPlaceholder } from '@/lib/text';
+import { allocateNextMediaKey, isSafeImgUrl, stripMediaPlaceholder } from '@/lib/text';
 import { uploadMediaImage } from '@/lib/mediaUpload';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useUiStore } from '@/store/useUiStore';
@@ -246,10 +246,11 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
   ) => {
     const items = e.clipboardData?.items;
     if (!items) return;
+    const ALLOWED_PASTE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
     const images: Array<{ blob: Blob; name?: string }> = [];
     for (let i = 0; i < items.length; i += 1) {
       const it = items[i];
-      if (it.kind === 'file' && it.type.startsWith('image/')) {
+      if (it.kind === 'file' && ALLOWED_PASTE_MIMES.has(it.type.toLowerCase())) {
         const file = it.getAsFile();
         if (file && file.size > 0) {
           images.push({ blob: file, name: file.name || 'paste.png' });
@@ -431,7 +432,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     }
 
     const engine = getSyncEngine();
-    if (!engine) return;
+    if (!engine || (user?.id && engine.userId !== user.id)) return;
     if (uploadingCount > 0) {
       setErr(bi('图片仍在上传中，请稍候片刻再保存。', 'Wait for image upload to finish before saving.'));
       return;
@@ -493,8 +494,10 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       danger: true,
     });
     if (!ok) return;
+    const engine = getSyncEngine();
+    if (!engine || (user?.id && engine.userId !== user.id)) return;
     try {
-      await getSyncEngine()?.softDeleteQuestions([question.id]);
+      await engine.softDeleteQuestions([question.id]);
       pushToast(bi('已移入回收站', 'Moved to Trash'), 'info');
       onClose();
     } catch (e) {
@@ -910,12 +913,17 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                         <div className="w-12 h-12 rounded-lg border border-line bg-surface-muted flex items-center justify-center text-[11px] font-mono text-ink-muted flex-shrink-0">
                           [{item.key}]
                         </div>
-                      ) : (
+                      ) : isSafeImgUrl(item.src) ? (
                         <img
                           src={item.src}
                           alt={item.alt || item.key}
+                          referrerPolicy="no-referrer"
                           className="w-12 h-12 rounded-lg border border-line bg-white object-contain flex-shrink-0"
                         />
+                      ) : (
+                        <div className="w-12 h-12 rounded-lg border border-line bg-surface-muted flex items-center justify-center text-[10px] font-mono text-ink-muted flex-shrink-0">
+                          [{item.key}]
+                        </div>
                       )}
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center gap-1.5 flex-wrap">

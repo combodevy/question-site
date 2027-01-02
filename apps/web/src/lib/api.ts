@@ -81,7 +81,10 @@ interface RefreshedSession {
   user?: { id: string; username: string; isAdmin?: boolean; uiPrefs?: UserUiPrefs };
 }
 
-let refreshInFlight: Promise<RefreshedSession | null> | null = null;
+let refreshInFlight: {
+  forToken: string | null;
+  promise: Promise<RefreshedSession | null>;
+} | null = null;
 
 async function withCrossTabRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
   const locks =
@@ -103,8 +106,10 @@ async function withCrossTabRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 async function refreshAccessToken(failedToken: string | null): Promise<RefreshedSession | null> {
-  if (refreshInFlight) return refreshInFlight;
-  refreshInFlight = withCrossTabRefreshLock(async () => {
+  if (refreshInFlight && refreshInFlight.forToken === failedToken) {
+    return refreshInFlight.promise;
+  }
+  const promise = withCrossTabRefreshLock(async () => {
     try {
       // Another tab may have already rotated the token while we waited for the lock
       const currentStored = getStoredToken();
@@ -166,9 +171,12 @@ async function refreshAccessToken(failedToken: string | null): Promise<Refreshed
       return null;
     }
   }).finally(() => {
-    refreshInFlight = null;
+    if (refreshInFlight?.promise === promise) {
+      refreshInFlight = null;
+    }
   });
-  return refreshInFlight;
+  refreshInFlight = { forToken: failedToken, promise };
+  return promise;
 }
 
 const NO_REFRESH_PATHS = new Set([
@@ -405,7 +413,6 @@ export const authApi = {
     apiFetch<{ ok: true }>('/api/auth/logout', {
       method: 'POST',
       body: all ? { all: true } : undefined,
-      skipAuth: true,
     }).catch(() => ({
       ok: true as const,
     })),
@@ -433,15 +440,17 @@ export const authApi = {
       body: prefs,
       expectedUserId,
     }),
-  changePassword: (oldPassword: string, newPassword: string) =>
+  changePassword: (oldPassword: string, newPassword: string, expectedUserId?: string) =>
     apiFetch<{ ok: true; token: string }>('/api/auth/change-password', {
       method: 'POST',
       body: { oldPassword, newPassword },
+      expectedUserId,
     }),
-  deleteAccount: (password: string) =>
+  deleteAccount: (password: string, expectedUserId?: string) =>
     apiFetch<{ ok: true }>('/api/auth/delete-account', {
       method: 'POST',
       body: { password },
+      expectedUserId,
     }),
 };
 
@@ -456,10 +465,12 @@ export const syncApi = {
     apiFetch<SyncPullResponse>(`/api/sync/pull?cursor=${Math.max(0, Math.floor(cursor))}`, {
       expectedUserId,
     }),
-  listLogs: () => apiFetch<{ ok: true; logs: SyncLogEntry[] }>('/api/sync-logs'),
-  listBackups: (type?: 'bank' | 'history') =>
+  listLogs: (expectedUserId?: string) =>
+    apiFetch<{ ok: true; logs: SyncLogEntry[] }>('/api/sync-logs', { expectedUserId }),
+  listBackups: (type?: 'bank' | 'history', expectedUserId?: string) =>
     apiFetch<{ ok: true; backups: BackupSummary[] }>(
       type ? `/api/user-backups?type=${type}` : '/api/user-backups',
+      { expectedUserId },
     ),
   getBackup: (id: number, expectedUserId?: string) =>
     apiFetch<BackupDetail>(`/api/user-backups?id=${id}`, { expectedUserId }),

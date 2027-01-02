@@ -178,9 +178,11 @@ describe('Admin audit fixes (bank editor helpers & PWA/Vite hardening)', () => {
     expect(cfg).toContain('StaleWhileRevalidate');
     expect(cfg).toContain('sameOrigin && /^\\/(english|fonts)\\//.test(url.pathname)');
 
-    // Hardened dev/preview static middleware
+    // Hardened dev/preview static middleware (per-subdirectory + realpathSync containment)
     expect(cfg).toContain('decodeURIComponent(rawUrl)');
     expect(cfg).toContain('res.statusCode = 400');
-    expect(cfg).toContain('resolved !== REPO_ROOT && !resolved.startsWith(REPO_ROOT + path.sep)');
+    expect(cfg).toContain('!resolved.startsWith(allowedDir + path.sep)');
+    expect(cfg).toContain('!realFile.startsWith(realAllowedDir + path.sep)');
+    expect(cfg).toContain('injectRegister: null');
   });
 });

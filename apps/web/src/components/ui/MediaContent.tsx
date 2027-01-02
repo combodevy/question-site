@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { MediaItem } from '@qs/shared';
 import {
-  SAFE_IMG_URL_RE,
+  isSafeImgUrl,
   parseMediaSegments,
   sanitizeTableHTML,
   type MediaSegment,
@@ -44,7 +44,7 @@ export const MediaContent: React.FC<MediaContentProps> = ({
             caption: item.caption,
           });
         }
-      } else if (typeof item.src === 'string' && SAFE_IMG_URL_RE.test(item.src)) {
+      } else if (isSafeImgUrl(item.src)) {
         extraSegments.push({
           kind: 'img',
           key: item.key,
@@ -96,6 +96,7 @@ export const MediaContent: React.FC<MediaContentProps> = ({
                     src={seg.src}
                     alt={seg.alt}
                     loading="lazy"
+                    referrerPolicy="no-referrer"
                     onError={() =>
                       setFailedSrcs((prev) => (prev[seg.src] ? prev : { ...prev, [seg.src]: true }))
                     }
@@ -143,6 +144,7 @@ export const MediaContent: React.FC<MediaContentProps> = ({
                 <img
                   src={zoomSrc.src}
                   alt={zoomSrc.alt}
+                  referrerPolicy="no-referrer"
                   className="max-w-full max-h-[90dvh] rounded-xl bg-white object-contain shadow-2xl"
                 />
               </div>,

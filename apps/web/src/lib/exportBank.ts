@@ -1,8 +1,8 @@
 import { formatFillAnswerDisplay, type MediaItem, type Question } from '@qs/shared';
 import {
-  SAFE_IMG_URL_RE,
   escapeHtml,
   getUnreferencedMedia,
+  isSafeImgUrl,
   naturalCompare,
   parseMediaSegments,
   sanitizeTableHTML,
@@ -124,7 +124,7 @@ export function summarizeQuestionsMedia(questions: Question[]): MediaExportSumma
       if (!m) continue;
       if (m.type === 'table') {
         tableCount += 1;
-      } else if (typeof m.src === 'string' && SAFE_IMG_URL_RE.test(m.src)) {
+      } else if (isSafeImgUrl(m.src)) {
         hasImg = true;
         totalImageRefs += 1;
         uniqueUrls.add(m.src);
@@ -312,7 +312,7 @@ export async function resolveExportMediaAssets(
     if (!Array.isArray(q.media)) continue;
     for (const m of q.media) {
       if (!m || m.type === 'table') continue;
-      if (typeof m.src === 'string' && SAFE_IMG_URL_RE.test(m.src) && !seen.has(m.src)) {
+      if (isSafeImgUrl(m.src) && !seen.has(m.src)) {
         seen.add(m.src);
         uniqueUrls.push(m.src);
       }
@@ -352,7 +352,9 @@ export async function resolveExportMediaAssets(
           const timer = controller ? setTimeout(() => controller.abort(), EXPORT_FETCH_TIMEOUT_MS) : null;
           try {
             const resp = await fetch(src, {
-              credentials: 'same-origin',
+              credentials: 'omit',
+              redirect: 'error',
+              referrerPolicy: 'no-referrer',
               ...(controller ? { signal: controller.signal } : {}),
             });
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -360,8 +362,36 @@ export async function resolveExportMediaAssets(
             if (Number.isFinite(cl) && cl > MAX_EXPORT_IMAGE_BYTES) {
               throw new Error('Image exceeds export size limit');
             }
-            const buf = await resp.arrayBuffer();
-            bytes = new Uint8Array(buf);
+            if (resp.body && typeof resp.body.getReader === 'function') {
+              const reader = resp.body.getReader();
+              const chunks: Uint8Array[] = [];
+              let received = 0;
+              try {
+                while (true) {
+                  const { done: streamDone, value } = await reader.read();
+                  if (streamDone) break;
+                  if (value) {
+                    received += value.byteLength;
+                    if (received > MAX_EXPORT_IMAGE_BYTES) {
+                      await reader.cancel().catch(() => undefined);
+                      throw new Error('Image exceeds export size limit');
+                    }
+                    chunks.push(value);
+                  }
+                }
+              } finally {
+                reader.releaseLock();
+              }
+              bytes = new Uint8Array(received);
+              let offset = 0;
+              for (const chunk of chunks) {
+                bytes.set(chunk, offset);
+                offset += chunk.byteLength;
+              }
+            } else {
+              const buf = await resp.arrayBuffer();
+              bytes = new Uint8Array(buf);
+            }
             if (bytes.byteLength === 0 || bytes.byteLength > MAX_EXPORT_IMAGE_BYTES) {
               throw new Error('Invalid image response size');
             }
@@ -600,7 +630,7 @@ function rewriteMediaForJson(
       const nextMedia: MediaItem[] = [];
       for (const m of q.media) {
         if (m.type === 'table') {
-          nextMedia.push(m);
+          nextMedia.push({ ...m, html: sanitizeTableHTML(m.html) });
         } else {
           const resolved = assets.get(m.src);
           const nextSrc =
@@ -648,12 +678,13 @@ function renderMarkdownText(
       }
       if (imgTarget === 'none') return '';
       const resolved = assets.get(seg.src);
-      const src =
+      const rawSrc =
         imgTarget === 'zip' && resolved
           ? resolved.zipPath
           : imgTarget === 'inline' && resolved
             ? resolved.dataUrl
             : seg.src;
+      const src = rawSrc.replace(/[()<>\s]/g, (ch) => encodeURIComponent(ch));
       const alt = (seg.alt || seg.key || '配图').replace(/[\[\]()]/g, '');
       return `\n\n![${alt}](${src})\n\n`;
     })
@@ -724,12 +755,13 @@ export function buildMarkdownDocument(
         lines.push(tableToMarkdown(m.html, m.caption));
       } else if (imgTarget !== 'none') {
         const resolved = assets.get(m.src);
-        const src =
+        const rawSrc =
           imgTarget === 'zip' && resolved
             ? resolved.zipPath
             : imgTarget === 'inline' && resolved
               ? resolved.dataUrl
               : m.src;
+        const src = rawSrc.replace(/[()<>\s]/g, (ch) => encodeURIComponent(ch));
         const alt = (m.alt || m.key || '配图').replace(/[\[\]()]/g, '');
         lines.push('');
         lines.push(`![${alt}](${src})`);
@@ -806,7 +838,7 @@ function renderHtmlSegments(
       if (imageMode === 'none') return '';
       const resolved = assets.get(seg.src);
       const src = imageMode === 'include' && resolved ? resolved.dataUrl : seg.src;
-      return `<div class="media-wrap"><img class="media-img" src="${escapeHtml(src)}" alt="${escapeHtml(seg.alt)}" /></div>`;
+      return `<div class="media-wrap"><img class="media-img" referrerpolicy="no-referrer" src="${escapeHtml(src)}" alt="${escapeHtml(seg.alt)}" /></div>`;
     })
     .join('');
 }
@@ -854,7 +886,7 @@ export function buildStandaloneHtmlDocument(
         if (opts.imageMode === 'none') return '';
         const resolved = assets.get(m.src);
         const src = opts.imageMode === 'include' && resolved ? resolved.dataUrl : m.src;
-        return `<div class="media-wrap"><img class="media-img" src="${escapeHtml(src)}" alt="${escapeHtml(m.alt || m.key)}" /></div>`;
+        return `<div class="media-wrap"><img class="media-img" referrerpolicy="no-referrer" src="${escapeHtml(src)}" alt="${escapeHtml(m.alt || m.key)}" /></div>`;
       })
       .join('');
 
@@ -915,6 +947,7 @@ export function buildStandaloneHtmlDocument(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="referrer" content="no-referrer" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: https:; script-src '${EXPORT_TOOLBAR_SCRIPT_CSP_HASH}'; base-uri 'none'; form-action 'none'; object-src 'none'" />
 <title>${title}</title>
 <style>
@@ -1476,11 +1509,15 @@ export async function buildDocxBlob(
 
 export function csvCell(val: unknown): string {
   let s = String(val ?? '');
-  // Neutralize Excel / WPS CSV formula injection (=, +, -, @, leading tab/CR) while preserving plain numbers
-  if (/^[\t\r]*[=+\-@]/.test(s) && !/^[+-]?\d+(?:\.\d+)?$/.test(s.trim())) {
+  // Neutralize Excel / WPS / LibreOffice CSV formula injection (=, +, -, @, |, leading control/whitespace/BOM)
+  // while preserving plain numeric literals
+  if (
+    /^(?:[\s\u0000-\u001F\uFEFF\u200B]*[=+\-@|]|[\t\r\n])/.test(s) &&
+    !/^[+-]?\d+(?:\.\d+)?$/.test(s.trim())
+  ) {
     s = `'${s}`;
   }
-  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  if (/[",;\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
 }
 

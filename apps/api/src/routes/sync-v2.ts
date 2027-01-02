@@ -16,6 +16,14 @@ import { checkRateLimit, clientIp } from '../middleware/rate-limit.js';
 import type { AppEnv } from '../types.js';
 
 const MAX_PUSH_HISTORY_ENTRIES = 5000;
+const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+const MAX_USER_QUESTIONS = 50_000;
+const MAX_USER_ENGLISH_PAPERS = 500;
+
+function clampClientTs(ts: number | null | undefined, now: number): number {
+    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts < 0) return now;
+    return Math.min(ts, now + MAX_CLOCK_SKEW_MS);
+}
 
 export function createSyncV2Router(): Hono<AppEnv> {
     const router = new Hono<AppEnv>();
@@ -56,8 +64,11 @@ export function createSyncV2Router(): Hono<AppEnv> {
                 }
             }
         }
-        const ip = clientIp(c.req.raw, { trustCfProxy: config.trustCfProxy });
-        const ua = c.req.header('user-agent') || 'unknown';
+        const ip = clientIp(c.req.raw, {
+            trustCfProxy: config.trustCfProxy,
+            socketIp: c.get('socketIp'),
+        });
+        const ua = (c.req.header('user-agent') || 'unknown').slice(0, 200);
         const now = Date.now();
 
         const txResult = rawDb.transaction(() => {
@@ -131,6 +142,23 @@ export function createSyncV2Router(): Hono<AppEnv> {
                         syncSeq -= 1;
                         results.push({ opId: m.opId, op: m.op, status: 'invalid' });
                         continue;
+                    }
+                    if (!existing) {
+                        const cntRow = rawDb
+                            .prepare(
+                                'SELECT COUNT(*) AS c FROM v2_questions WHERE user_id = ? AND purged = 0'
+                            )
+                            .get(authUser.id) as { c: number } | undefined;
+                        if ((cntRow?.c || 0) >= MAX_USER_QUESTIONS) {
+                            syncSeq -= 1;
+                            results.push({
+                                opId: m.opId,
+                                op: m.op,
+                                status: 'invalid',
+                                error: `单账号题库数量已达上限（${MAX_USER_QUESTIONS} 题）`,
+                            });
+                            continue;
+                        }
                     }
                     const safeMedia = sanitizeMediaListForStorage(norm.media);
 
@@ -387,8 +415,9 @@ export function createSyncV2Router(): Hono<AppEnv> {
                     for (const h of m.entries) {
                         if (h.t > maxEntryT) maxEntryT = h.t;
                     }
-                    if (typeof m.lastPracticeTime === 'number' && m.lastPracticeTime > maxEntryT) {
-                        maxEntryT = m.lastPracticeTime;
+                    if (typeof m.lastPracticeTime === 'number') {
+                        const clampedPt = clampClientTs(m.lastPracticeTime, now);
+                        if (clampedPt > maxEntryT) maxEntryT = clampedPt;
                     }
                     if (maxEntryT > 0) lastPracticeTime = maxEntryT;
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
@@ -504,33 +533,37 @@ export function createSyncV2Router(): Hono<AppEnv> {
                         | { starred: number; mistake_hidden: number; updated_at: number }
                         | undefined;
 
-                    const opUpdatedAt = m.updatedAt ?? now;
-                    if (!existingFlag || opUpdatedAt >= existingFlag.updated_at) {
-                        const nextStarred =
-                            typeof m.starred === 'boolean'
-                                ? m.starred
-                                    ? 1
-                                    : 0
-                                : (existingFlag?.starred ?? 0);
-                        const nextHidden =
-                            typeof m.mistakeHidden === 'boolean'
-                                ? m.mistakeHidden
-                                    ? 1
-                                    : 0
-                                : (existingFlag?.mistake_hidden ?? 0);
-
-                        rawDb
-                            .prepare(
-                                `INSERT INTO v2_question_flags (user_id, question_id, starred, mistake_hidden, updated_at, sync_seq)
-                                 VALUES (?, ?, ?, ?, ?, ?)
-                                 ON CONFLICT(user_id, question_id) DO UPDATE SET
-                                    starred = excluded.starred,
-                                    mistake_hidden = excluded.mistake_hidden,
-                                    updated_at = excluded.updated_at,
-                                    sync_seq = excluded.sync_seq`
-                            )
-                            .run(authUser.id, m.questionId, nextStarred, nextHidden, opUpdatedAt, seq);
+                    const opUpdatedAt = clampClientTs(m.updatedAt, now);
+                    if (existingFlag && opUpdatedAt < existingFlag.updated_at) {
+                        syncSeq -= 1;
+                        recordApplied.run(authUser.id, m.opId, now);
+                        results.push({ opId: m.opId, op: m.op, status: 'stale' });
+                        continue;
                     }
+                    const nextStarred =
+                        typeof m.starred === 'boolean'
+                            ? m.starred
+                                ? 1
+                                : 0
+                            : (existingFlag?.starred ?? 0);
+                    const nextHidden =
+                        typeof m.mistakeHidden === 'boolean'
+                            ? m.mistakeHidden
+                                ? 1
+                                : 0
+                            : (existingFlag?.mistake_hidden ?? 0);
+
+                    rawDb
+                        .prepare(
+                            `INSERT INTO v2_question_flags (user_id, question_id, starred, mistake_hidden, updated_at, sync_seq)
+                             VALUES (?, ?, ?, ?, ?, ?)
+                             ON CONFLICT(user_id, question_id) DO UPDATE SET
+                                starred = excluded.starred,
+                                mistake_hidden = excluded.mistake_hidden,
+                                updated_at = excluded.updated_at,
+                                sync_seq = excluded.sync_seq`
+                        )
+                        .run(authUser.id, m.questionId, nextStarred, nextHidden, opUpdatedAt, seq);
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
                 } else if (m.op === 'restore_hidden_mistakes') {
                     rawDb
@@ -543,17 +576,20 @@ export function createSyncV2Router(): Hono<AppEnv> {
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
                 } else if (m.op === 'update_meta') {
                     if (typeof m.bankName === 'string' && m.bankName.trim()) {
-                        bankName = m.bankName.trim();
+                        bankName = m.bankName.trim().slice(0, 200);
                     }
                     if (m.lastPracticeTime !== undefined) {
                         lastPracticeTime =
                             m.lastPracticeTime === null
                                 ? null
-                                : Math.max(lastPracticeTime ?? 0, m.lastPracticeTime);
+                                : Math.max(
+                                      lastPracticeTime ?? 0,
+                                      clampClientTs(m.lastPracticeTime, now)
+                                  );
                     }
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
                 } else if (m.op === 'upsert_english_progress') {
-                    const opUpdatedAt = m.updatedAt ?? now;
+                    const opUpdatedAt = clampClientTs(m.updatedAt, now);
                     const existingEng = rawDb
                         .prepare(
                             'SELECT graded, updated_at FROM v2_english_progress WHERE user_id = ? AND paper_id = ?'
@@ -561,29 +597,50 @@ export function createSyncV2Router(): Hono<AppEnv> {
                         .get(authUser.id, m.paperId) as
                         | { graded: number; updated_at: number }
                         | undefined;
-                    if (!existingEng || opUpdatedAt >= existingEng.updated_at) {
-                        rawDb
-                            .prepare(
-                                `INSERT INTO v2_english_progress
-                                    (user_id, paper_id, answers_json, graded, result_json, updated_at, sync_seq)
-                                 VALUES (?, ?, ?, ?, ?, ?, ?)
-                                 ON CONFLICT(user_id, paper_id) DO UPDATE SET
-                                    answers_json = excluded.answers_json,
-                                    graded = excluded.graded,
-                                    result_json = excluded.result_json,
-                                    updated_at = excluded.updated_at,
-                                    sync_seq = excluded.sync_seq`
-                            )
-                            .run(
-                                authUser.id,
-                                m.paperId,
-                                JSON.stringify(m.answers),
-                                m.graded ? 1 : 0,
-                                m.result ? JSON.stringify(m.result) : null,
-                                opUpdatedAt,
-                                seq
-                            );
+                    if (existingEng && opUpdatedAt < existingEng.updated_at) {
+                        syncSeq -= 1;
+                        recordApplied.run(authUser.id, m.opId, now);
+                        results.push({ opId: m.opId, op: m.op, status: 'stale' });
+                        continue;
                     }
+                    if (!existingEng) {
+                        const engCnt = rawDb
+                            .prepare(
+                                'SELECT COUNT(*) AS c FROM v2_english_progress WHERE user_id = ?'
+                            )
+                            .get(authUser.id) as { c: number } | undefined;
+                        if ((engCnt?.c || 0) >= MAX_USER_ENGLISH_PAPERS) {
+                            syncSeq -= 1;
+                            results.push({
+                                opId: m.opId,
+                                op: m.op,
+                                status: 'invalid',
+                                error: '英语真题进度条数已达上限',
+                            });
+                            continue;
+                        }
+                    }
+                    rawDb
+                        .prepare(
+                            `INSERT INTO v2_english_progress
+                                (user_id, paper_id, answers_json, graded, result_json, updated_at, sync_seq)
+                             VALUES (?, ?, ?, ?, ?, ?, ?)
+                             ON CONFLICT(user_id, paper_id) DO UPDATE SET
+                                answers_json = excluded.answers_json,
+                                graded = excluded.graded,
+                                result_json = excluded.result_json,
+                                updated_at = excluded.updated_at,
+                                sync_seq = excluded.sync_seq`
+                        )
+                        .run(
+                            authUser.id,
+                            m.paperId,
+                            JSON.stringify(m.answers),
+                            m.graded ? 1 : 0,
+                            m.result ? JSON.stringify(m.result) : null,
+                            opUpdatedAt,
+                            seq
+                        );
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
                 }
 
@@ -627,7 +684,7 @@ export function createSyncV2Router(): Hono<AppEnv> {
                     .run(authUser.id, cutoffMs);
                 rawDb
                     .prepare(
-                        "DELETE FROM sync_logs WHERE user_id = ? AND created_at < datetime('now', '-30 days')"
+                        "DELETE FROM sync_logs WHERE user_id = ? AND created_at < datetime('now', '-30 days') AND status NOT LIKE 'admin:%' AND status != 'security-alert'"
                     )
                     .run(authUser.id);
             }

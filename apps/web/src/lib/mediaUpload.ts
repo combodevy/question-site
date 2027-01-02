@@ -18,7 +18,13 @@ function loadImageDimensions(blob: Blob): Promise<{
     return Promise.resolve(null);
   }
   return new Promise((resolve) => {
-    const url = URL.createObjectURL(blob);
+    let url: string;
+    try {
+      url = URL.createObjectURL(blob);
+    } catch {
+      resolve(null);
+      return;
+    }
     const img = new Image();
     img.onload = () => {
       const w = img.naturalWidth || img.width;
@@ -57,11 +63,19 @@ function canvasToBlob(canvas: HTMLCanvasElement, mime: string, quality: number):
  * Lightly resizes/compresses large raster images to WebP (with JPEG fallback) before uploading.
  * Preserves GIF animations and small crisp PNG/JPEG/WebP diagrams when already compact.
  */
+const MAX_RAW_INPUT_IMAGE_BYTES = 25 * 1024 * 1024;
+
 export async function compressImageForUpload(
   blob: Blob,
   opts?: { maxDim?: number; quality?: number },
 ): Promise<Blob> {
   const mime = (blob.type || '').toLowerCase();
+  if (mime === 'image/svg+xml' || mime.includes('svg')) {
+    throw new Error('不支持直接上传 SVG 矢量图，请先光栅化为 PNG 后上传');
+  }
+  if (blob.size > MAX_RAW_INPUT_IMAGE_BYTES) {
+    throw new Error('原始图片超过 25MB 上限，请先压缩后再上传');
+  }
   if (mime === 'image/gif') {
     if (blob.size > MAX_UPLOAD_IMAGE_BYTES) {
       throw new Error('GIF 图片超过 5MB 上限，请先压缩后再上传');
@@ -285,43 +299,123 @@ export async function uploadMediaBatch(
   return result;
 }
 
-const SVG_FORBIDDEN_TAGS = new Set([
-  'script',
-  'foreignobject',
-  'iframe',
-  'object',
-  'embed',
-  'audio',
-  'video',
-  'link',
-  'meta',
-  'base',
-  'handler',
-  'listener',
-  'a',
-  'image',
-  'feimage',
-  'animate',
-  'animatetransform',
-  'animatemotion',
-  'set',
-  'discard',
-  'mpath',
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SVG_ALLOWED_TAGS = new Set([
+  'svg',
+  'g',
+  'defs',
+  'path',
+  'rect',
+  'circle',
+  'ellipse',
+  'line',
+  'polyline',
+  'polygon',
+  'text',
+  'tspan',
+  'lineargradient',
+  'radialgradient',
+  'stop',
+  'clippath',
+  'mask',
+  'marker',
+  'title',
+  'desc',
+]);
+const SVG_ALLOWED_ATTRS = new Set([
+  'id',
+  'xmlns',
+  'viewbox',
+  'width',
+  'height',
+  'preserveaspectratio',
+  'x',
+  'y',
+  'x1',
+  'y1',
+  'x2',
+  'y2',
+  'cx',
+  'cy',
+  'r',
+  'rx',
+  'ry',
+  'd',
+  'points',
+  'dx',
+  'dy',
+  'offset',
+  'stop-color',
+  'stop-opacity',
+  'gradientunits',
+  'gradienttransform',
+  'spreadmethod',
+  'fx',
+  'fy',
+  'clippathunits',
+  'maskunits',
+  'markerwidth',
+  'markerheight',
+  'refx',
+  'refy',
+  'orient',
+  'markerunits',
+  'fill',
+  'fill-opacity',
+  'fill-rule',
+  'stroke',
+  'stroke-width',
+  'stroke-linecap',
+  'stroke-linejoin',
+  'stroke-miterlimit',
+  'stroke-dasharray',
+  'stroke-dashoffset',
+  'stroke-opacity',
+  'opacity',
+  'color',
+  'transform',
+  'font-family',
+  'font-size',
+  'font-weight',
+  'font-style',
+  'text-anchor',
+  'dominant-baseline',
+  'alignment-baseline',
+  'letter-spacing',
+  'word-spacing',
+  'text-decoration',
+  'paint-order',
+  'vector-effect',
+  'clip-path',
+  'mask',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
+  'clip-rule',
+  'display',
+  'visibility',
+  'shape-rendering',
+]);
+const SVG_URL_REF_ATTRS = new Set([
+  'fill',
+  'stroke',
+  'clip-path',
+  'mask',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
 ]);
 const MAX_SVG_ELEMENTS = 2000;
 const MAX_SVG_DEPTH = 32;
-const MAX_SVG_USE_ELEMENTS = 20;
 
-function sanitizeSvgCssText(rawCss: string): string {
-  // Strip CSS backslash escapes, @import, legacy script expressions, and external url(...)
-  return rawCss
-    .replace(/\\[0-9a-fA-F]{1,6}\s?/g, '')
-    .replace(/@import[^;]*;?/gi, '')
-    .replace(/expression\s*\([^)]*\)/gi, '')
-    .replace(/behavior\s*:[^;"]*;?/gi, '')
-    .replace(/-moz-binding\s*:[^;"]*;?/gi, '')
-    .replace(/javascript\s*:/gi, '')
-    .replace(/url\s*\(\s*(['"]?)(?!#[\w-]+)\s*[^)]*\1\s*\)/gi, 'none');
+function getProtoProp<T>(proto: object | undefined, key: string, target: unknown, fallback: T): T {
+  try {
+    const desc = proto ? Object.getOwnPropertyDescriptor(proto, key) : undefined;
+    if (desc?.get) return desc.get.call(target) as T;
+  } catch {
+    // ignore
+  }
+  return fallback;
 }
 
 function parseSvgNumericAttr(raw: string | null): number | null {
@@ -333,17 +427,17 @@ function parseSvgNumericAttr(raw: string | null): number | null {
 }
 
 /**
- * Strictly sanitizes an SVG markup string before client-side rasterization to PNG.
- * Removes scripts, SMIL animations, external image/use refs, event handlers, XXE/DOCTYPE,
- * foreignObject, and any external URLs (SSRF/XSS/DoS guard).
+ * Strictly sanitizes an SVG markup string via a static element + attribute allowlist before
+ * client-side rasterization to PNG. Drops non-SVG namespaces, prefixed tags, `<use>`, `<style>`,
+ * scripts, SMIL animations, foreignObject, event handlers, and all external URLs.
  */
 export function sanitizeSvgForRaster(
   rawSvg: string,
 ): { svg: string; width: number; height: number } | null {
   const src = String(rawSvg ?? '').trim();
   if (!src || src.length > 512 * 1024 || !/<svg[\s>]/i.test(src)) return null;
-  // Block XML entity expansion (Billion Laughs), external DTDs, and xml-stylesheet PIs
-  if (/<!(?:DOCTYPE|ENTITY)\b|<\?xml-stylesheet\b/i.test(src)) return null;
+  // Block XML entity expansion (Billion Laughs), external DTDs, and processing instructions
+  if (/<!(?:DOCTYPE|ENTITY)\b|<\?(?!xml\s+version\b)/i.test(src)) return null;
   if (typeof DOMParser === 'undefined') return null;
 
   let doc: Document;
@@ -354,83 +448,109 @@ export function sanitizeSvgForRaster(
   }
   if (doc.querySelector('parsererror')) return null;
   const root = doc.documentElement;
-  if (!root || root.tagName.toLowerCase() !== 'svg') return null;
+  if (!root) return null;
 
-  const sanitizeElementAttrs = (el: Element) => {
-    for (const attr of Array.from(el.attributes)) {
-      const name = attr.name.toLowerCase();
+  const elemProto = typeof Element !== 'undefined' ? Element.prototype : undefined;
+  const nodeProto = typeof Node !== 'undefined' ? Node.prototype : undefined;
+
+  const getLocalName = (el: Element): string =>
+    String(getProtoProp(elemProto, 'localName', el, el.localName || el.tagName)).toLowerCase();
+  const getNamespaceUri = (el: Element): string | null =>
+    getProtoProp<string | null>(elemProto, 'namespaceURI', el, el.namespaceURI);
+  const getPrefix = (el: Element): string | null =>
+    getProtoProp<string | null>(elemProto, 'prefix', el, el.prefix);
+  const getAttributes = (el: Element): Attr[] => {
+    const map = getProtoProp<NamedNodeMap | null>(elemProto, 'attributes', el, el.attributes);
+    return map ? Array.from(map) : [];
+  };
+  const getChildNodes = (node: Node): Node[] => {
+    const list = getProtoProp<NodeList | null>(nodeProto, 'childNodes', node, node.childNodes);
+    return list ? Array.from(list) : [];
+  };
+
+  if (getLocalName(root) !== 'svg' || getPrefix(root) !== null) return null;
+  const rootNs = getNamespaceUri(root);
+  if (rootNs && rootNs !== SVG_NS) return null;
+
+  const sanitizeElementAttrs = (el: Element, isRoot: boolean) => {
+    for (const attr of getAttributes(el)) {
+      const rawName = attr.name;
+      const lower = rawName.toLowerCase();
       const val = attr.value.trim();
-      if (name.startsWith('on')) {
-        el.removeAttribute(attr.name);
-        continue;
-      }
-      if (name === 'href' || name === 'xlink:href' || name.endsWith(':href')) {
-        if (!/^#[\w-]+$/.test(val)) {
-          el.removeAttribute(attr.name);
+
+      if (lower === 'xmlns') {
+        if (!isRoot || val !== SVG_NS) {
+          Element.prototype.removeAttribute.call(el, rawName);
         }
         continue;
       }
-      if (name === 'style') {
-        const cleanedStyle = sanitizeSvgCssText(val);
-        if (cleanedStyle !== val) {
-          if (cleanedStyle.trim()) el.setAttribute(attr.name, cleanedStyle);
-          else el.removeAttribute(attr.name);
-        }
+      if (lower.includes(':') || !SVG_ALLOWED_ATTRS.has(lower)) {
+        Element.prototype.removeAttribute.call(el, rawName);
         continue;
       }
-      if (
-        /(?:javascript\s*:|vbscript\s*:|data\s*:|expression\s*\()/i.test(val) ||
-        /url\s*\(\s*(['"]?)(?!#[\w-]+)/i.test(val)
-      ) {
-        el.removeAttribute(attr.name);
+      if (val.length > 16_384 || /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(val)) {
+        Element.prototype.removeAttribute.call(el, rawName);
+        continue;
+      }
+      if (/(?:javascript\s*:|vbscript\s*:|data\s*:|expression\s*\()/i.test(val)) {
+        Element.prototype.removeAttribute.call(el, rawName);
+        continue;
+      }
+      if (/url\s*\(/i.test(val)) {
+        if (!SVG_URL_REF_ATTRS.has(lower) || !/^url\(\s*#[\w-]+\s*\)$/i.test(val)) {
+          Element.prototype.removeAttribute.call(el, rawName);
+        }
       }
     }
   };
 
   let elementCount = 0;
-  let useCount = 0;
   let exceededLimits = false;
 
-  const walk = (el: Element, depth: number, insideDefs: boolean) => {
+  const walk = (el: Element, depth: number) => {
     if (exceededLimits) return;
     if (depth > MAX_SVG_DEPTH) {
       el.remove();
       return;
     }
-    for (const child of Array.from(el.children)) {
+    for (const node of getChildNodes(el)) {
+      const nodeType = getProtoProp<number>(nodeProto, 'nodeType', node, node.nodeType);
+      if (nodeType === 3) continue; // Text node
+      if (nodeType !== 1) {
+        // Remove comments, CDATA, processing instructions, etc.
+        if (node.parentNode) Node.prototype.removeChild.call(node.parentNode, node);
+        continue;
+      }
+      const child = node as Element;
       elementCount += 1;
       if (elementCount > MAX_SVG_ELEMENTS) {
         exceededLimits = true;
         return;
       }
-      const tag = child.tagName.toLowerCase();
-      if (SVG_FORBIDDEN_TAGS.has(tag)) {
+      const tag = getLocalName(child);
+      const ns = getNamespaceUri(child);
+      const prefix = getPrefix(child);
+      if (
+        prefix !== null ||
+        (ns && ns !== SVG_NS) ||
+        tag === 'svg' ||
+        !SVG_ALLOWED_TAGS.has(tag)
+      ) {
         child.remove();
         continue;
       }
-      if (tag === 'use') {
-        useCount += 1;
-        // Block nested <use> inside <defs> (Billion Laughs SVG amplification) and cap total <use>
-        if (insideDefs || useCount > MAX_SVG_USE_ELEMENTS) {
-          child.remove();
-          continue;
-        }
-      }
-      if (tag === 'style') {
-        child.textContent = sanitizeSvgCssText(child.textContent || '');
-      }
-      sanitizeElementAttrs(child);
-      walk(child, depth + 1, insideDefs || tag === 'defs');
+      sanitizeElementAttrs(child, false);
+      walk(child, depth + 1);
     }
   };
 
-  sanitizeElementAttrs(root);
-  walk(root, 0, false);
+  sanitizeElementAttrs(root, true);
+  walk(root, 0);
   if (exceededLimits) return null;
 
-  let width = parseSvgNumericAttr(root.getAttribute('width'));
-  let height = parseSvgNumericAttr(root.getAttribute('height'));
-  const vb = root.getAttribute('viewBox');
+  let width = parseSvgNumericAttr(Element.prototype.getAttribute.call(root, 'width'));
+  let height = parseSvgNumericAttr(Element.prototype.getAttribute.call(root, 'height'));
+  const vb = Element.prototype.getAttribute.call(root, 'viewBox');
   if ((!width || !height) && vb) {
     const parts = vb
       .trim()
@@ -459,14 +579,14 @@ export function sanitizeSvgForRaster(
   const outW = Math.max(64, Math.round(width * scale));
   const outH = Math.max(64, Math.round(height * scale));
 
-  if (!root.getAttribute('xmlns')) {
-    root.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  if (!Element.prototype.getAttribute.call(root, 'xmlns')) {
+    Element.prototype.setAttribute.call(root, 'xmlns', SVG_NS);
   }
   if (!vb) {
-    root.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    Element.prototype.setAttribute.call(root, 'viewBox', `0 0 ${width} ${height}`);
   }
-  root.setAttribute('width', String(outW));
-  root.setAttribute('height', String(outH));
+  Element.prototype.setAttribute.call(root, 'width', String(outW));
+  Element.prototype.setAttribute.call(root, 'height', String(outH));
 
   let serialized = '';
   if (typeof XMLSerializer !== 'undefined') {
@@ -479,12 +599,13 @@ export function sanitizeSvgForRaster(
 }
 
 export function decodeSvgDataUrl(dataUrl: string): string | null {
-  const m = String(dataUrl ?? '')
-    .trim()
-    .match(/^data:image\/svg\+xml((?:;[^,]*)*),(.*)$/i);
-  if (!m) return null;
-  const params = (m[1] || '').toLowerCase();
-  const payload = m[2] || '';
+  const s = String(dataUrl ?? '').trim();
+  if (!/^data:image\/svg\+xml/i.test(s)) return null;
+  const commaIdx = s.indexOf(',');
+  if (commaIdx < 0) return null;
+  const params = s.slice('data:image/svg+xml'.length, commaIdx).toLowerCase();
+  if (params && !params.startsWith(';')) return null;
+  const payload = s.slice(commaIdx + 1);
   try {
     if (params.includes(';base64')) {
       const bin = atob(payload.replace(/\s+/g, ''));

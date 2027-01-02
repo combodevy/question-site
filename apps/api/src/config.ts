@@ -1,11 +1,14 @@
 import { z } from 'zod';
 
-const DEFAULT_ORIGINS = [
+const PROD_DEFAULT_ORIGINS = [
     'https://quiz.devy.cc.cd',
     'https://quiz.combodevy.cv',
     'https://question-site-front.pages.dev',
     'https://question-site-mirror.pages.dev',
     'https://question-site-mirror2.pages.dev',
+];
+
+const DEV_LOCAL_ORIGINS = [
     'http://localhost:8788',
     'http://127.0.0.1:8788',
 ];
@@ -55,7 +58,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         throw new Error(`Invalid server configuration: ${msg}`);
     }
     const v = parsed.data;
-    const isProduction = v.NODE_ENV === 'production';
+    const envLower = v.NODE_ENV.trim().toLowerCase();
+    const isProduction = envLower !== 'development' && envLower !== 'test';
     if (isProduction) {
         if (v.JWT_SECRET.length < 32) {
             throw new Error(
@@ -79,6 +83,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         .map((s) => s.trim())
         .filter(Boolean);
 
+    const baseOrigins = isProduction
+        ? PROD_DEFAULT_ORIGINS
+        : [...PROD_DEFAULT_ORIGINS, ...DEV_LOCAL_ORIGINS];
+
     return {
         jwtSecret: v.JWT_SECRET,
         dbPath: v.DB_PATH,
@@ -86,7 +94,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         port: v.PORT,
         host: v.HOST,
         adminUsernames: adminUsernames.length > 0 ? adminUsernames : ['admin'],
-        allowedOrigins: [...new Set([...DEFAULT_ORIGINS, ...extraOrigins])],
+        allowedOrigins: [...new Set([...baseOrigins, ...extraOrigins])],
         isProduction,
         trustCfProxy: v.TRUST_CF_PROXY === '1' || v.TRUST_CF_PROXY?.toLowerCase() === 'true',
     };

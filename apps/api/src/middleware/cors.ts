@@ -13,7 +13,7 @@ export function isOriginAllowed(origin: string, config: AppConfig): boolean {
     if (config.allowedOrigins.includes(origin)) return true;
     try {
         const u = new URL(origin);
-        if (u.protocol !== 'https:') return false;
+        if (u.protocol !== 'https:' || u.origin !== origin || u.port !== '') return false;
         const host = u.hostname.toLowerCase();
         for (const suffix of ALLOWED_ORIGIN_SUFFIXES) {
             if (host.endsWith(suffix)) {
@@ -30,14 +30,7 @@ export function isOriginAllowed(origin: string, config: AppConfig): boolean {
 const STATE_CHANGING_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 
 function isSensitiveApiPath(pathname: string): boolean {
-    return (
-        pathname.startsWith('/api/auth/') ||
-        pathname.startsWith('/api/admin/') ||
-        pathname.startsWith('/api/sync/') ||
-        pathname.startsWith('/api/lab/') ||
-        pathname === '/api/user-backups' ||
-        pathname === '/api/sync-logs'
-    );
+    return pathname.startsWith('/api/');
 }
 
 export function securityAndCorsMiddleware(): MiddlewareHandler<AppEnv> {
@@ -53,7 +46,7 @@ export function securityAndCorsMiddleware(): MiddlewareHandler<AppEnv> {
         );
         c.header('Access-Control-Expose-Headers', 'ETag');
         c.header('Access-Control-Max-Age', '86400');
-        c.header('Vary', 'Origin');
+        c.header('Vary', 'Origin, Sec-Fetch-Site');
         c.header('X-Content-Type-Options', 'nosniff');
         c.header('Referrer-Policy', 'no-referrer');
         c.header('X-Frame-Options', 'DENY');
@@ -80,16 +73,16 @@ export function securityAndCorsMiddleware(): MiddlewareHandler<AppEnv> {
             return c.body(null, 204);
         }
 
-        // Active Cross-Origin / Cross-Site CSRF Defense for all state-changing endpoints:
-        // Blocks untrusted Origin headers (including compromised sibling subdomains) and
-        // unwhitelisted cross-site browser fetches before hitting auth/sync/admin handlers.
+        // Active Cross-Origin / Same-Site Sibling Subdomain CSRF Defense for all state-changing endpoints:
+        // Blocks untrusted Origin headers AND both cross-site & sibling same-site Fetch Metadata
+        // unless Origin is explicitly on the allowlist.
         if (STATE_CHANGING_METHODS.has(c.req.method)) {
             if (requestOrigin && !originAllowed) {
                 return c.json({ error: 'Forbidden: Untrusted Origin' }, 403);
             }
             const fetchSite = (c.req.header('sec-fetch-site') || '').trim().toLowerCase();
-            if (fetchSite === 'cross-site' && !originAllowed) {
-                return c.json({ error: 'Forbidden: Cross-site request blocked' }, 403);
+            if ((fetchSite === 'cross-site' || fetchSite === 'same-site') && !originAllowed) {
+                return c.json({ error: 'Forbidden: Cross-site or untrusted same-site request blocked' }, 403);
             }
         }
 

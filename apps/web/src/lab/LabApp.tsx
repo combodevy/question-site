@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useLabAuthStore } from '@/lab/useLabAuthStore';
 import { useLabQuizStore } from '@/lab/useLabQuizStore';
 import { useLiveLabData, useLabStats } from '@/lab/hooks';
-import { syncApi } from '@/lib/api';
+import { getStoredToken, syncApi } from '@/lib/api';
 import { naturalCompare } from '@/lib/text';
 import type { QuestionStudyMeta } from '@/lib/exportBank';
 import { ToastHost } from '@/components/ui/ToastHost';
@@ -155,9 +155,14 @@ class LabErrorBoundary extends React.Component<
     return { error };
   }
   componentDidCatch(error: Error, info: React.ErrorInfo) {
+    if (!getStoredToken()) return;
+    const scrub = (s: string) =>
+      s
+        .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+        .replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[JWT_REDACTED]');
     void syncApi.reportClientError(
-      error.message,
-      `${error.stack || ''}\n${info.componentStack || ''}`,
+      scrub(error.message || 'Lab render error'),
+      scrub(`${error.stack || ''}\n${info.componentStack || ''}`),
       `/lab.html${window.location.hash || ''}`,
     );
   }

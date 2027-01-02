@@ -15,5 +15,6 @@ export interface AppEnv {
         rawDb: Database.Database;
         db: DrizzleDb;
         authUser: AuthUser;
+        socketIp?: string;
     };
 }

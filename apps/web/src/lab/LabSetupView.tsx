@@ -183,15 +183,19 @@ export const LabSetupView: React.FC<LabSetupViewProps> = ({ data, stats }) => {
   };
 
   const updateStrategySetting = <K extends keyof LabSettings>(key: K, val: LabSettings[K]) => {
+    const expectedUid = user?.id;
     setSettings((prev) => {
       const next: LabSettings = { ...prev, [key]: val };
-      pendingSettingsWritesRef.current += 1;
-      void getLabSyncEngine()
-        ?.updateSettings(next)
-        .catch(() => undefined)
-        .finally(() => {
-          pendingSettingsWritesRef.current = Math.max(0, pendingSettingsWritesRef.current - 1);
-        });
+      const engine = getLabSyncEngine();
+      if (engine && expectedUid && engine.userId === expectedUid) {
+        pendingSettingsWritesRef.current += 1;
+        void engine
+          .updateSettings(next)
+          .catch(() => undefined)
+          .finally(() => {
+            pendingSettingsWritesRef.current = Math.max(0, pendingSettingsWritesRef.current - 1);
+          });
+      }
       return next;
     });
   };

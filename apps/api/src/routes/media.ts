@@ -4,7 +4,7 @@ import path from 'node:path';
 import { Hono } from 'hono';
 import { readStreamWithLimit } from '../lib/crypto.js';
 import { requireAuth } from '../middleware/auth.js';
-import { checkRateLimit } from '../middleware/rate-limit.js';
+import { checkRateLimit, clientIp, rateLimitIpKey } from '../middleware/rate-limit.js';
 import type { AppEnv } from '../types.js';
 
 export const MAX_MEDIA_BYTES = 5 * 1024 * 1024; // 5 MB per image
@@ -76,11 +76,16 @@ export function detectImageFormat(bytes: Uint8Array): DetectedImageFormat | null
 
 const MAX_IMAGE_DIM_PX = 16384;
 const MAX_IMAGE_TOTAL_PIXELS = 40_000_000;
+const MAX_CONCURRENT_UPLOADS_PER_USER = 4;
+const MAX_CONCURRENT_UPLOADS_GLOBAL = 20;
+
+let globalUploadsInFlight = 0;
+const userUploadsInFlight = new Map<string, number>();
 
 /**
- * Inspects binary image headers (PNG IHDR, GIF LSD, JPEG SOF, WebP VP8/VP8L/VP8X)
- * to block pixel-flood / decompression-bomb images (e.g. 65535x65535 10KB bombs).
- * Returns null if valid or header dimensions are omitted (minimal test fixtures).
+ * Strictly inspects binary image headers (PNG IHDR, GIF LSD, JPEG SOF with ITU-T T.81 0xFF fill-byte
+ * skipping, and WebP VP8/VP8L/VP8X with sync-code validation) to block pixel-flood / decompression-bomb
+ * images and truncated/polyglot files. Fails CLOSED if valid dimensions cannot be determined.
  */
 export function validateImageDimensions(
     bytes: Uint8Array,
@@ -91,7 +96,6 @@ export function validateImageDimensions(
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
     if (fmt.ext === 'png' && bytes.byteLength >= 24) {
-        // Check IHDR chunk signature at bytes 12..15
         if (
             bytes[12] === 0x49 &&
             bytes[13] === 0x48 &&
@@ -106,17 +110,37 @@ export function validateImageDimensions(
         height = view.getUint16(8, true);
     } else if (fmt.ext === 'jpg' && bytes.byteLength >= 12) {
         let offset = 2;
-        while (offset + 8 < bytes.byteLength) {
+        while (offset + 1 < bytes.byteLength) {
+            // Find next 0xFF marker prefix
             if (bytes[offset] !== 0xff) {
                 offset += 1;
                 continue;
             }
-            const marker = bytes[offset + 1];
-            offset += 2;
-            if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+            // Skip any number of ITU-T T.81 0xFF fill bytes before the marker byte
+            while (offset < bytes.byteLength && bytes[offset] === 0xff) {
+                offset += 1;
+            }
+            if (offset >= bytes.byteLength) break;
+            const marker = bytes[offset];
+            offset += 1;
+
+            // Byte stuffing (0x00), TEM (0x01), SOI/EOI/RSTn have no length field
+            if (
+                marker === 0x00 ||
+                marker === 0x01 ||
+                marker === 0xd8 ||
+                marker === 0xd9 ||
+                (marker >= 0xd0 && marker <= 0xd7)
+            ) {
+                continue;
+            }
+            // SOS reached before any SOF -> malformed JPEG
+            if (marker === 0xda) break;
+
             if (offset + 2 > bytes.byteLength) break;
             const segLen = (bytes[offset] << 8) | bytes[offset + 1];
             if (segLen < 2 || offset + segLen > bytes.byteLength) break;
+
             if (
                 (marker >= 0xc0 && marker <= 0xc3) ||
                 (marker >= 0xc5 && marker <= 0xc7) ||
@@ -131,31 +155,40 @@ export function validateImageDimensions(
             }
             offset += segLen;
         }
-    } else if (fmt.ext === 'webp' && bytes.byteLength >= 30) {
+    } else if (fmt.ext === 'webp' && bytes.byteLength >= 25) {
         const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
-        if (chunk === 'VP8X') {
+        if (chunk === 'VP8X' && bytes.byteLength >= 30) {
             width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
             height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
-        } else if (chunk === 'VP8 ') {
-            width = view.getUint16(26, true) & 0x3fff;
-            height = view.getUint16(28, true) & 0x3fff;
-        } else if (chunk === 'VP8L' && bytes.byteLength >= 25) {
+        } else if (chunk === 'VP8 ' && bytes.byteLength >= 30) {
+            // Require keyframe bit (bit 0 == 0) and VP8 start code 0x9D 0x01 0x2A
+            if (
+                (bytes[20] & 1) === 0 &&
+                bytes[23] === 0x9d &&
+                bytes[24] === 0x01 &&
+                bytes[25] === 0x2a
+            ) {
+                width = view.getUint16(26, true) & 0x3fff;
+                height = view.getUint16(28, true) & 0x3fff;
+            }
+        } else if (chunk === 'VP8L' && bytes.byteLength >= 25 && bytes[20] === 0x2f) {
             const bits = view.getUint32(21, true);
             width = (bits & 0x3fff) + 1;
             height = ((bits >> 14) & 0x3fff) + 1;
         }
     }
 
-    if (width !== null && height !== null) {
-        if (
-            width <= 0 ||
-            height <= 0 ||
-            width > MAX_IMAGE_DIM_PX ||
-            height > MAX_IMAGE_DIM_PX ||
-            width * height > MAX_IMAGE_TOTAL_PIXELS
-        ) {
-            return `图片分辨率超出安全限制（${width}x${height}，最大 ${MAX_IMAGE_DIM_PX}px 且总像素不超过 4000 万）`;
-        }
+    if (width === null || height === null) {
+        return '图片头部不完整或格式损坏，无法解析有效尺寸';
+    }
+    if (
+        width <= 0 ||
+        height <= 0 ||
+        width > MAX_IMAGE_DIM_PX ||
+        height > MAX_IMAGE_DIM_PX ||
+        width * height > MAX_IMAGE_TOTAL_PIXELS
+    ) {
+        return `图片分辨率超出安全限制（${width}x${height}，最大 ${MAX_IMAGE_DIM_PX}px 且总像素不超过 4000 万）`;
     }
     return null;
 }
@@ -221,6 +254,17 @@ export function createMediaRouter(): Hono<AppEnv> {
             );
         }
 
+        const curUserInFlight = userUploadsInFlight.get(authUser.id) || 0;
+        if (
+            curUserInFlight >= MAX_CONCURRENT_UPLOADS_PER_USER ||
+            globalUploadsInFlight >= MAX_CONCURRENT_UPLOADS_GLOBAL
+        ) {
+            return c.json({ error: '当前图片上传并发较高，请稍后重试' }, 429);
+        }
+        globalUploadsInFlight += 1;
+        userUploadsInFlight.set(authUser.id, curUserInFlight + 1);
+
+        try {
         const clHeader = c.req.header('content-length');
         if (clHeader) {
             const cl = Number(clHeader);
@@ -244,11 +288,18 @@ export function createMediaRouter(): Hono<AppEnv> {
             if (!limitedBytes) {
                 return c.json({ error: '图片体积超过 5MB 上限' }, 413);
             }
-            const boundedResp = new Response(new Uint8Array(limitedBytes), {
-                headers: {
-                    'content-type': c.req.header('content-type') || '',
-                },
-            });
+            const boundedResp = new Response(
+                Buffer.from(
+                    limitedBytes.buffer,
+                    limitedBytes.byteOffset,
+                    limitedBytes.byteLength
+                ) as unknown as BodyInit,
+                {
+                    headers: {
+                        'content-type': c.req.header('content-type') || '',
+                    },
+                }
+            );
             form = await boundedResp.formData();
         } catch {
             return c.json({ error: '请使用 multipart/form-data 上传图片文件' }, 400);
@@ -365,6 +416,12 @@ export function createMediaRouter(): Hono<AppEnv> {
             console.error('[Media Upload Error]', err);
             return c.json({ error: '图片保存失败，请稍后重试' }, 500);
         }
+        } finally {
+            globalUploadsInFlight = Math.max(0, globalUploadsInFlight - 1);
+            const left = (userUploadsInFlight.get(authUser.id) || 1) - 1;
+            if (left <= 0) userUploadsInFlight.delete(authUser.id);
+            else userUploadsInFlight.set(authUser.id, left);
+        }
     });
 
     return router;
@@ -378,13 +435,21 @@ export function createMediaStaticFallbackRouter(): Hono<AppEnv> {
     const router = new Hono<AppEnv>();
 
     router.get('/u/:bucket/:filename', (c) => {
+        const config = c.get('config');
+        const ip = clientIp(c.req.raw, {
+            trustCfProxy: config.trustCfProxy,
+            socketIp: c.get('socketIp'),
+        });
+        if (!checkRateLimit('media-get:' + rateLimitIpKey(ip), 600, 60 * 1000).ok) {
+            return c.json({ error: 'Too Many Requests' }, 429);
+        }
+
         const bucket = c.req.param('bucket');
         const filename = c.req.param('filename');
         if (!SAFE_BUCKET_RE.test(bucket) || !SAFE_FILENAME_RE.test(filename)) {
             return c.json({ error: 'Not Found' }, 404);
         }
 
-        const config = c.get('config');
         const userRoot = path.resolve(config.mediaDir, 'u');
         const targetPath = path.resolve(userRoot, bucket, filename);
         if (!targetPath.startsWith(userRoot + path.sep)) {
@@ -392,9 +457,14 @@ export function createMediaStaticFallbackRouter(): Hono<AppEnv> {
         }
 
         try {
-            const st = fs.statSync(targetPath);
-            if (!st.isFile()) return c.json({ error: 'Not Found' }, 404);
-            const data = fs.readFileSync(targetPath);
+            const lst = fs.lstatSync(targetPath);
+            if (!lst.isFile() || lst.isSymbolicLink()) return c.json({ error: 'Not Found' }, 404);
+            const realRoot = fs.realpathSync(userRoot);
+            const realTarget = fs.realpathSync(targetPath);
+            if (!realTarget.startsWith(realRoot + path.sep)) {
+                return c.json({ error: 'Not Found' }, 404);
+            }
+            const data = fs.readFileSync(realTarget);
             const ext = path.extname(filename).toLowerCase();
             return new Response(data, {
                 status: 200,

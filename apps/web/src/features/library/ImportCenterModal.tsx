@@ -30,7 +30,7 @@ import {
   type JsonSyntaxDiag,
   type SanitizeStats,
 } from '@/lib/parsers';
-import { uploadMediaBatch, uploadMediaImage } from '@/lib/mediaUpload';
+import { rasterizeSvgToPngBlob, uploadMediaBatch, uploadMediaImage } from '@/lib/mediaUpload';
 import {
   allocateNextMediaKey,
   getUnreferencedMedia,
@@ -266,8 +266,15 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     setPreviewRevision(revisionForPreview);
   };
 
-  const isImageFile = (f: File) =>
-    f.type.startsWith('image/') || /\.(?:png|jpe?g|webp|gif)$/i.test(f.name);
+  const RASTER_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+  const isImageFile = (f: File) => {
+    const mime = (f.type || '').toLowerCase();
+    return (
+      RASTER_IMAGE_MIMES.has(mime) ||
+      mime === 'image/svg+xml' ||
+      /\.(?:png|jpe?g|webp|gif|svg)$/i.test(f.name)
+    );
+  };
 
   const uploadImagesToServer = async (imageFiles: File[]): Promise<Array<{ name: string; url: string }>> => {
     if (!imageFiles.length) return sessionUploadedImages;
@@ -275,11 +282,28 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
     const seq = parseSeqRef.current;
     setBusy(true);
     try {
-      const items = imageFiles.map((f, idx) => ({
-        id: `${idx}:${f.name}`,
-        blob: f,
-        filename: f.name,
-      }));
+      const items: Array<{ id: string; blob: Blob; filename: string; origName: string }> = [];
+      for (let idx = 0; idx < imageFiles.length; idx += 1) {
+        const f = imageFiles[idx];
+        const mime = (f.type || '').toLowerCase();
+        if (mime === 'image/svg+xml' || f.name.toLowerCase().endsWith('.svg')) {
+          const svgText = await f.text();
+          const raster = await rasterizeSvgToPngBlob(svgText);
+          if (!raster) continue;
+          items.push({
+            id: `${idx}:${f.name}`,
+            blob: raster.blob,
+            filename: f.name.replace(/\.svg$/i, '.png'),
+            origName: f.name,
+          });
+        } else {
+          items.push({ id: `${idx}:${f.name}`, blob: f, filename: f.name, origName: f.name });
+        }
+      }
+      if (!items.length) {
+        pushToast(bi('未找到有效的可上传图片文件', 'No valid uploadable image files found'), 'warning');
+        return sessionUploadedImages;
+      }
       const urlMap = await uploadMediaBatch(items, {
         concurrency: 4,
         expectedUserId: engine?.userId,
@@ -287,13 +311,12 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
       });
       if (seq !== parseSeqRef.current) return sessionUploadedImages;
       const merged = [...sessionUploadedImages];
-      for (let i = 0; i < imageFiles.length; i += 1) {
-        const f = imageFiles[i];
-        const url = urlMap.get(`${i}:${f.name}`);
+      for (const item of items) {
+        const url = urlMap.get(item.id);
         if (!url) continue;
-        const idx = merged.findIndex((x) => x.name.toLowerCase() === f.name.toLowerCase());
-        if (idx >= 0) merged[idx] = { name: f.name, url };
-        else merged.push({ name: f.name, url });
+        const idx = merged.findIndex((x) => x.name.toLowerCase() === item.origName.toLowerCase());
+        if (idx >= 0) merged[idx] = { name: item.origName, url };
+        else merged.push({ name: item.origName, url });
       }
       setSessionUploadedImages(merged);
       pushToast(
@@ -729,7 +752,7 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
             if (!items) return;
             const pastedImgs: File[] = [];
             for (let i = 0; i < items.length; i += 1) {
-              if (items[i].kind === 'file' && items[i].type.startsWith('image/')) {
+              if (items[i].kind === 'file' && RASTER_IMAGE_MIMES.has(items[i].type.toLowerCase())) {
                 const f = items[i].getAsFile();
                 if (f && f.size > 0) pastedImgs.push(f);
               }

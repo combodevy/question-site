@@ -1,5 +1,5 @@
 import { pinyin } from 'pinyin-pro';
-import type { MediaItem } from '@qs/shared';
+import { isSafePublicHttpsUrl, type MediaItem } from '@qs/shared';
 
 const ZH_DIGIT_MAP: Record<string, number> = {
   零: 0,
@@ -94,29 +94,32 @@ export function editDistance(a: string, b: string, cutoff = Infinity): number {
   const n = b.length;
   if (m === 0) return n;
   if (n === 0) return m;
-  let prev = new Array<number>(n + 1);
+  let prev = new Int32Array(n + 1);
+  let cur = new Int32Array(n + 1);
   for (let j = 0; j <= n; j++) prev[j] = j;
   for (let i = 1; i <= m; i++) {
-    const cur = new Array<number>(n + 1);
     cur[0] = i;
     let rowMin = i;
     const ai = a.charCodeAt(i - 1);
     for (let j = 1; j <= n; j++) {
-      cur[j] =
+      const val =
         ai === b.charCodeAt(j - 1)
           ? prev[j - 1]
           : 1 + Math.min(prev[j], cur[j - 1], prev[j - 1]);
-      if (cur[j] < rowMin) rowMin = cur[j];
+      cur[j] = val;
+      if (val < rowMin) rowMin = val;
     }
     if (rowMin > cutoff) return cutoff + 1;
+    const tmp = prev;
     prev = cur;
+    cur = tmp;
   }
   return prev[n];
 }
 
 export function fuzzyMatch(text: string, query: string): boolean {
-  if (!query || query.length < 3) return false;
-  const tolerance = Math.max(1, Math.floor(query.length / 6));
+  if (!query || query.length < 3 || query.length > 24 || text.length > 4_000) return false;
+  const tolerance = Math.min(3, Math.max(1, Math.floor(query.length / 6)));
   const latinQuery = /^[a-z0-9]+$/.test(query);
   const isAlnum = (c: string | undefined) => c !== undefined && /[a-z0-9]/.test(c);
   const low = text.toLowerCase();
@@ -151,7 +154,7 @@ export function highlightSegments(text: string, query: string): TextSegment[] {
   if (!q) return [{ text, hit: false }];
 
   const isPinyin = /^[a-z0-9]+$/i.test(q);
-  if (isPinyin) {
+  if (isPinyin && text.length <= 5_000 && q.length <= 64) {
     const pq = q.toLowerCase();
     const pairs: Array<{ char: string; py: string }> = [];
     for (let i = 0; i < text.length; i++) {
@@ -240,20 +243,37 @@ const ALLOWED_TABLE_CHILD_TAGS = new Set([
 const MAX_TABLE_DEPTH = 16;
 const MAX_TABLE_NODES = 5000;
 
+const safeNodeChildNodes = (node: Node): Node[] => {
+  const getter =
+    typeof Node !== 'undefined'
+      ? Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes')?.get
+      : undefined;
+  const list = getter ? getter.call(node) : node.childNodes;
+  return Array.from(list as ArrayLike<Node>);
+};
+
+const safeElementTagName = (el: Element): string => {
+  const getter =
+    typeof Element !== 'undefined'
+      ? Object.getOwnPropertyDescriptor(Element.prototype, 'tagName')?.get
+      : undefined;
+  return String(getter ? getter.call(el) : el.tagName).toUpperCase();
+};
+
 export function sanitizeTableHTML(html: string): string {
   const raw = String(html ?? '').slice(0, 100_000);
   if (typeof DOMParser === 'undefined') {
     return escapeHtml(raw).slice(0, 500);
   }
   const doc = new DOMParser().parseFromString(raw, 'text/html');
-  const root = doc.body.querySelector('table');
+  const root = doc.body?.querySelector('table');
   if (!root) return escapeHtml(raw).slice(0, 500);
 
   let nodeBudget = MAX_TABLE_NODES;
   const clean = (node: Node, depth: number): string => {
     if (depth > MAX_TABLE_DEPTH || nodeBudget <= 0) return '';
     const out: string[] = [];
-    for (const child of Array.from(node.childNodes)) {
+    for (const child of safeNodeChildNodes(node)) {
       if (nodeBudget <= 0) break;
       nodeBudget -= 1;
       if (child.nodeType === 3) {
@@ -262,7 +282,7 @@ export function sanitizeTableHTML(html: string): string {
       }
       if (child.nodeType !== 1) continue;
       const el = child as Element;
-      const tag = el.tagName;
+      const tag = safeElementTagName(el);
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'IFRAME' || tag === 'OBJECT' || tag === 'EMBED') {
         continue;
       }
@@ -272,9 +292,9 @@ export function sanitizeTableHTML(html: string): string {
       }
       let attrs = '';
       if (tag === 'TD' || tag === 'TH') {
-        const cs = el.getAttribute('colspan');
+        const cs = Element.prototype.getAttribute.call(el, 'colspan');
         if (cs) attrs += ` colspan="${Math.min(50, Math.max(1, parseInt(cs, 10) || 1))}"`;
-        const rs = el.getAttribute('rowspan');
+        const rs = Element.prototype.getAttribute.call(el, 'rowspan');
         if (rs) attrs += ` rowspan="${Math.min(50, Math.max(1, parseInt(rs, 10) || 1))}"`;
       }
       out.push(`<${tag.toLowerCase()}${attrs}>${clean(el, depth + 1)}</${tag.toLowerCase()}>`);
@@ -287,6 +307,27 @@ export function sanitizeTableHTML(html: string): string {
 
 export const SAFE_IMG_URL_RE =
   /^(?:https:\/\/(?!(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|\[::ffff:127(?:\.\d{1,3}){3}\])(?::\d+)?(?:\/|$|\?|#))[^\s"'<>\\`]+$|\/media\/(?!.*(?:\.\.|\\))[\w\-./]+\.(?:png|jpe?g|gif|webp)$|data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$)/i;
+
+const SAFE_LOCAL_MEDIA_RE =
+  /^\/media\/(?!.*(?:\.\.|\\))[\w\-./]+\.(?:png|jpe?g|gif|webp)$/i;
+const SAFE_DATA_IMAGE_RE =
+  /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+
+export function isSafeImgUrl(src: unknown): boolean {
+  if (typeof src !== 'string') return false;
+  const s = src.trim();
+  if (!s || s.length > 10 * 1024 * 1024) return false;
+  if (/^https:\/\//i.test(s)) {
+    return isSafePublicHttpsUrl(s);
+  }
+  if (s.startsWith('/media/')) {
+    return SAFE_LOCAL_MEDIA_RE.test(s);
+  }
+  if (/^data:image\//i.test(s)) {
+    return SAFE_DATA_IMAGE_RE.test(s);
+  }
+  return false;
+}
 
 export function normalizeMediaKey(raw: string): string {
   const clean = String(raw ?? '').trim();
@@ -392,7 +433,7 @@ export function parseMediaSegments(text: string, media?: MediaItem[]): MediaSegm
         caption: item.caption,
       });
       lastIndex = match.index + match[0].length;
-    } else if ('src' in item && typeof item.src === 'string' && SAFE_IMG_URL_RE.test(item.src)) {
+    } else if ('src' in item && isSafeImgUrl(item.src)) {
       if (match.index > lastIndex) {
         segments.push({ kind: 'text', text: str.slice(lastIndex, match.index) });
       }
@@ -448,7 +489,7 @@ export function getUnreferencedMedia(question: {
   return question.media.filter((m) => {
     if (referenced.has(m)) return false;
     if (m.type === 'table') return typeof m.html === 'string' && m.html.length > 0;
-    return typeof m.src === 'string' && SAFE_IMG_URL_RE.test(m.src);
+    return isSafeImgUrl(m.src);
   });
 }
 

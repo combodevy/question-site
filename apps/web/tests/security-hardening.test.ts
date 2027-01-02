@@ -11,9 +11,9 @@ import {
   csvCell,
   executeBankExport,
 } from '@/lib/exportBank';
-import { extractTextFromFile, isSafeZipEntryPath } from '@/lib/parsers';
-import { SAFE_IMG_URL_RE, sanitizeTableHTML } from '@/lib/text';
-import { sanitizeSvgForRaster } from '@/lib/mediaUpload';
+import { extractTextFromFile, isSafeZipEntryPath, sanitizeImportedBank } from '@/lib/parsers';
+import { SAFE_IMG_URL_RE, fuzzyMatch, isSafeImgUrl, sanitizeTableHTML } from '@/lib/text';
+import { decodeSvgDataUrl, sanitizeSvgForRaster } from '@/lib/mediaUpload';
 
 const WEB_ROOT = path.resolve(__dirname, '..');
 
@@ -28,6 +28,10 @@ describe('Frontend security hardening & strict CSP readiness', () => {
     for (const file of ['index.html', 'lab.html', 'admin.html']) {
       const html = fs.readFileSync(path.join(WEB_ROOT, file), 'utf8');
       expect(html).toContain('<script src="/theme-boot.js"></script>');
+      expect(html).toContain('<meta name="referrer" content="no-referrer" />');
+      if (file === 'admin.html') {
+        expect(html).toContain('<meta name="robots" content="noindex, nofollow" />');
+      }
       // Every <script> tag must have a src attribute (no inline script bodies)
       const scriptTags = html.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) || [];
       expect(scriptTags.length).toBeGreaterThan(0);
@@ -45,6 +49,10 @@ describe('Frontend security hardening & strict CSP readiness', () => {
     expect(csvCell('-2+3+cmd|/C calc')).toBe("'-2+3+cmd|/C calc");
     expect(csvCell('@SUM(1+1)')).toBe("'@SUM(1+1)");
     expect(csvCell('\t=1+1')).toBe("'\t=1+1");
+    expect(csvCell(' =1+1')).toBe("' =1+1");
+    expect(csvCell('\uFEFF=1+1')).toBe("'\uFEFF=1+1");
+    expect(csvCell('|calc')).toBe("'|calc");
+    expect(csvCell('a;b')).toBe('"a;b"');
 
     // Plain numeric cells are preserved cleanly
     expect(csvCell('42')).toBe('42');
@@ -195,6 +203,9 @@ describe('Frontend security hardening & strict CSP readiness', () => {
     expect(isSafeZipEntryPath('../../etc/evil.json')).toBe(false);
     expect(isSafeZipEntryPath('sub/../evil.json')).toBe(false);
     expect(isSafeZipEntryPath('C:\\Windows\\evil.json')).toBe(false);
+    expect(isSafeZipEntryPath('/etc/passwd')).toBe(false);
+    expect(isSafeZipEntryPath('\\Windows\\System32\\evil.json')).toBe(false);
+    expect(isSafeZipEntryPath('__proto__/evil.json')).toBe(false);
     expect(isSafeZipEntryPath('bad\0name.json')).toBe(false);
 
     // Craft a real ZIP binary containing raw "../evil.json" bytes in both local & central directory headers
@@ -223,5 +234,50 @@ describe('Frontend security hardening & strict CSP readiness', () => {
     expect(extracted.kind).toBe('json');
     expect(extracted.text).toContain('Safe question');
     expect(extracted.text).not.toContain('Evil');
+  });
+
+  it('prevents ReDoS in decodeSvgDataUrl / sanitizeSvgForRaster / fuzzyMatch and enforces PDF/file size caps', async () => {
+    // Adversarial inputs must complete in < 50ms without backtracking
+    const t0 = performance.now();
+    const evilSvgUrl = 'data:image/svg+xml' + ';'.repeat(50_000);
+    expect(decodeSvgDataUrl(evilSvgUrl)).toBeNull();
+    const evilCssSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect style="fill:url(${' '.repeat(20_000)}http://evil.test)"/></svg>`;
+    const cleanCssSvg = sanitizeSvgForRaster(evilCssSvg);
+    expect(cleanCssSvg).not.toBeNull();
+    expect(fuzzyMatch('a'.repeat(5000), 'b'.repeat(200))).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(250);
+
+    // isSafeImgUrl blocks SSRF, private IPs, userinfo, decimal IPs, and trailing-dot localhost
+    expect(isSafeImgUrl('https://cdn.example.com/diagram.png')).toBe(true);
+    expect(isSafeImgUrl('/media/u/abcdef0123456789/0123456789abcdef0123456789abcdef.png')).toBe(true);
+    expect(isSafeImgUrl('https://169.254.169.254/latest/meta-data/')).toBe(false);
+    expect(isSafeImgUrl('https://10.0.0.5/internal.png')).toBe(false);
+    expect(isSafeImgUrl('https://user@cdn.example.com/a.png')).toBe(false);
+    expect(isSafeImgUrl('https://2130706433/a.png')).toBe(false);
+    expect(isSafeImgUrl('https://localhost./a.png')).toBe(false);
+
+    // sanitizeSvgForRaster allowlist blocks namespace prefixes, DOM clobbering, <style>, and <use>
+    const nsAttackSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" xmlns:h="http://www.w3.org/1999/xhtml" viewBox="0 0 120 80"><s:script>alert(1)</s:script><h:form><h:input name="attributes"/></h:form><style>rect{fill:url(https://evil.test/x)}</style><defs><linearGradient id="g1"><stop offset="0%" stop-color="#0f766e"/></linearGradient></defs><rect width="80" height="40" fill="url(#g1)"/></svg>';
+    const cleanNsSvg = sanitizeSvgForRaster(nsAttackSvg);
+    expect(cleanNsSvg).not.toBeNull();
+    expect(cleanNsSvg!.svg).not.toMatch(/script|form|input|style|evil\.test/i);
+    expect(cleanNsSvg!.svg).toContain('linearGradient');
+    expect(cleanNsSvg!.svg).toContain('url(#g1)');
+
+    // sanitizeImportedBank rejects all Object.prototype unsafe keys cleanly
+    const unsafeBank = sanitizeImportedBank({
+      toLocaleString: { isPrototypeOf: [{ type: 'tf', q: 'Bad', o: [], a: 'T' }] },
+      ValidSub: { ValidChap: [{ type: 'tf', q: 'Good', o: [], a: 'T' }] },
+    });
+    expect(unsafeBank.questions).toHaveLength(1);
+    expect(unsafeBank.questions[0].sub).toBe('ValidSub');
+
+    // Oversized PDF rejected before PDF.js loads bytes
+    const fakeLargePdf = {
+      name: 'huge.pdf',
+      size: 60 * 1024 * 1024,
+    } as unknown as File;
+    await expect(extractTextFromFile(fakeLargePdf)).rejects.toThrow(/50MB/);
   });
 });
