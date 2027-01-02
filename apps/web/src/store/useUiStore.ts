@@ -126,11 +126,17 @@ export function getInitialQuizFontSize(): QuizFontSize {
   return 'base';
 }
 
-export function resolveIsDark(mode: ThemeMode): boolean {
-  const prefersDark =
+export function readSystemPrefersDark(): boolean {
+  return Boolean(
     typeof window !== 'undefined' &&
-    window.matchMedia &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches;
+      window.matchMedia &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches,
+  );
+}
+
+export function resolveIsDark(mode: ThemeMode, systemDarkOverride?: boolean): boolean {
+  const prefersDark =
+    typeof systemDarkOverride === 'boolean' ? systemDarkOverride : readSystemPrefersDark();
   return mode === 'dark' || (mode === 'system' && prefersDark);
 }
 
@@ -291,6 +297,7 @@ export function flushPendingUiPrefs(): void {
 
 interface UiState {
   theme: ThemeMode;
+  systemDark: boolean;
   palette: ColorPaletteId;
   quizFontSize: QuizFontSize;
   lang: 'zh' | 'en';
@@ -339,6 +346,7 @@ interface UiState {
 }
 
 const initTheme = getInitialTheme();
+const initSystemDark = readSystemPrefersDark();
 const initPalette = getInitialPalette();
 const initQuizFont = getInitialQuizFontSize();
 applyThemeToDom(initTheme, initPalette);
@@ -374,6 +382,7 @@ export const useUiStore = create<UiState>((set, get) => {
 
   return {
     theme: initTheme,
+    systemDark: initSystemDark,
     palette: initPalette,
     quizFontSize: initQuizFont,
     lang: (i18n.language === 'en' ? 'en' : 'zh') as 'zh' | 'en',
@@ -497,11 +506,15 @@ export const useUiStore = create<UiState>((set, get) => {
           nextUpdatedAt = cached.updatedAt;
           shouldPushDirty = Boolean(cached.dirty);
         } else if (!isDifferentOwner) {
-          // Same owner completing /me or first-time upgrade on existing signed-in browser: preserve prior local prefs
+          // Same owner completing /me or freshly signing up after choosing a theme on AuthGate:
+          // preserve local prefs and sync to cloud if explicitly customized away from defaults
           nextTheme = get().theme;
           nextPalette = get().palette;
           nextFont = get().quizFontSize;
-          nextUpdatedAt = 0;
+          const customized =
+            nextTheme !== 'system' || nextPalette !== 'default' || nextFont !== 'base';
+          shouldPushDirty = customized;
+          nextUpdatedAt = customized ? Date.now() : 0;
         } else {
           // Switched to a different fresh/uncustomized account: start from clean defaults
           nextTheme = 'system';
@@ -640,11 +653,19 @@ export const useUiStore = create<UiState>((set, get) => {
 
 if (typeof window !== 'undefined') {
   if (window.matchMedia) {
-    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    mq.addEventListener('change', (ev) => {
+      const nextSysDark = Boolean(ev.matches);
       const { theme, palette } = useUiStore.getState();
+      useUiStore.setState({ systemDark: nextSysDark });
       if (theme === 'system') applyThemeToDom('system', palette);
     });
   }
+
+  // Ensure rapid theme/palette toggles sync to cloud even if user closes or reloads immediately
+  window.addEventListener('pagehide', () => {
+    flushPendingUiPrefs();
+  });
 
   // Keep Classic and Science Lab tabs visually synchronized in real time
   window.addEventListener('storage', (ev) => {

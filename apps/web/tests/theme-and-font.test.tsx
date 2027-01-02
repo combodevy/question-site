@@ -275,14 +275,20 @@ describe('Account-scoped UI preference sync & DOM application', () => {
     view.unmount();
 
     mount(<AppearanceModal open onClose={() => undefined} />);
-    expect(document.body.querySelector('[data-testid="appearance-modal-content"]')).toBeTruthy();
-    const darkModeBtn = document.body.querySelector(
-      '[data-testid="appearance-mode-dark"]',
+    const modalContent = document.body.querySelector('[data-testid="appearance-modal-content"]');
+    expect(modalContent).toBeTruthy();
+    expect(modalContent?.textContent).not.toContain('跟随系统');
+
+    const dayNightBtn = document.body.querySelector(
+      '[data-testid="appearance-day-night-toggle"]',
     ) as HTMLButtonElement;
+    expect(dayNightBtn).toBeTruthy();
+    expect(dayNightBtn.getAttribute('aria-checked')).toBe('false');
     act(() => {
-      darkModeBtn.click();
+      dayNightBtn.click();
     });
     expect(useUiStore.getState().theme).toBe('dark');
+    expect(dayNightBtn.getAttribute('aria-checked')).toBe('true');
 
     const lgFontBtn = document.body.querySelector(
       '[data-testid="appearance-font-lg"]',

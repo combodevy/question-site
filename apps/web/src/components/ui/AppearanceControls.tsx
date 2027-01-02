@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Minus, Monitor, Moon, Palette, Plus, Sun, Type } from 'lucide-react';
-import type { ColorPaletteId, ThemeMode } from '@qs/shared';
+import { Check, ChevronDown, Minus, Palette, Plus, Type } from 'lucide-react';
+import type { ColorPaletteId } from '@qs/shared';
 import {
   COLOR_PALETTE_MAP,
   COLOR_PALETTES,
@@ -13,6 +13,7 @@ import {
 import { resolveIsDark, useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { Modal } from '@/components/ui/Modal';
+import { DayNightToggle } from '@/components/ui/DayNightToggle';
 
 /**
  * Jewel-like dual-tone circular preview orb:
@@ -281,13 +282,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   isLabContext = false,
 }) => {
   const { bi, lang } = useBi();
-  const { theme, setTheme, quizFontSize, setQuizFontSize } = useUiStore();
-
-  const modeItems: Array<{ k: ThemeMode; label: string; icon: React.ReactNode }> = [
-    { k: 'light', label: bi('浅色', 'Light'), icon: <Sun className="w-3.5 h-3.5" /> },
-    { k: 'dark', label: bi('深色', 'Dark'), icon: <Moon className="w-3.5 h-3.5" /> },
-    { k: 'system', label: bi('跟随系统', 'System'), icon: <Monitor className="w-3.5 h-3.5" /> },
-  ];
+  const { quizFontSize, setQuizFontSize } = useUiStore();
 
   return (
     <Modal
@@ -302,30 +297,10 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
       size="sm"
     >
       <div className="space-y-4" data-testid="appearance-modal-content">
-        {/* Light / Dark / System */}
-        <div className="space-y-1.5">
-          <div className="text-xs font-medium text-ink-muted">{bi('明暗模式', 'Color Mode')}</div>
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-surface-muted border border-line">
-            {modeItems.map((m) => {
-              const active = theme === m.k;
-              return (
-                <button
-                  key={m.k}
-                  type="button"
-                  data-testid={`appearance-mode-${m.k}`}
-                  onClick={() => setTheme(m.k)}
-                  className={`h-8 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                    active
-                      ? 'bg-surface text-ink shadow-sm'
-                      : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  {m.icon}
-                  <span>{m.label}</span>
-                </button>
-              );
-            })}
-          </div>
+        {/* Day / Night sky switch (follows system silently until explicitly toggled) */}
+        <div className="flex items-center justify-between gap-3 py-0.5">
+          <span className="text-xs font-medium text-ink-muted">{bi('深色模式', 'Dark Mode')}</span>
+          <DayNightToggle size="md" testId="appearance-day-night-toggle" />
         </div>
 
         {/* 10 Harmonious Palettes (clean 2-col pills, zero wireframe clutter) */}

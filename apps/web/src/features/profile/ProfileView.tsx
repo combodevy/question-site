@@ -16,7 +16,7 @@ import {
 import type { LiveStudySnapshot, StudyStats } from '@/sync/hooks';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useSyncStore } from '@/store/useSyncStore';
-import { useUiStore, type DefaultLimitPref, type ThemeMode } from '@/store/useUiStore';
+import { useUiStore, type DefaultLimitPref } from '@/store/useUiStore';
 import { authApi, setStoredToken, syncApi, type BackupSummary, type SyncLogEntry } from '@/lib/api';
 import type { ExportScopePreset } from '@/features/library/PrintExportModal';
 import {
@@ -29,6 +29,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { QuizFontSettingsBlock, ThemePaletteSettingRow } from '@/components/ui/AppearanceControls';
+import { DayNightToggle } from '@/components/ui/DayNightToggle';
 import { ExperimentalMenu } from '@/components/ui/ExperimentalMenu';
 import { Modal } from '@/components/ui/Modal';
 import { AccountSwitcherModal } from '@/components/layout/AccountSwitcherModal';
@@ -49,8 +50,6 @@ export const ProfileView: React.FC<{
   const { user, logout, refreshMe } = useAuthStore();
   const sync = useSyncStore();
   const {
-    theme,
-    setTheme,
     setLang,
     autoNextOnCorrect,
     setAutoNextOnCorrect,
@@ -544,30 +543,9 @@ export const ProfileView: React.FC<{
         </div>
 
         <div className="divide-y divide-line">
-          <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="text-sm font-medium text-ink">{bi('明暗模式', 'Color Mode')}</div>
-            <div className="grid grid-cols-3 sm:inline-flex p-1 rounded-xl bg-surface-muted border border-line">
-              {(
-                [
-                  { k: 'light', label: bi('浅色', 'Light') },
-                  { k: 'dark', label: bi('深色', 'Dark') },
-                  { k: 'system', label: bi('跟随系统', 'System') },
-                ] as Array<{ k: ThemeMode; label: string }>
-              ).map((m) => (
-                <button
-                  key={m.k}
-                  type="button"
-                  onClick={() => setTheme(m.k)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    theme === m.k
-                      ? 'bg-surface text-ink font-semibold shadow-sm'
-                      : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
+          <div className="py-3.5 flex items-center justify-between gap-3">
+            <div className="text-sm font-medium text-ink">{bi('深色模式', 'Dark Mode')}</div>
+            <DayNightToggle size="md" testId="settings-day-night-toggle" />
           </div>
 
           <div className="py-3.5">

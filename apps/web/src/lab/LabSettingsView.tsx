@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import type { LabSettings, ThemeMode } from '@qs/shared';
+import type { LabSettings } from '@qs/shared';
 import type { LiveLabSnapshot, LabStats } from '@/lab/hooks';
 import { getLabSyncEngine, type LabQuarantinedOutboxOp } from '@/lab/syncEngine';
 import { useLabSyncStore } from '@/lab/useLabSyncStore';
@@ -21,6 +21,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { QuizFontSettingsBlock, ThemePaletteSettingRow } from '@/components/ui/AppearanceControls';
+import { DayNightToggle } from '@/components/ui/DayNightToggle';
 import type { ExportScopePreset } from '@/features/library/PrintExportModal';
 
 interface LabSettingsViewProps {
@@ -36,7 +37,7 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({
 }) => {
   const { bi } = useBi();
   const sync = useLabSyncStore();
-  const { theme, setTheme, confirm, pushToast } = useUiStore();
+  const { confirm, pushToast } = useUiStore();
   const [settings, setSettings] = useState<LabSettings>(data.settings);
   const [syncingNow, setSyncingNow] = useState(false);
   const [quarantinedOps, setQuarantinedOps] = useState<LabQuarantinedOutboxOp[]>([]);
@@ -180,30 +181,9 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({
         </div>
 
         <div className="divide-y divide-line">
-          <div className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="text-sm font-medium text-ink">{bi('明暗模式', 'Color Mode')}</div>
-            <div className="grid grid-cols-3 sm:inline-flex p-1 rounded-xl bg-surface-muted border border-line">
-              {(
-                [
-                  { k: 'light', label: bi('浅色', 'Light') },
-                  { k: 'dark', label: bi('深色', 'Dark') },
-                  { k: 'system', label: bi('跟随系统', 'System') },
-                ] as Array<{ k: ThemeMode; label: string }>
-              ).map((m) => (
-                <button
-                  key={m.k}
-                  type="button"
-                  onClick={() => setTheme(m.k)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    theme === m.k
-                      ? 'bg-surface text-ink font-semibold shadow-sm'
-                      : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
+          <div className="py-3.5 flex items-center justify-between gap-3">
+            <div className="text-sm font-medium text-ink">{bi('深色模式', 'Dark Mode')}</div>
+            <DayNightToggle size="md" testId="lab-settings-day-night-toggle" />
           </div>
 
           <div className="py-3.5">
