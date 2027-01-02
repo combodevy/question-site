@@ -468,7 +468,9 @@ describe('Science Lab audit fixes', () => {
 
     // Start sync #1 which quarantines unrelated-bad-op and pauses on pull #1
     const firstSync = engine.syncNow({ quiet: true });
-    await new Promise((r) => setTimeout(r, 15));
+    for (let i = 0; i < 40 && pullCount < 1; i += 1) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
     expect(pullCount).toBe(1);
 
     // Enqueue a healthy op while sync #1 is paused on pull #1

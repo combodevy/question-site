@@ -230,15 +230,15 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
     return (
       <div className="min-h-screen bg-canvas flex flex-col">
         {sessionExpired && (
-          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
             <span>{bi('登录已过期，答卷继续安全保存在本机，随时可重新登录同步。', 'Session expired; your answers remain safe locally.')}</span>
-            <Button size="sm" variant="secondary" onClick={() => setReauthOpen(true)}>
+            <Button size="sm" variant="secondary" onClick={() => setReauthOpen(true)} className="whitespace-nowrap flex-shrink-0">
               {bi('重新登录', 'Sign In')}
             </Button>
           </div>
         )}
         <main className="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-6">{children}</main>
-        <BackToTop />
+        <BackToTop compactBottom />
         <ReauthModal open={reauthOpen} onClose={() => setReauthOpen(false)} />
       </div>
     );
@@ -390,7 +390,13 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
   const ringOffset = ringCircumference * (1 - progressPct / 100);
 
   return (
-    <div className="min-h-screen bg-canvas flex flex-col md:flex-row">
+    <div
+      className={`bg-canvas flex flex-col md:flex-row ${
+        wideMode
+          ? 'h-[100dvh] overflow-hidden md:h-auto md:min-h-screen md:overflow-visible'
+          : 'min-h-screen'
+      }`}
+    >
       {/* Desktop Left Navigation Rail */}
       <aside
         data-collapsed={sidebarCollapsed ? 'true' : 'false'}
@@ -653,7 +659,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 
       {/* Mobile Top Header (hidden in immersive wideMode exam on phones for maximum reading space) */}
       {!wideMode && (
-      <header className="md:hidden sticky top-0 z-30 bg-surface/90 backdrop-blur-md border-b border-line px-3 sm:px-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 flex items-center justify-between gap-2">
+      <header className="md:hidden sticky top-0 z-30 bg-surface/90 backdrop-blur-md border-b border-line px-3 sm:px-4 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2 flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setSwitcherOpen(true)}
@@ -708,21 +714,23 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 
       {/* Main Content Area */}
       <div
-        className={`flex-1 flex flex-col min-w-0 ${
-          wideMode ? 'pb-0' : 'pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-8'
+        className={`flex-1 min-h-0 flex flex-col min-w-0 ${
+          wideMode
+            ? 'overflow-hidden md:overflow-visible pb-0'
+            : 'pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-8'
         } transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           sidebarCollapsed ? 'md:pl-[68px]' : 'md:pl-[200px] lg:pl-[244px]'
         }`}
       >
         {sessionExpired && (
-          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 sm:px-6 py-2.5 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex-shrink-0 bg-amber-500/15 border-b border-amber-500/30 px-4 sm:px-6 py-2.5 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
             <span>
               {bi(
                 `登录凭证已过期。本地未同步的 ${sync.pendingCount} 条改动已安全保留，不会丢失。`,
                 `Session expired. ${sync.pendingCount} local changes remain safe in IndexedDB.`,
               )}
             </span>
-            <Button size="sm" variant="primary" onClick={() => setReauthOpen(true)}>
+            <Button size="sm" variant="primary" onClick={() => setReauthOpen(true)} className="whitespace-nowrap flex-shrink-0">
               {bi('重新登录并同步', 'Re-authenticate')}
             </Button>
           </div>
@@ -731,7 +739,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
         <main
           className={`flex-1 w-full mx-auto ${
             wideMode
-              ? 'max-w-[1440px] px-2 sm:px-4 md:px-5 py-1.5 sm:py-2.5 md:py-3'
+              ? 'min-h-0 flex flex-col max-w-[1440px] px-2 sm:px-4 md:px-5 pt-[max(0.375rem,env(safe-area-inset-top))] pb-1.5 sm:py-2.5 md:py-3'
               : 'max-w-6xl px-3 sm:px-6 lg:px-8 py-4 sm:py-7'
           }`}
         >

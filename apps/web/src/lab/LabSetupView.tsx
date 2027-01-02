@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -67,9 +67,12 @@ export const LabSetupView: React.FC<LabSetupViewProps> = ({ data, stats }) => {
   const [seenChaps, setSeenChaps] = useState<Set<string>>(new Set());
   const [initializedForUser, setInitializedForUser] = useState<string | null>(null);
   const [settings, setSettings] = useState<LabSettings>(data.settings);
+  const pendingSettingsWritesRef = useRef(0);
 
   useEffect(() => {
-    setSettings(data.settings);
+    if (pendingSettingsWritesRef.current === 0) {
+      setSettings(data.settings);
+    }
   }, [data.settings]);
 
   const persistPrefs = (
@@ -180,9 +183,17 @@ export const LabSetupView: React.FC<LabSetupViewProps> = ({ data, stats }) => {
   };
 
   const updateStrategySetting = <K extends keyof LabSettings>(key: K, val: LabSettings[K]) => {
-    const next: LabSettings = { ...settings, [key]: val };
-    setSettings(next);
-    void getLabSyncEngine()?.updateSettings(next);
+    setSettings((prev) => {
+      const next: LabSettings = { ...prev, [key]: val };
+      pendingSettingsWritesRef.current += 1;
+      void getLabSyncEngine()
+        ?.updateSettings(next)
+        .catch(() => undefined)
+        .finally(() => {
+          pendingSettingsWritesRef.current = Math.max(0, pendingSettingsWritesRef.current - 1);
+        });
+      return next;
+    });
   };
 
   const toggleChap = (key: string) => {

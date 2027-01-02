@@ -89,39 +89,39 @@ export const LabAuthGate: React.FC = () => {
   const isDarkActive = resolveIsDark(theme);
 
   return (
-    <div className="lab-theme min-h-screen bg-canvas flex flex-col justify-between p-4 sm:p-8">
-      <div className="max-w-5xl w-full mx-auto flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-accent text-accent-fg flex items-center justify-center shadow-sm">
+    <div className="lab-theme min-h-screen bg-canvas flex flex-col justify-between px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-8">
+      <div className="max-w-5xl w-full mx-auto flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="w-9 h-9 rounded-xl bg-accent text-accent-fg flex items-center justify-center shadow-sm flex-shrink-0">
             <FlaskConical className="w-5 h-5" />
           </div>
-          <div>
-            <div className="text-sm font-semibold text-ink">{bi('精练模式', 'Focused Lab')}</div>
-            <div className="text-[11px] text-ink-muted">
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-ink truncate">{bi('精练模式', 'Focused Lab')}</div>
+            <div className="text-[11px] text-ink-muted truncate hidden sm:block">
               {bi('智能复习 / 错题巩固 / 独立学习统计', 'Smart Review / Error Drill / Isolated Stats')}
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-shrink-0">
           <a
             href="/"
-            className="h-8 px-2.5 rounded-lg border border-line bg-surface text-xs font-medium text-ink-muted hover:text-ink inline-flex items-center gap-1"
+            className="h-8 px-2.5 rounded-lg border border-line bg-surface text-xs font-medium text-ink-muted hover:text-ink inline-flex items-center gap-1 whitespace-nowrap"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
+            <ArrowLeft className="w-3.5 h-3.5 flex-shrink-0" />
             {bi('经典版', 'Classic')}
           </a>
           <button
             type="button"
             onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-            className="h-8 px-2.5 rounded-lg border border-line bg-surface text-xs font-medium text-ink-muted hover:text-ink inline-flex items-center gap-1.5"
+            className="h-8 px-2.5 rounded-lg border border-line bg-surface text-xs font-medium text-ink-muted hover:text-ink inline-flex items-center gap-1.5 whitespace-nowrap"
           >
-            <Globe className="w-3.5 h-3.5" />
+            <Globe className="w-3.5 h-3.5 flex-shrink-0" />
             {lang === 'zh' ? 'EN' : '中文'}
           </button>
           <button
             type="button"
             onClick={toggleDark}
-            className="w-8 h-8 rounded-lg border border-line bg-surface text-ink-muted hover:text-ink inline-flex items-center justify-center"
+            className="w-8 h-8 rounded-lg border border-line bg-surface text-ink-muted hover:text-ink inline-flex items-center justify-center flex-shrink-0"
             aria-label="Toggle theme"
           >
             {isDarkActive ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}

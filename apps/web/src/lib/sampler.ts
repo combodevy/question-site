@@ -50,11 +50,19 @@ export function shuffleCrypto<T>(items: readonly T[]): T[] {
   return arr;
 }
 
-export function questionContentKey(q: Pick<Question, 'type' | 'q' | 'o' | 'a'>): string {
+export function questionContentKey(
+  q: Pick<Question, 'type' | 'q' | 'o' | 'a'> & { media?: Question['media']; psg?: Question['psg'] },
+): string {
   const stem = normalizeQuestionText(q.q);
   const opts = Array.isArray(q.o) ? q.o.map((o) => normalizeQuestionText(o)).join('|') : '';
   const ans = normalizeQuestionText(q.a);
-  return `${q.type}|${stem}|${opts}|${ans}`;
+  const psg = q.psg ? normalizeQuestionText(q.psg) : '';
+  const mediaSig = Array.isArray(q.media) && q.media.length > 0
+    ? q.media
+        .map((m) => (m.type === 'table' ? `t:${m.html}` : `i:${m.src}`))
+        .join(',')
+    : '';
+  return `${q.type}|${stem}|${opts}|${ans}|${psg}|${mediaSig}`;
 }
 
 interface QuestionErrorStats {

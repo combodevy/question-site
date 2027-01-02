@@ -473,7 +473,7 @@ export const PracticeSetupView: React.FC<PracticeSetupViewProps> = ({
           </div>
 
           <div className="pt-3 border-t border-line flex flex-wrap items-center justify-between gap-3">
-            <div>
+            <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
               <div className="text-xs text-ink-muted tabular-nums inline-flex items-baseline gap-1">
                 <span>{bi('符合条件', '')}</span>
                 <RollingNumber value={candidateCount} speed="fast" />

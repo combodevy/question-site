@@ -294,6 +294,7 @@ if (typeof window !== 'undefined') {
       void useAuthStore.getState().fetchSavedAccounts();
     } else if (st.sessionExpired) {
       useAuthStore.setState({ sessionExpired: false });
+      void getSyncEngine()?.syncNow({ quiet: true });
     }
   });
 }

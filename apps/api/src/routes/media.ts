@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
+import { readStreamWithLimit } from '../lib/crypto.js';
 import { requireAuth } from '../middleware/auth.js';
 import { checkRateLimit } from '../middleware/rate-limit.js';
 import type { AppEnv } from '../types.js';
@@ -11,7 +12,7 @@ const MAX_MULTIPART_CONTENT_LENGTH = MAX_MEDIA_BYTES + 512 * 1024;
 const MAX_FILES_PER_USER = 2000;
 const MAX_BYTES_PER_USER = 200 * 1024 * 1024; // 200 MB per user bucket
 const UPLOAD_RATE_LIMIT_MAX = 120;
-const UPLOAD_RATE_LIMIT_WINDOW_SEC = 15 * 60;
+const UPLOAD_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 
 export interface DetectedImageFormat {
     ext: 'png' | 'jpg' | 'webp' | 'gif';
@@ -87,6 +88,17 @@ export function computeUserMediaBucket(userId: string): string {
     return crypto.createHash('sha256').update(`qs-media-bucket:${userId}`).digest('hex').slice(0, 16);
 }
 
+export function removeUserMediaBucket(mediaDir: string, userId: string): void {
+    try {
+        const userRoot = path.resolve(mediaDir, 'u');
+        const bucketDir = path.resolve(userRoot, computeUserMediaBucket(userId));
+        if (!bucketDir.startsWith(userRoot + path.sep)) return;
+        fs.rmSync(bucketDir, { recursive: true, force: true });
+    } catch (err) {
+        console.error('[Media Bucket Cleanup Error]', err);
+    }
+}
+
 function inspectBucketUsage(bucketDir: string): { count: number; totalBytes: number } {
     if (!fs.existsSync(bucketDir)) return { count: 0, totalBytes: 0 };
     let count = 0;
@@ -114,7 +126,7 @@ export function createMediaRouter(): Hono<AppEnv> {
         const rl = checkRateLimit(
             `media_upload:${authUser.id}`,
             UPLOAD_RATE_LIMIT_MAX,
-            UPLOAD_RATE_LIMIT_WINDOW_SEC
+            UPLOAD_RATE_LIMIT_WINDOW_MS
         );
         if (!rl.ok) {
             return c.json(
@@ -131,9 +143,27 @@ export function createMediaRouter(): Hono<AppEnv> {
             }
         }
 
+        // Stream-bound raw body even when Transfer-Encoding: chunked omits Content-Length
         let form: FormData;
         try {
-            form = await c.req.formData();
+            let limitedBytes: Uint8Array | null = null;
+            if (c.req.raw.body && typeof c.req.raw.body.getReader === 'function') {
+                limitedBytes = await readStreamWithLimit(c.req.raw.body, MAX_MULTIPART_CONTENT_LENGTH);
+            } else {
+                const ab = await c.req.raw.arrayBuffer();
+                if (ab.byteLength <= MAX_MULTIPART_CONTENT_LENGTH) {
+                    limitedBytes = new Uint8Array(ab);
+                }
+            }
+            if (!limitedBytes) {
+                return c.json({ error: '图片体积超过 5MB 上限' }, 413);
+            }
+            const boundedResp = new Response(new Uint8Array(limitedBytes), {
+                headers: {
+                    'content-type': c.req.header('content-type') || '',
+                },
+            });
+            form = await boundedResp.formData();
         } catch {
             return c.json({ error: '请使用 multipart/form-data 上传图片文件' }, 400);
         }
@@ -181,6 +211,7 @@ export function createMediaRouter(): Hono<AppEnv> {
             return c.json({ error: '非法的存储路径' }, 400);
         }
 
+        let tmpPath: string | null = null;
         try {
             if (fs.existsSync(targetPath)) {
                 const st = fs.statSync(targetPath);
@@ -212,7 +243,7 @@ export function createMediaRouter(): Hono<AppEnv> {
                 return c.json({ error: '单账号图片存储空间已达 200MB 上限' }, 413);
             }
 
-            const tmpPath = path.join(
+            tmpPath = path.join(
                 bucketDir,
                 `.tmp-${contentHash}-${crypto.randomBytes(6).toString('hex')}`
             );
@@ -223,6 +254,7 @@ export function createMediaRouter(): Hono<AppEnv> {
                 // ignore on Windows
             }
             fs.renameSync(tmpPath, targetPath);
+            tmpPath = null;
 
             return c.json({
                 ok: true,
@@ -232,6 +264,13 @@ export function createMediaRouter(): Hono<AppEnv> {
                 deduplicated: false,
             });
         } catch (err) {
+            if (tmpPath) {
+                try {
+                    fs.rmSync(tmpPath, { force: true });
+                } catch {
+                    // ignore cleanup failure
+                }
+            }
             console.error('[Media Upload Error]', err);
             return c.json({ error: '图片保存失败，请稍后重试' }, 500);
         }

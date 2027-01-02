@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, FileUp, Send } from 'lucide-react';
+import { AlertTriangle, FileUp, Search, Send } from 'lucide-react';
 import type { Question } from '@qs/shared';
 import { adminApi, type AdminUserRow } from '@/lib/api';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
@@ -21,6 +21,8 @@ export const AdminBroadcastView: React.FC = () => {
   const mountedRef = useRef(true);
 
   const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const [usersTotal, setUsersTotal] = useState(0);
+  const [userSearch, setUserSearch] = useState('');
   const [usersError, setUsersError] = useState<string | null>(null);
   const [target, setTarget] = useState<'all' | 'user' | 'multi'>('all');
   const [singleUid, setSingleUid] = useState(() => readSelectMemory('admin_broadcast_uid', ''));
@@ -50,32 +52,41 @@ export const AdminBroadcastView: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
-    void adminApi
-      .usersList(1, 100, '')
-      .then((r) => {
-        if (cancelled) return;
-        setUsersError(null);
-        setUsers(r.users);
-        const saved = readSelectMemory('admin_broadcast_uid', '');
-        if (saved && r.users.some((u) => u.id === saved)) {
-          setSingleUid(saved);
-        } else if (r.users.length) {
-          setSingleUid(r.users[0].id);
-          writeSelectMemory('admin_broadcast_uid', r.users[0].id);
-        } else {
-          setSingleUid('');
-        }
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        const msg = e instanceof Error ? e.message : String(e);
-        setUsersError(msg);
-        pushToast(`加载用户列表失败：${msg}`, 'error');
-      });
+    const timer = setTimeout(() => {
+      void adminApi
+        .usersList(1, 100, userSearch.trim())
+        .then((r) => {
+          if (cancelled) return;
+          setUsersError(null);
+          setUsers(r.users);
+          setUsersTotal(r.meta.total);
+          if (!userSearch.trim()) {
+            const saved = readSelectMemory('admin_broadcast_uid', '');
+            if (saved && r.users.some((u) => u.id === saved)) {
+              setSingleUid(saved);
+            } else if (r.users.length) {
+              setSingleUid(r.users[0].id);
+              writeSelectMemory('admin_broadcast_uid', r.users[0].id);
+            } else {
+              setSingleUid('');
+            }
+          } else if (r.users.length && !r.users.some((u) => u.id === singleUid)) {
+            setSingleUid(r.users[0].id);
+          }
+        })
+        .catch((e) => {
+          if (cancelled) return;
+          const msg = e instanceof Error ? e.message : String(e);
+          setUsersError(msg);
+          pushToast(`加载用户列表失败：${msg}`, 'error');
+        });
+    }, userSearch ? 220 : 0);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [pushToast]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userSearch, pushToast]);
 
   const invalidatePreview = () => {
     setSummary(null);
@@ -101,23 +112,24 @@ export const AdminBroadcastView: React.FC = () => {
     }
   };
 
-  const parseContent = (text: string, kind: 'json' | 'text' = 'json') => {
+  const parseContent = (text: string, kind: 'json' | 'text' = 'json'): number => {
     setRawInput(text);
     setSummary(null);
     if (kind === 'text') {
       const res = parsePlainTextQuestions(text, bankName || '公共题库', '导入章节');
       applyParseResult(res);
-      return;
+      return res.questions.length;
     }
     const loose = parseLooseJson(text);
     if (loose.data) {
       const san = sanitizeImportedBank(loose.data, bankName || '公共题库', '导入章节');
       applyParseResult(san);
-    } else {
-      // Fall back to plain text heuristic if not JSON
-      const res = parsePlainTextQuestions(text, bankName || '公共题库', '导入章节');
-      applyParseResult(res);
+      return san.questions.length;
     }
+    // Fall back to plain text heuristic if not JSON
+    const res = parsePlainTextQuestions(text, bankName || '公共题库', '导入章节');
+    applyParseResult(res);
+    return res.questions.length;
   };
 
   const handleFile = async (f: File) => {
@@ -126,8 +138,12 @@ export const AdminBroadcastView: React.FC = () => {
     try {
       const ext = await extractTextFromFile(f);
       if (!mountedRef.current) return;
-      parseContent(ext.text, ext.kind);
-      pushToast(`已从 ${f.name} 解析题库`, 'success');
+      const count = parseContent(ext.text, ext.kind);
+      if (count > 0) {
+        pushToast(`已从 ${f.name} 解析出 ${count} 道有效题目`, 'success');
+      } else {
+        pushToast(`未能从 ${f.name} 解析出有效题目，请检查文件内容或格式`, 'warning');
+      }
     } catch (e) {
       if (mountedRef.current) pushToast(e instanceof Error ? e.message : String(e), 'error');
     } finally {
@@ -242,6 +258,25 @@ export const AdminBroadcastView: React.FC = () => {
             </div>
           </div>
 
+          {(target === 'user' || target === 'multi') && (
+            <div className="space-y-1.5">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder={`搜索用户名（匹配 ${users.length}/${usersTotal} 人）…`}
+                  className="w-full h-8 pl-8 pr-3 rounded-xl bg-canvas border border-line text-xs text-ink outline-none focus:border-accent"
+                />
+              </div>
+              {usersTotal > users.length && !userSearch.trim() && (
+                <div className="text-[11px] text-ink-muted">
+                  当前仅展示前 {users.length} 名用户，共 {usersTotal} 人；可输入用户名关键词精确检索。
+                </div>
+              )}
+            </div>
+          )}
+
           {target === 'user' && (
             <CustomSelect
               fullWidth
@@ -256,23 +291,31 @@ export const AdminBroadcastView: React.FC = () => {
           )}
 
           {target === 'multi' && (
-            <div className="max-h-48 overflow-y-auto custom-scroll border border-line rounded-xl p-2 space-y-1">
-              {users.map((u) => (
-                <label key={u.id} className="flex items-center gap-2 text-xs px-2 py-1 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={multiUids.has(u.id)}
-                    onChange={(e) => {
-                      const next = new Set(multiUids);
-                      if (e.target.checked) next.add(u.id);
-                      else next.delete(u.id);
-                      setMultiUids(next);
-                    }}
-                    className="accent-[var(--accent)]"
-                  />
-                  <span className="text-ink">{u.username}</span>
-                </label>
-              ))}
+            <div className="space-y-1.5">
+              <div className="text-[11px] text-ink-muted">
+                已勾选 {multiUids.size} 名用户
+              </div>
+              <div className="max-h-48 overflow-y-auto custom-scroll border border-line rounded-xl p-2 space-y-1">
+                {users.map((u) => (
+                  <label key={u.id} className="flex items-center gap-2 text-xs px-2 py-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={multiUids.has(u.id)}
+                      onChange={(e) => {
+                        const next = new Set(multiUids);
+                        if (e.target.checked) next.add(u.id);
+                        else next.delete(u.id);
+                        setMultiUids(next);
+                      }}
+                      className="accent-[var(--accent)]"
+                    />
+                    <span className="text-ink">{u.username}</span>
+                  </label>
+                ))}
+                {users.length === 0 && (
+                  <div className="py-4 text-center text-xs text-ink-muted">未找到匹配用户</div>
+                )}
+              </div>
             </div>
           )}
 
@@ -312,8 +355,8 @@ export const AdminBroadcastView: React.FC = () => {
         </Card>
 
         <Card className="lg:col-span-7 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-ink">上传或粘贴题源</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-semibold text-ink whitespace-nowrap">上传或粘贴题源</span>
             <div>
               <input
                 ref={fileRef}

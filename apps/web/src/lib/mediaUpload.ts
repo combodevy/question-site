@@ -329,6 +329,33 @@ export function sanitizeSvgForRaster(
   const root = doc.documentElement;
   if (!root || root.tagName.toLowerCase() !== 'svg') return null;
 
+  const sanitizeElementAttrs = (el: Element) => {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      const val = attr.value.trim();
+      if (name.startsWith('on')) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (name === 'href' || name === 'xlink:href' || name.endsWith(':href')) {
+        if (!val.startsWith('#')) {
+          el.removeAttribute(attr.name);
+        }
+        continue;
+      }
+      if (
+        name === 'style' &&
+        /(?:url\s*\(|@import|expression\s*\(|javascript\s*:)/i.test(val)
+      ) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (/(?:javascript\s*:|data\s*:)/i.test(val)) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  };
+
   const walk = (el: Element) => {
     for (const child of Array.from(el.children)) {
       const tag = child.tagName.toLowerCase();
@@ -339,45 +366,17 @@ export function sanitizeSvgForRaster(
       if (tag === 'style') {
         const css = (child.textContent || '')
           .replace(/@import[^;]*;?/gi, '')
-          .replace(/url\s*\([^)]*\)/gi, '')
+          .replace(/url\s*\([^)]*\)/gi, 'none')
           .replace(/expression\s*\([^)]*\)/gi, '')
           .replace(/javascript\s*:/gi, '');
         child.textContent = css;
       }
-      for (const attr of Array.from(child.attributes)) {
-        const name = attr.name.toLowerCase();
-        const val = attr.value.trim();
-        if (name.startsWith('on')) {
-          child.removeAttribute(attr.name);
-          continue;
-        }
-        if (name === 'href' || name === 'xlink:href' || name.endsWith(':href')) {
-          if (!val.startsWith('#')) {
-            child.removeAttribute(attr.name);
-          }
-          continue;
-        }
-        if (
-          name === 'style' &&
-          /(?:url\s*\(|@import|expression\s*\(|javascript\s*:)/i.test(val)
-        ) {
-          child.removeAttribute(attr.name);
-          continue;
-        }
-        if (/(?:javascript\s*:|data\s*:)/i.test(val)) {
-          child.removeAttribute(attr.name);
-        }
-      }
+      sanitizeElementAttrs(child);
       walk(child);
     }
   };
 
-  for (const attr of Array.from(root.attributes)) {
-    const name = attr.name.toLowerCase();
-    if (name.startsWith('on') || /(?:javascript\s*:|data\s*:)/i.test(attr.value)) {
-      root.removeAttribute(attr.name);
-    }
-  }
+  sanitizeElementAttrs(root);
   walk(root);
 
   let width = parseSvgNumericAttr(root.getAttribute('width'));
@@ -389,8 +388,16 @@ export function sanitizeSvgForRaster(
       .split(/[\s,]+/)
       .map((n) => parseFloat(n));
     if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
-      width = width || parts[2];
-      height = height || parts[3];
+      const vbW = parts[2];
+      const vbH = parts[3];
+      if (width && !height) {
+        height = width * (vbH / vbW);
+      } else if (!width && height) {
+        width = height * (vbW / vbH);
+      } else {
+        width = vbW;
+        height = vbH;
+      }
     }
   }
   if (!width || !height) {

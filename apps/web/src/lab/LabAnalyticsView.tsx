@@ -33,6 +33,7 @@ export const LabAnalyticsView: React.FC<LabAnalyticsViewProps> = ({ data, stats 
   const { bi } = useBi();
   const startSession = useLabQuizStore((s) => s.startSession);
   const [trendRange, setTrendRange] = useState<TrendRange>('7d');
+  const [selectedTrendIdx, setSelectedTrendIdx] = useState<number | null>(null);
 
   const qMap = useMemo(() => new Map(data.questions.map((q) => [q.id, q])), [data.questions]);
 
@@ -225,7 +226,7 @@ export const LabAnalyticsView: React.FC<LabAnalyticsViewProps> = ({ data, stats 
             <Clock className="w-3.5 h-3.5 text-sky-500" />
           </div>
           <div className="text-2xl font-semibold text-ink tabular-nums mt-2">
-            {stats.avgDurationSec !== null ? `${stats.avgDurationSec}s` : '—'}
+            {stats.avgDurationSec !== null ? `${stats.avgDurationSec}s` : '-'}
           </div>
         </Card>
 
@@ -267,7 +268,10 @@ export const LabAnalyticsView: React.FC<LabAnalyticsViewProps> = ({ data, stats 
                 <button
                   key={opt.k}
                   type="button"
-                  onClick={() => setTrendRange(opt.k)}
+                  onClick={() => {
+                    setTrendRange(opt.k);
+                    setSelectedTrendIdx(null);
+                  }}
                   className={`px-2.5 py-1 rounded-lg font-medium transition-all duration-150 ${
                     trendRange === opt.k ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted hover:text-ink'
                   }`}
@@ -278,60 +282,89 @@ export const LabAnalyticsView: React.FC<LabAnalyticsViewProps> = ({ data, stats 
             </div>
           </div>
 
-          <svg key={trendRange} viewBox="0 0 600 156" className="w-full h-44 overflow-visible">
-            <line x1="0" y1="130" x2="600" y2="130" stroke="var(--border)" strokeWidth="1" />
-            {trendSeries.map((d, i) => {
-              const x = i * barStep + (barStep - barW) / 2;
-              const centerX = i * barStep + barStep / 2;
-              const totalH = Math.round((d.total / maxBar) * 114);
-              const okH = d.total > 0 ? Math.round((d.correct / d.total) * totalH) : 0;
-              const showLabel = trendRange !== '30d' || i % 5 === 0 || i === trendSeries.length - 1;
-              return (
-                <g key={d.key}>
-                  {d.total > 0 ? (
-                    <>
-                      <rect
-                        x={x}
-                        y={130 - totalH}
-                        width={barW}
-                        height={totalH}
-                        rx="3"
-                        fill="var(--accent)"
-                        fillOpacity="0.24"
-                        className="anim-bar-grow"
-                      />
-                      <rect
-                        x={x}
-                        y={130 - okH}
-                        width={barW}
-                        height={okH}
-                        rx="3"
-                        fill="var(--accent)"
-                        className="anim-bar-grow"
-                      />
-                    </>
-                  ) : (
-                    <rect x={x} y={128} width={barW} height={2} rx="1" fill="var(--border)" />
-                  )}
-                  {showLabel && (
-                    <text x={centerX} y={148} textAnchor="middle" fontSize="10" fill="var(--text-muted)">
-                      {d.label}
-                    </text>
-                  )}
-                </g>
-              );
-            })}
-            {accLinePoints.includes(' ') && (
-              <polyline
-                fill="none"
-                stroke="#f59e0b"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                points={accLinePoints}
-              />
-            )}
-          </svg>
+          {selectedTrendIdx !== null && trendSeries[selectedTrendIdx] && (
+            <div className="text-[11px] text-ink-muted tabular-nums flex items-center gap-2">
+              <span className="font-medium text-ink">{trendSeries[selectedTrendIdx].label}</span>
+              <span>
+                {bi(
+                  `作答 ${trendSeries[selectedTrendIdx].total} 题 | 正确 ${trendSeries[selectedTrendIdx].correct} 题 (${trendSeries[selectedTrendIdx].acc}%)`,
+                  `${trendSeries[selectedTrendIdx].total} attempts | ${trendSeries[selectedTrendIdx].correct} right (${trendSeries[selectedTrendIdx].acc}%)`,
+                )}
+              </span>
+            </div>
+          )}
+
+          <div className="overflow-x-auto custom-scroll -mx-1 px-1">
+            <svg key={trendRange} viewBox="0 0 600 156" className="w-full min-w-[420px] h-44 overflow-visible">
+              <line x1="0" y1="130" x2="600" y2="130" stroke="var(--border)" strokeWidth="1" />
+              {trendSeries.map((d, i) => {
+                const x = i * barStep + (barStep - barW) / 2;
+                const centerX = i * barStep + barStep / 2;
+                const totalH = Math.round((d.total / maxBar) * 114);
+                const okH = d.total > 0 ? Math.round((d.correct / d.total) * totalH) : 0;
+                const showLabel = trendRange !== '30d' || i % 5 === 0 || i === trendSeries.length - 1;
+                const active = selectedTrendIdx === i;
+                return (
+                  <g
+                    key={d.key}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setSelectedTrendIdx(i)}
+                    onClick={() => setSelectedTrendIdx((prev) => (prev === i ? null : i))}
+                  >
+                    <rect
+                      x={i * barStep}
+                      y={10}
+                      width={barStep}
+                      height={120}
+                      fill={active ? 'var(--accent)' : 'transparent'}
+                      fillOpacity={active ? '0.07' : '0'}
+                    />
+                    {d.total > 0 ? (
+                      <>
+                        <rect
+                          x={x}
+                          y={130 - totalH}
+                          width={barW}
+                          height={totalH}
+                          rx="3"
+                          fill="var(--accent)"
+                          fillOpacity="0.24"
+                          className="anim-bar-grow"
+                        />
+                        <rect
+                          x={x}
+                          y={130 - okH}
+                          width={barW}
+                          height={okH}
+                          rx="3"
+                          fill="var(--accent)"
+                          className="anim-bar-grow"
+                        />
+                      </>
+                    ) : (
+                      <rect x={x} y={128} width={barW} height={2} rx="1" fill="var(--border)" />
+                    )}
+                    {showLabel && (
+                      <text x={centerX} y={148} textAnchor="middle" fontSize="11" fill="var(--text-muted)">
+                        {d.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+              {accLinePoints.includes(' ') && (
+                <polyline
+                  fill="none"
+                  stroke="#f59e0b"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  points={accLinePoints}
+                  className="pointer-events-none"
+                />
+              )}
+            </svg>
+          </div>
         </Card>
 
         <Card className="lg:col-span-5 space-y-4 anim-stagger" style={{ '--stagger-i': 7 } as React.CSSProperties}>
@@ -424,22 +457,27 @@ export const LabAnalyticsView: React.FC<LabAnalyticsViewProps> = ({ data, stats 
             <CalendarClock className="w-4 h-4 text-accent" />
             <h3 className="text-sm font-semibold text-ink">{bi('未来 14 天待复习量', '14-Day Review Schedule')}</h3>
           </div>
-          <div className="grid grid-cols-14 gap-1 items-end h-32 pt-3" style={{ gridTemplateColumns: 'repeat(14, minmax(0, 1fr))' }}>
-            {stats.workload14d.map((w) => {
-              const hPct = Math.round((w.count / maxWork) * 100);
-              return (
-                <div key={w.key} className="flex flex-col items-center justify-end h-full gap-1" title={`${w.label}: ${w.count}`}>
-                  <span className="text-[9px] text-ink-muted tabular-nums">{w.count > 0 ? w.count : ''}</span>
-                  <div className="w-full flex-1 flex items-end bg-surface-muted/60 rounded-t overflow-hidden">
-                    <div
-                      className="w-full rounded-t bg-accent/80 anim-bar-grow"
-                      style={{ height: `${w.count > 0 ? Math.max(8, hPct) : 0}%` }}
-                    />
+          <div className="overflow-x-auto custom-scroll -mx-1 px-1">
+            <div
+              className="grid gap-1.5 items-end h-32 pt-3 min-w-[420px]"
+              style={{ gridTemplateColumns: 'repeat(14, minmax(0, 1fr))' }}
+            >
+              {stats.workload14d.map((w) => {
+                const hPct = Math.round((w.count / maxWork) * 100);
+                return (
+                  <div key={w.key} className="flex flex-col items-center justify-end h-full gap-1" title={`${w.label}: ${w.count}`}>
+                    <span className="text-[10px] text-ink-muted tabular-nums">{w.count > 0 ? w.count : ''}</span>
+                    <div className="w-full flex-1 flex items-end bg-surface-muted/60 rounded-t overflow-hidden">
+                      <div
+                        className="w-full rounded-t bg-accent/80 anim-bar-grow"
+                        style={{ height: `${w.count > 0 ? Math.max(8, hPct) : 0}%` }}
+                      />
+                    </div>
+                    <span className="text-[10px] text-ink-muted whitespace-nowrap">{w.label}</span>
                   </div>
-                  <span className="text-[9px] text-ink-muted truncate max-w-full">{w.label}</span>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
         </Card>
 
@@ -451,7 +489,7 @@ export const LabAnalyticsView: React.FC<LabAnalyticsViewProps> = ({ data, stats 
           <div className="flex items-center gap-4">
             <div className="relative w-24 h-24 flex-shrink-0">
               <svg viewBox="0 0 110 110" className="w-full h-full -rotate-90">
-                <circle cx="55" cy="55" r="42" fill="none" stroke="var(--surface-muted)" strokeWidth="14" />
+                <circle cx="55" cy="55" r="42" fill="none" stroke="var(--surface-2)" strokeWidth="14" />
                 {durationBuckets.totalValid > 0 &&
                   durationBuckets.buckets.map((b) => {
                     if (b.count === 0) return null;
@@ -475,7 +513,7 @@ export const LabAnalyticsView: React.FC<LabAnalyticsViewProps> = ({ data, stats 
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center">
                 <span className="text-xs font-semibold text-ink tabular-nums">
-                  {stats.avgDurationSec !== null ? `${stats.avgDurationSec}s` : '—'}
+                  {stats.avgDurationSec !== null ? `${stats.avgDurationSec}s` : '-'}
                 </span>
               </div>
             </div>
@@ -520,8 +558,10 @@ export const LabAnalyticsView: React.FC<LabAnalyticsViewProps> = ({ data, stats 
           <div className="space-y-3">
             {topRiskQuestions.map(({ q, card }) => (
               <div key={q.id} className="p-3.5 rounded-xl border border-line bg-canvas/55 space-y-2 card-hover">
-                <div className="flex items-center gap-2 flex-wrap text-xs">
-                  <Badge tone="neutral">{q.sub} / {q.chap}</Badge>
+                <div className="flex items-center gap-2 flex-wrap text-xs min-w-0 max-w-full">
+                  <Badge tone="neutral" className="max-w-full">
+                    <span className="truncate">{q.sub} / {q.chap}</span>
+                  </Badge>
                   {card.isHyperRisk && <Badge tone="danger">{bi('易混错题', 'High-Conf Error')}</Badge>}
                   {card.isLuckyGuess && <Badge tone="warning">{bi('蒙对题目', 'Lucky Guess')}</Badge>}
                   <span className="text-[11px] font-mono text-ink-muted tabular-nums">

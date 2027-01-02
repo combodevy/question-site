@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import crypto from 'node:crypto';
-import { validateStrictQuestion } from '@qs/shared';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+    HistoryEntrySchema,
+    LabHistoryEntrySchema,
+    previewFsrsIntervals,
+    validateStrictQuestion,
+} from '@qs/shared';
 import { createTestContext, reqJson } from './test-helper.js';
 import { generateSalt, hashPassword } from '../src/lib/crypto.js';
 import {
@@ -33,7 +41,7 @@ describe('Security & correctness audit fixes (P1/P2/P3)', () => {
         while (cleanups.length) cleanups.pop()?.();
     });
 
-    it('P1-01: clientIp ignores CF-Connecting-IP unless trustCfProxy, prefers X-Real-IP -> first XFF -> socketIp', () => {
+    it('P1-01: clientIp ignores CF-Connecting-IP unless trustCfProxy, prefers X-Real-IP -> rightmost non-loopback XFF -> socketIp', () => {
         const spoofed = new Request('https://quiz.devy.cc.cd/api/auth/login', {
             headers: {
                 'cf-connecting-ip': '203.0.113.99',
@@ -50,7 +58,15 @@ describe('Security & correctness audit fixes (P1/P2/P3)', () => {
                 'x-forwarded-for': '127.0.0.1, 198.51.100.41, 198.51.100.42',
             },
         });
-        expect(clientIp(xffOnly, { trustCfProxy: false })).toBe('198.51.100.41');
+        // Rightmost non-loopback hop prevents attacker-prepended leftmost XFF spoofing
+        expect(clientIp(xffOnly, { trustCfProxy: false })).toBe('198.51.100.42');
+
+        const xffIpv4MappedLoopback = new Request('https://quiz.devy.cc.cd/api/auth/login', {
+            headers: {
+                'x-forwarded-for': '198.51.100.41, ::ffff:127.0.0.1',
+            },
+        });
+        expect(clientIp(xffIpv4MappedLoopback, { trustCfProxy: false })).toBe('198.51.100.41');
 
         const noHeaders = new Request('https://quiz.devy.cc.cd/api/auth/login');
         expect(clientIp(noHeaders, { trustCfProxy: false, socketIp: '192.0.2.55' })).toBe(
@@ -674,5 +690,347 @@ describe('Security & correctness audit fixes (P1/P2/P3)', () => {
         );
         expect(allowed.headers.get('access-control-allow-origin')).toBe('https://quiz.devy.cc.cd');
         expect(allowed.headers.get('access-control-allow-credentials')).toBe('true');
+    });
+
+    it('H2 & H3: fail_acct lockout survives 2-hit spray eviction and concurrent login burst cannot bypass lockout', async () => {
+        clearAllRateBuckets();
+        for (let i = 0; i < 10; i += 1) {
+            checkRateLimit('fail_acct:victim2', 10, 60_000);
+        }
+        expect(isRateBucketLocked('fail_acct:victim2', 10)).toBe(true);
+        // Spray with 2 hits per key so pass-1 single-hit eviction is bypassed and pass-2 runs
+        for (let i = 0; i < MAX_RATE_BUCKETS + 20; i += 1) {
+            checkRateLimit(`spray2:${i}`, 10, 60_000);
+            checkRateLimit(`spray2:${i}`, 10, 60_000);
+        }
+        expect(getRateBucketCount()).toBeLessThanOrEqual(MAX_RATE_BUCKETS);
+        expect(isRateBucketLocked('fail_acct:victim2', 10)).toBe(true);
+
+        clearAllRateBuckets();
+        const { db, app } = createTestContext();
+        cleanups.push(() => db.close());
+
+        await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'burstuser', password: 'CorrectPassword123!' },
+        });
+
+        const burst = await Promise.all(
+            Array.from({ length: 14 }, () =>
+                reqJson(app, '/api/auth/login', {
+                    method: 'POST',
+                    headers: { 'x-real-ip': '198.51.100.77' },
+                    body: { username: 'burstuser', password: 'WrongPassword!' },
+                })
+            )
+        );
+        const blocked = burst.filter((r) => r.status === 429);
+        const invalid = burst.filter((r) => r.status === 400);
+        expect(invalid.length).toBeLessThanOrEqual(10);
+        expect(blocked.length).toBeGreaterThanOrEqual(4);
+    });
+
+    it('H1, M2 & M4: media upload enforces 15-min rate window, bounds streamed body without Content-Length, and deletes bucket on account deletion', async () => {
+        clearAllRateBuckets();
+        const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qs-audit-media-'));
+        cleanups.push(() => fs.rmSync(mediaDir, { recursive: true, force: true }));
+
+        const { db, app } = createTestContext({ mediaDir });
+        cleanups.push(() => db.close());
+
+        const su = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'mediaowner', password: 'Password123!' },
+        });
+        const token = su.json?.token as string;
+        const tinyPng = new Uint8Array([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+            0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        ]);
+
+        // Streamed request > 5.5 MB with NO Content-Length header must return 413
+        const bigChunk = new Uint8Array(1024 * 1024);
+        let chunksLeft = 6;
+        const hugeStream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                if (chunksLeft > 0) {
+                    chunksLeft -= 1;
+                    controller.enqueue(bigChunk);
+                } else {
+                    controller.close();
+                }
+            },
+        });
+        const streamRes = await app.fetch(
+            new Request('https://quiz.devy.cc.cd/api/media/upload', {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                    'Content-Type': 'multipart/form-data; boundary=----audit',
+                },
+                body: hugeStream,
+                // @ts-expect-error Node fetch requires duplex for ReadableStream
+                duplex: 'half',
+            })
+        );
+        expect(streamRes.status).toBe(413);
+
+        // Upload a valid file and verify bucket exists, then delete account and verify bucket is purged
+        const fd = new FormData();
+        fd.append('file', new Blob([tinyPng], { type: 'image/png' }), 'ok.png');
+        const up = await app.fetch(
+            new Request('https://quiz.devy.cc.cd/api/media/upload', {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}` },
+                body: fd,
+            })
+        );
+        expect(up.status).toBe(200);
+        const upJson = (await up.json()) as { url: string };
+        const bucket = upJson.url.split('/')[3];
+        const bucketDir = path.join(mediaDir, 'u', bucket);
+        expect(fs.existsSync(bucketDir)).toBe(true);
+
+        const delRes = await reqJson(app, '/api/auth/delete-account', {
+            method: 'POST',
+            token,
+            body: { password: 'Password123!' },
+        });
+        expect(delRes.status).toBe(200);
+        expect(fs.existsSync(bucketDir)).toBe(false);
+    });
+
+    it('H6, H7, H8, M6 & M7: schema timestamp bounds, list-level option label preservation, strict MCQ/fill validation, and FSRS clock-skew safety', async () => {
+        // Bounded timestamps
+        expect(
+            HistoryEntrySchema.safeParse({ rid: 'r1', id: 'q1', r: true, t: 9e15 }).success
+        ).toBe(false);
+        expect(
+            LabHistoryEntrySchema.safeParse({ rid: 'r1', id: 'q1', r: true, t: 9e15 }).success
+        ).toBe(false);
+
+        // Preserve legitimate scientific/composite options without mangling prefixes
+        const sci = validateStrictQuestion(
+            {
+                id: 'q-sci',
+                type: 'mcq',
+                q: 'Which organism is a model bacterium?',
+                o: ['E. coli', 'C、N、O', 'U.S.A.', 'A、B均正确'],
+                a: 'A',
+                sub: 'Bio',
+                chap: 'Ch1',
+            },
+            { requireId: true }
+        );
+        expect(sci.ok).toBe(true);
+        if (sci.ok) {
+            expect(sci.question.o).toEqual(['E. coli', 'C、N、O', 'U.S.A.', 'A、B均正确']);
+        }
+
+        // Still strips genuine letter-prefixed option lists and rejects conflicting duplicate labels
+        const labeled = validateStrictQuestion(
+            {
+                id: 'q-lab',
+                type: 'mcq',
+                q: 'Pick B',
+                o: ['A. Alpha', 'B. Beta', 'C. Gamma', 'D. Delta'],
+                a: 'Ｂ', // full-width B normalized
+                sub: 'S',
+                chap: 'C',
+            },
+            { requireId: true }
+        );
+        expect(labeled.ok).toBe(true);
+        if (labeled.ok) {
+            expect(labeled.question.o).toEqual(['Alpha', 'Beta', 'Gamma', 'Delta']);
+            expect(labeled.question.a).toBe('B');
+        }
+
+        // Multi-answer string in single-choice mcq must be rejected (never silently truncated to 'A')
+        const badMcq = validateStrictQuestion(
+            {
+                id: 'q-multi-in-mcq',
+                type: 'mcq',
+                q: 'Select one',
+                o: ['One', 'Two', 'Three', 'Four'],
+                a: 'A、B',
+                sub: 'S',
+                chap: 'C',
+            },
+            { requireId: true }
+        );
+        expect(badMcq.ok).toBe(false);
+
+        // Delimiter-only fill answers rejected
+        const badFill = validateStrictQuestion(
+            {
+                id: 'q-bad-fill',
+                type: 'fill',
+                q: 'Blank ___',
+                o: [],
+                a: ';; | ;;',
+                sub: 'S',
+                chap: 'C',
+            },
+            { requireId: true }
+        );
+        expect(badFill.ok).toBe(false);
+
+        // FSRS preview intervals handle future-skewed existing timestamps without producing 0 or NaN
+        const now = Date.now();
+        const preview = previewFsrsIntervals(
+            [{ rid: 'fut', id: 'q1', r: true, t: now + 3_600_000 }],
+            { nowMs: now, desiredRetention: 0.9 }
+        );
+        expect(preview[1]).toBeGreaterThanOrEqual(1);
+        expect(preview[3]).toBeGreaterThanOrEqual(preview[2]);
+        expect(preview[4]).toBeGreaterThanOrEqual(preview[3]);
+    });
+
+    it('H9, H10, M1, M3 & L1: LWW guards on flags/English progress, legacy stale metadata preserves trash, admin dossier tolerates bad timestamps & LIKE escapes backslash', async () => {
+        const { db, app } = createTestContext();
+        cleanups.push(() => db.close());
+
+        await seedAdmin(db);
+        const admLogin = await reqJson(app, '/api/auth/login', {
+            method: 'POST',
+            body: { username: 'admin', password: 'AdminPass123!' },
+        });
+        const adminToken = admLogin.json?.token as string;
+
+        const su = await reqJson(app, '/api/auth/signup', {
+            method: 'POST',
+            body: { username: 'lww_user', password: 'Password123!' },
+        });
+        const token = su.json?.token as string;
+        const userId = (su.json?.user as { id: string }).id;
+
+        // H9: Older updatedAt cannot overwrite newer set_flag / upsert_english_progress / lab_set_flag
+        await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    { opId: 'f-new', op: 'set_flag', questionId: 'q1', starred: true, updatedAt: 2000 },
+                    { opId: 'f-old', op: 'set_flag', questionId: 'q1', starred: false, updatedAt: 1000 },
+                    {
+                        opId: 'ep-new',
+                        op: 'upsert_english_progress',
+                        paperId: 'cet4-1',
+                        answers: { '1': 'A' },
+                        graded: true,
+                        result: { correct: 1, total: 1 },
+                        updatedAt: 5000,
+                    },
+                    {
+                        opId: 'ep-old',
+                        op: 'upsert_english_progress',
+                        paperId: 'cet4-1',
+                        answers: {},
+                        graded: false,
+                        result: null,
+                        updatedAt: 3000,
+                    },
+                ],
+            },
+        });
+        const pull = await reqJson(app, '/api/sync/pull?cursor=0', { token });
+        expect((pull.json?.flags as Array<{ questionId: string; starred: boolean }>)[0]?.starred).toBe(true);
+        const epRow = (pull.json?.englishProgress as Array<{ paperId: string; graded: boolean }>)[0];
+        expect(epRow?.graded).toBe(true);
+
+        await reqJson(app, '/api/lab/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    { opId: 'lf-new', op: 'lab_set_flag', questionId: 'q1', starred: true, updatedAt: 4000 },
+                    { opId: 'lf-old', op: 'lab_set_flag', questionId: 'q1', starred: false, updatedAt: 2000 },
+                ],
+            },
+        });
+        const labPull = await reqJson(app, '/api/lab/sync/pull?cursor=0&bankCursor=0', { token });
+        expect(
+            (labPull.json?.flags as Array<{ questionId: string; starred: boolean }>)[0]?.starred
+        ).toBe(true);
+
+        // H6: Corrupt extreme timestamp in DB must not crash admin user-dossier with HTTP 500
+        db.prepare(
+            'INSERT INTO v2_answer_history (user_id, rid, question_id, is_correct, answered_at, sync_seq) VALUES (?, ?, ?, 1, ?, 1)'
+        ).run(userId, 'bad-ts-rid', 'q1', 1e16);
+        const dossierRes = await reqJson(app, `/api/admin/user-dossier?userId=${userId}`, {
+            token: adminToken,
+        });
+        expect(dossierRes.status).toBe(200);
+
+        // L1: Backslash in users-list LIKE query must be escaped and not match wildcard characters
+        const escRes = await reqJson(app, `/api/admin/users-list?q=${encodeURIComponent('\\_')}`, {
+            token: adminToken,
+        });
+        expect(escRes.status).toBe(200);
+        expect((escRes.json?.users as unknown[]).length).toBe(0);
+
+        // M3: Duplicate create-user returns 400; delete-users deduplicates IDs; bad setId returns 400
+        const dupUser = await reqJson(app, '/api/admin/create-user', {
+            method: 'POST',
+            token: adminToken,
+            body: { username: 'lww_user', password: 'Password123!' },
+        });
+        expect(dupUser.status).toBe(400);
+
+        const badBankUpd = await reqJson(app, '/api/admin/users-update-bank', {
+            method: 'POST',
+            token: adminToken,
+            body: { userId: 12345, setId: 'abc', questions: [] },
+        });
+        expect(badBankUpd.status).toBe(400);
+
+        // H10: Legacy stale metadata-only save must NOT purge server trash
+        const saveA = await reqJson(app, '/api/save-question-set', {
+            method: 'POST',
+            token,
+            body: {
+                name: 'LegacyTrashTest',
+                version: pull.json?.version ?? 0,
+                questions: [{ id: 'lq1', type: 'tf', q: 'Active', o: [], a: 'T', sub: 'S', chap: 'C', d: '' }],
+                state: {
+                    trash: { S: { C: [{ id: 'lt1', type: 'tf', q: 'Trashed', o: [], a: 'F', sub: 'S', chap: 'C' }] } },
+                },
+            },
+        });
+        expect(saveA.status).toBe(200);
+        const v1 = saveA.json?.version as number;
+        // Advance version on server
+        await reqJson(app, '/api/sync/push', {
+            method: 'POST',
+            token,
+            body: {
+                mutations: [
+                    {
+                        opId: 'adv-v',
+                        op: 'upsert_question',
+                        question: { id: 'lq2', type: 'tf', q: 'Active 2', o: [], a: 'T', sub: 'S', chap: 'C', d: '' },
+                    },
+                ],
+            },
+        });
+        // Stale client sends metadata-only save (skipQuestionsUpdate) with empty trash and old version v1
+        const staleMeta = await reqJson(app, '/api/save-question-set', {
+            method: 'POST',
+            token,
+            body: {
+                name: 'LegacyTrashTest',
+                version: v1,
+                skipQuestionsUpdate: true,
+                state: { trash: {} },
+            },
+        });
+        expect(staleMeta.status).toBe(200);
+        const lt1 = db
+            .prepare('SELECT purged, deleted_at FROM v2_questions WHERE user_id = ? AND id = ?')
+            .get(userId, 'lt1') as { purged: number; deleted_at: number | null };
+        expect(lt1.purged).toBe(0);
+        expect(lt1.deleted_at).not.toBeNull();
     });
 });

@@ -14,6 +14,16 @@ import { getLabSyncEngine } from '@/lab/syncEngine';
 import { useLabSyncStore } from '@/lab/useLabSyncStore';
 import { localDayKey, naturalCompare } from '@/lib/text';
 
+const UTC8_OFFSET_MS = 8 * 3_600_000;
+
+function utc8DayKey(ts: number): string {
+  const d = new Date(ts + UTC8_OFFSET_MS);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 export interface LiveLabSnapshot {
   loading: boolean;
   questions: LabQuestion[];
@@ -45,30 +55,37 @@ export function useLiveLabData(): LiveLabSnapshot {
     }
 
     void (async () => {
-      const [allQ, history, flags, bankNameMeta, lastPracMeta, settingsMeta] = await Promise.all([
-        engine.db.questions.toArray(),
-        engine.db.history.orderBy('t').toArray(),
-        engine.db.flags.toArray(),
-        engine.db.meta.get('bankName'),
-        engine.db.meta.get('lastPracticeTime'),
-        engine.db.meta.get('settings'),
-      ]);
-      if (cancelled) return;
+      try {
+        const [allQ, history, flags, bankNameMeta, lastPracMeta, settingsMeta] = await Promise.all([
+          engine.db.questions.toArray(),
+          engine.db.history.orderBy('t').toArray(),
+          engine.db.flags.toArray(),
+          engine.db.meta.get('bankName'),
+          engine.db.meta.get('lastPracticeTime'),
+          engine.db.meta.get('settings'),
+        ]);
+        if (cancelled) return;
 
-      const activeQ = allQ.filter((q) => q.deletedAt === null || q.deletedAt === undefined);
-      const flagsMap = new Map<string, LabFlag>();
-      for (const f of flags) flagsMap.set(f.questionId, f);
+        const activeQ = allQ.filter((q) => q.deletedAt === null || q.deletedAt === undefined);
+        const flagsMap = new Map<string, LabFlag>();
+        for (const f of flags) flagsMap.set(f.questionId, f);
 
-      setSnap({
-        loading: false,
-        questions: activeQ,
-        history,
-        flagsMap,
-        settings: parseLabSettings(settingsMeta?.value),
-        bankName: typeof bankNameMeta?.value === 'string' ? bankNameMeta.value : '',
-        lastPracticeTime:
-          typeof lastPracMeta?.value === 'number' ? lastPracMeta.value : null,
-      });
+        setSnap({
+          loading: false,
+          questions: activeQ,
+          history,
+          flagsMap,
+          settings: parseLabSettings(settingsMeta?.value),
+          bankName: typeof bankNameMeta?.value === 'string' ? bankNameMeta.value : '',
+          lastPracticeTime:
+            typeof lastPracMeta?.value === 'number' ? lastPracMeta.value : null,
+        });
+      } catch (err) {
+        console.error('[Lab] Failed to load live snapshot', err);
+        if (!cancelled) {
+          setSnap((prev) => ({ ...prev, loading: false }));
+        }
+      }
     })();
 
     return () => {
@@ -244,7 +261,7 @@ export function useLabStats(data: LiveLabSnapshot): LabStats {
       }
 
       if (state.dueAt !== null) {
-        const dueKey = state.dueAt <= endOfToday ? todayKey : localDayKey(state.dueAt);
+        const dueKey = state.dueAt <= endOfToday ? utc8DayKey(endOfToday) : utc8DayKey(state.dueAt);
         workloadMap.set(dueKey, (workloadMap.get(dueKey) || 0) + 1);
       }
     }
@@ -255,12 +272,12 @@ export function useLabStats(data: LiveLabSnapshot): LabStats {
 
     const workload14d: Array<{ key: string; label: string; count: number }> = [];
     for (let i = 0; i < 14; i += 1) {
-      const d = new Date(nowMs);
-      d.setDate(d.getDate() + i);
-      const k = localDayKey(d);
+      const targetTs = endOfToday + i * 86_400_000;
+      const k = utc8DayKey(targetTs);
+      const d = new Date(targetTs + UTC8_OFFSET_MS);
       workload14d.push({
         key: k,
-        label: i === 0 ? '今日' : `${d.getMonth() + 1}/${d.getDate()}`,
+        label: i === 0 ? '今日' : `${d.getUTCMonth() + 1}/${d.getUTCDate()}`,
         count: workloadMap.get(k) || 0,
       });
     }

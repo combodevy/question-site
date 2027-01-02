@@ -496,36 +496,39 @@ export function createSyncV2Router(): Hono<AppEnv> {
                 } else if (m.op === 'set_flag') {
                     const existingFlag = rawDb
                         .prepare(
-                            'SELECT starred, mistake_hidden FROM v2_question_flags WHERE user_id = ? AND question_id = ?'
+                            'SELECT starred, mistake_hidden, updated_at FROM v2_question_flags WHERE user_id = ? AND question_id = ?'
                         )
                         .get(authUser.id, m.questionId) as
-                        | { starred: number; mistake_hidden: number }
+                        | { starred: number; mistake_hidden: number; updated_at: number }
                         | undefined;
 
-                    const nextStarred =
-                        typeof m.starred === 'boolean'
-                            ? m.starred
-                                ? 1
-                                : 0
-                            : (existingFlag?.starred ?? 0);
-                    const nextHidden =
-                        typeof m.mistakeHidden === 'boolean'
-                            ? m.mistakeHidden
-                                ? 1
-                                : 0
-                            : (existingFlag?.mistake_hidden ?? 0);
+                    const opUpdatedAt = m.updatedAt ?? now;
+                    if (!existingFlag || opUpdatedAt >= existingFlag.updated_at) {
+                        const nextStarred =
+                            typeof m.starred === 'boolean'
+                                ? m.starred
+                                    ? 1
+                                    : 0
+                                : (existingFlag?.starred ?? 0);
+                        const nextHidden =
+                            typeof m.mistakeHidden === 'boolean'
+                                ? m.mistakeHidden
+                                    ? 1
+                                    : 0
+                                : (existingFlag?.mistake_hidden ?? 0);
 
-                    rawDb
-                        .prepare(
-                            `INSERT INTO v2_question_flags (user_id, question_id, starred, mistake_hidden, updated_at, sync_seq)
-                             VALUES (?, ?, ?, ?, ?, ?)
-                             ON CONFLICT(user_id, question_id) DO UPDATE SET
-                                starred = excluded.starred,
-                                mistake_hidden = excluded.mistake_hidden,
-                                updated_at = excluded.updated_at,
-                                sync_seq = excluded.sync_seq`
-                        )
-                        .run(authUser.id, m.questionId, nextStarred, nextHidden, m.updatedAt ?? now, seq);
+                        rawDb
+                            .prepare(
+                                `INSERT INTO v2_question_flags (user_id, question_id, starred, mistake_hidden, updated_at, sync_seq)
+                                 VALUES (?, ?, ?, ?, ?, ?)
+                                 ON CONFLICT(user_id, question_id) DO UPDATE SET
+                                    starred = excluded.starred,
+                                    mistake_hidden = excluded.mistake_hidden,
+                                    updated_at = excluded.updated_at,
+                                    sync_seq = excluded.sync_seq`
+                            )
+                            .run(authUser.id, m.questionId, nextStarred, nextHidden, opUpdatedAt, seq);
+                    }
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
                 } else if (m.op === 'restore_hidden_mistakes') {
                     rawDb
@@ -548,27 +551,37 @@ export function createSyncV2Router(): Hono<AppEnv> {
                     }
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
                 } else if (m.op === 'upsert_english_progress') {
-                    rawDb
+                    const opUpdatedAt = m.updatedAt ?? now;
+                    const existingEng = rawDb
                         .prepare(
-                            `INSERT INTO v2_english_progress
-                                (user_id, paper_id, answers_json, graded, result_json, updated_at, sync_seq)
-                             VALUES (?, ?, ?, ?, ?, ?, ?)
-                             ON CONFLICT(user_id, paper_id) DO UPDATE SET
-                                answers_json = excluded.answers_json,
-                                graded = excluded.graded,
-                                result_json = excluded.result_json,
-                                updated_at = excluded.updated_at,
-                                sync_seq = excluded.sync_seq`
+                            'SELECT graded, updated_at FROM v2_english_progress WHERE user_id = ? AND paper_id = ?'
                         )
-                        .run(
-                            authUser.id,
-                            m.paperId,
-                            JSON.stringify(m.answers),
-                            m.graded ? 1 : 0,
-                            m.result ? JSON.stringify(m.result) : null,
-                            m.updatedAt ?? now,
-                            seq
-                        );
+                        .get(authUser.id, m.paperId) as
+                        | { graded: number; updated_at: number }
+                        | undefined;
+                    if (!existingEng || opUpdatedAt >= existingEng.updated_at) {
+                        rawDb
+                            .prepare(
+                                `INSERT INTO v2_english_progress
+                                    (user_id, paper_id, answers_json, graded, result_json, updated_at, sync_seq)
+                                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                                 ON CONFLICT(user_id, paper_id) DO UPDATE SET
+                                    answers_json = excluded.answers_json,
+                                    graded = excluded.graded,
+                                    result_json = excluded.result_json,
+                                    updated_at = excluded.updated_at,
+                                    sync_seq = excluded.sync_seq`
+                            )
+                            .run(
+                                authUser.id,
+                                m.paperId,
+                                JSON.stringify(m.answers),
+                                m.graded ? 1 : 0,
+                                m.result ? JSON.stringify(m.result) : null,
+                                opUpdatedAt,
+                                seq
+                            );
+                    }
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
                 }
 

@@ -257,8 +257,10 @@ export const LabMistakesView: React.FC<LabMistakesViewProps> = ({ data, stats })
                 data-testid={`lab-mistake-card-${q.id}`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <Badge tone="accent">{q.sub} / {q.chap}</Badge>
+                  <div className="flex items-center gap-1.5 flex-wrap min-w-0 max-w-full">
+                    <Badge tone="accent" className="max-w-full">
+                      <span className="truncate">{q.sub} / {q.chap}</span>
+                    </Badge>
                     {card?.isHyperRisk && (
                       <Badge tone="danger">
                         <ShieldAlert className="w-3 h-3" />

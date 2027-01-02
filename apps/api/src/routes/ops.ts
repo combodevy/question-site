@@ -1,35 +1,58 @@
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { Hono, type Context } from 'hono';
 import { readJsonBody } from '../lib/crypto.js';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
 import type { AppEnv } from '../types.js';
 
+const execFileAsync = promisify(execFile);
 const METRICS_TTL_MS = 3000;
 const MAX_ACTION_BODY_BYTES = 64 * 1024;
 
-let cachedMetrics: Record<string, unknown> | null = null;
-let lastMetricsTime = 0;
-
-function safeExecFile(cmd: string, args: string[], fallback = '', timeout = 5000): string {
+async function safeExecFile(
+    cmd: string,
+    args: string[],
+    fallback = '',
+    timeout = 5000
+): Promise<string> {
     try {
-        return execFileSync(cmd, args, { encoding: 'utf8', timeout }).trim();
+        const { stdout } = await execFileAsync(cmd, args, { encoding: 'utf8', timeout });
+        return String(stdout ?? '').trim();
     } catch {
         return fallback;
     }
 }
 
-function collectSystemMetrics(dbPath: string) {
+async function collectSystemMetrics(dbPath: string) {
     const cpus = os.cpus();
     const loadavg = os.loadavg();
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
     const usedMem = totalMem - freeMem;
 
+    const dataDir = path.dirname(dbPath);
+    const backupDir = '/opt/question-site/backups';
+    const hasBackupDir = fs.existsSync(backupDir);
+    const hasNginxLog = fs.existsSync('/var/log/nginx/quiz.access.log');
+
+    const [dfOut, dataSizeRaw, backupSizeRaw, apiStatus, nginxStatus, ssOut, journalLogs, nginxLogs] =
+        await Promise.all([
+            safeExecFile('df', ['-h', '/']),
+            safeExecFile('du', ['-sh', dataDir], '0M'),
+            hasBackupDir ? safeExecFile('du', ['-sh', backupDir], '0M') : Promise.resolve('0M'),
+            safeExecFile('systemctl', ['is-active', 'question-site-api'], 'unknown'),
+            safeExecFile('systemctl', ['is-active', 'nginx'], 'inactive'),
+            safeExecFile('ss', ['-tln']),
+            safeExecFile('journalctl', ['-u', 'question-site-api', '-n', '40', '--no-pager'], '暂无日志'),
+            hasNginxLog
+                ? safeExecFile('tail', ['-n', '30', '/var/log/nginx/quiz.access.log'], '暂无日志')
+                : Promise.resolve('暂无日志'),
+        ]);
+
     let disk = { total: '0G', used: '0G', avail: '0G', percent: '0%' };
-    const dfOut = safeExecFile('df', ['-h', '/']);
     const dfLines = dfOut.split('\n');
     const lastLine = dfLines[dfLines.length - 1] || '';
     const parts = lastLine.trim().split(/\s+/);
@@ -37,12 +60,8 @@ function collectSystemMetrics(dbPath: string) {
         disk = { total: parts[1], used: parts[2], avail: parts[3], percent: parts[4] };
     }
 
-    const dataDir = path.dirname(dbPath);
-    const dataSize = safeExecFile('du', ['-sh', dataDir], '0M').split(/\s+/)[0] || '0M';
-    const backupDir = '/opt/question-site/backups';
-    const backupSize = fs.existsSync(backupDir)
-        ? safeExecFile('du', ['-sh', backupDir], '0M').split(/\s+/)[0] || '0M'
-        : '0M';
+    const dataSize = dataSizeRaw.split(/\s+/)[0] || '0M';
+    const backupSize = backupSizeRaw.split(/\s+/)[0] || '0M';
 
     let d1DbSize = '0.0M';
     try {
@@ -53,10 +72,6 @@ function collectSystemMetrics(dbPath: string) {
         // ignore stat failure
     }
 
-    const apiStatus = safeExecFile('systemctl', ['is-active', 'question-site-api'], 'active');
-    const nginxStatus = safeExecFile('systemctl', ['is-active', 'nginx'], 'inactive');
-
-    const ssOut = safeExecFile('ss', ['-tln']);
     const openPorts = ssOut
         .split('\n')
         .map((line) => line.trim().split(/\s+/)[3] || '')
@@ -64,35 +79,29 @@ function collectSystemMetrics(dbPath: string) {
 
     let backups: Array<{ name: string; mtime: Date; size: string }> = [];
     try {
-        if (fs.existsSync(backupDir)) {
+        if (hasBackupDir) {
             const dirs = fs
                 .readdirSync(backupDir)
                 .filter((d) => !d.startsWith('.'))
                 .sort()
                 .reverse()
                 .slice(0, 10);
-            backups = dirs.map((d, idx) => {
-                const p = path.join(backupDir, d);
-                const stat = fs.statSync(p);
-                const size =
-                    idx < 6
-                        ? safeExecFile('du', ['-sh', p], '约 8K').split(/\s+/)[0] || '约 8K'
-                        : '已归档';
-                return { name: d, mtime: stat.mtime, size };
-            });
+            backups = await Promise.all(
+                dirs.map(async (d, idx) => {
+                    const p = path.join(backupDir, d);
+                    const stat = fs.statSync(p);
+                    const size =
+                        idx < 6
+                            ? (await safeExecFile('du', ['-sh', p], '约 8K')).split(/\s+/)[0] ||
+                              '约 8K'
+                            : '已归档';
+                    return { name: d, mtime: stat.mtime, size };
+                })
+            );
         }
     } catch {
         // ignore
     }
-
-    const journalLogs = safeExecFile(
-        'journalctl',
-        ['-u', 'question-site-api', '-n', '40', '--no-pager'],
-        '暂无日志'
-    );
-    const nginxLogs = fs.existsSync('/var/log/nginx/quiz.access.log')
-        ? safeExecFile('tail', ['-n', '30', '/var/log/nginx/quiz.access.log'], '暂无日志')
-        : '暂无日志';
 
     return {
         timestamp: new Date().toISOString(),
@@ -142,15 +151,24 @@ export function createOpsRouter(): Hono<AppEnv> {
     const router = new Hono<AppEnv>();
     router.use('*', requireAuth, requireAdmin);
 
-    const handleMetrics = (c: Context<AppEnv>) => {
+    let cachedMetrics: Record<string, unknown> | null = null;
+    let lastMetricsTime = 0;
+    let inflightMetrics: Promise<Record<string, unknown>> | null = null;
+
+    const handleMetrics = async (c: Context<AppEnv>) => {
         const config = c.get('config');
         const now = Date.now();
         if (cachedMetrics && now - lastMetricsTime < METRICS_TTL_MS) {
             return c.json({ ok: true, metrics: cachedMetrics, cached: true }, 200);
         }
-        const metrics = collectSystemMetrics(config.dbPath);
+        if (!inflightMetrics) {
+            inflightMetrics = collectSystemMetrics(config.dbPath).finally(() => {
+                inflightMetrics = null;
+            });
+        }
+        const metrics = await inflightMetrics;
         cachedMetrics = metrics;
-        lastMetricsTime = now;
+        lastMetricsTime = Date.now();
         return c.json({ ok: true, metrics }, 200);
     };
 
@@ -169,11 +187,11 @@ export function createOpsRouter(): Hono<AppEnv> {
 
         if (action === 'backup') {
             try {
-                const out = execFileSync('/opt/question-site/manage.sh', ['backup'], {
+                const { stdout } = await execFileAsync('/opt/question-site/manage.sh', ['backup'], {
                     encoding: 'utf8',
                     timeout: 15000,
-                }).trim();
-                return c.json({ ok: true, message: '备份执行成功', output: out }, 200);
+                });
+                return c.json({ ok: true, message: '备份执行成功', output: String(stdout ?? '').trim() }, 200);
             } catch (err) {
                 return c.json(
                     { error: '备份执行失败: ' + String((err as Error)?.message || err) },
@@ -190,9 +208,12 @@ export function createOpsRouter(): Hono<AppEnv> {
                         detached: true,
                         stdio: 'ignore',
                     });
+                    child.on('error', (err) => {
+                        console.error('[Ops] restart-api spawn failed:', err);
+                    });
                     child.unref();
-                } catch {
-                    // ignore
+                } catch (err) {
+                    console.error('[Ops] restart-api failed:', err);
                 }
             }, 200);
             return c.json({ ok: true, message: 'API 服务已触发重启' }, 200);

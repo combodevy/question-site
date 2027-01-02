@@ -243,8 +243,8 @@ export const AdminUsersView: React.FC<{ onInspectBank?: (userId: string) => void
         </div>
       </div>
 
-      <Card padding="sm" className="flex items-center gap-3">
-        <div className="relative flex-1 max-w-sm">
+      <Card padding="sm" className="flex flex-wrap items-center gap-2.5">
+        <div className="relative flex-1 min-w-[180px] max-w-sm">
           <Search className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             value={search}
@@ -256,14 +256,14 @@ export const AdminUsersView: React.FC<{ onInspectBank?: (userId: string) => void
             className="w-full h-9 pl-9 pr-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
           />
         </div>
-        <Button size="sm" variant="outline" onClick={() => void loadUsers(meta.page, search)} loading={loading}>
+        <Button size="sm" variant="outline" onClick={() => void loadUsers(meta.page, search)} loading={loading} className="whitespace-nowrap">
           刷新列表
         </Button>
       </Card>
 
       <Card padding="none" className="overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+        <div className="overflow-x-auto custom-scroll">
+          <table className="w-full min-w-[680px] text-left text-xs">
             <thead className="bg-surface-muted/60 border-b border-line text-ink-muted">
               <tr>
                 <th className="p-3 w-10">
@@ -284,13 +284,13 @@ export const AdminUsersView: React.FC<{ onInspectBank?: (userId: string) => void
                     className="accent-[var(--accent)]"
                   />
                 </th>
-                <th className="p-3">用户名</th>
-                <th className="p-3">题量</th>
-                <th className="p-3">同步次数</th>
-                <th className="p-3">冲突 / 错误</th>
-                <th className="p-3">最近 IP</th>
-                <th className="p-3">最近活跃</th>
-                <th className="p-3 text-right">操作</th>
+                <th className="p-3 whitespace-nowrap">用户名</th>
+                <th className="p-3 whitespace-nowrap">题量</th>
+                <th className="p-3 whitespace-nowrap">同步次数</th>
+                <th className="p-3 whitespace-nowrap">冲突 / 错误</th>
+                <th className="p-3 whitespace-nowrap">最近 IP</th>
+                <th className="p-3 whitespace-nowrap">最近活跃</th>
+                <th className="p-3 text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -312,15 +312,15 @@ export const AdminUsersView: React.FC<{ onInspectBank?: (userId: string) => void
                       />
                     )}
                   </td>
-                  <td className="p-3 font-medium text-ink">
+                  <td className="p-3 font-medium text-ink whitespace-nowrap">
                     <div className="flex items-center gap-1.5">
                       <span>{u.username}</span>
                       {u.is_admin && <Badge tone="accent">Admin</Badge>}
                     </div>
                   </td>
-                  <td className="p-3 tabular-nums">{u.question_count}</td>
-                  <td className="p-3 tabular-nums">{u.sync_count}</td>
-                  <td className="p-3 tabular-nums">
+                  <td className="p-3 tabular-nums whitespace-nowrap">{u.question_count}</td>
+                  <td className="p-3 tabular-nums whitespace-nowrap">{u.sync_count}</td>
+                  <td className="p-3 tabular-nums whitespace-nowrap">
                     {u.conflict_count > 0 || u.error_count > 0 ? (
                       <span className="text-amber-600 dark:text-amber-400">
                         {u.conflict_count} / {u.error_count}
@@ -329,9 +329,9 @@ export const AdminUsersView: React.FC<{ onInspectBank?: (userId: string) => void
                       <span className="text-ink-muted">0 / 0</span>
                     )}
                   </td>
-                  <td className="p-3 font-mono text-ink-muted">{u.last_ip}</td>
-                  <td className="p-3 text-ink-muted">{u.last_active_at}</td>
-                  <td className="p-3 text-right">
+                  <td className="p-3 font-mono text-ink-muted whitespace-nowrap">{u.last_ip}</td>
+                  <td className="p-3 text-ink-muted whitespace-nowrap">{u.last_active_at}</td>
+                  <td className="p-3 text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-1">
                       <Button size="sm" variant="ghost" onClick={() => void openDossier(u.id)} title="360 档案">
                         <Eye className="w-3.5 h-3.5" />

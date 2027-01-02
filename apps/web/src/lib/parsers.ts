@@ -2006,10 +2006,44 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
     for (let i = 1; i <= doc.numPages; i++) {
       const page = await doc.getPage(i);
       const content = await page.getTextContent();
-      const strings = content.items
-        .map((it) => ('str' in it ? it.str : ''))
-        .filter(Boolean);
-      pages.push(strings.join(' '));
+      const lines: string[] = [];
+      let curLine = '';
+      let prevY: number | null = null;
+      let prevLineHeight = 12;
+      for (const rawIt of content.items) {
+        if (!('str' in rawIt)) continue;
+        const item = rawIt as { str: string; hasEOL?: boolean; transform?: number[]; height?: number };
+        const str = item.str;
+        const y = Array.isArray(item.transform) && typeof item.transform[5] === 'number' ? item.transform[5] : null;
+        const h = typeof item.height === 'number' && item.height > 2 ? item.height : prevLineHeight;
+
+        if (prevY !== null && y !== null && Math.abs(y - prevY) > Math.max(4, h * 0.45)) {
+          if (curLine.trim()) lines.push(curLine.trimEnd());
+          curLine = '';
+        }
+        if (str) {
+          if (curLine && !curLine.endsWith(' ') && !str.startsWith(' ')) {
+            // Insert space only between ASCII words; avoid breaking CJK tokens unnecessarily
+            const prevCh = curLine[curLine.length - 1];
+            const nextCh = str[0];
+            if (/[A-Za-z0-9.,;:!?)]/.test(prevCh) && /[A-Za-z0-9(]/.test(nextCh)) {
+              curLine += ' ';
+            }
+          }
+          curLine += str;
+        }
+        if (y !== null) {
+          prevY = y;
+          prevLineHeight = h;
+        }
+        if (item.hasEOL) {
+          if (curLine.trim()) lines.push(curLine.trimEnd());
+          curLine = '';
+          prevY = null;
+        }
+      }
+      if (curLine.trim()) lines.push(curLine.trimEnd());
+      pages.push(lines.join('\n'));
     }
     return { kind: 'text', text: pages.join('\n\n') };
   }
@@ -2069,10 +2103,10 @@ export function findSimilarPairs(
 }
 
 export function exportBankJson(questions: Question[], filename?: string): void {
-  const out: Record<string, Record<string, Array<Omit<Question, 'sub' | 'chap'>>>> = {};
+  const out: Record<string, Record<string, Array<Omit<Question, 'sub' | 'chap'>>>> = Object.create(null);
   for (const q of questions) {
-    if (!out[q.sub]) out[q.sub] = {};
-    if (!out[q.sub][q.chap]) out[q.sub][q.chap] = [];
+    if (!Object.prototype.hasOwnProperty.call(out, q.sub)) out[q.sub] = Object.create(null);
+    if (!Object.prototype.hasOwnProperty.call(out[q.sub], q.chap)) out[q.sub][q.chap] = [];
     const { sub: _s, chap: _c, ...rest } = q;
     out[q.sub][q.chap].push(rest);
   }
@@ -2144,6 +2178,9 @@ export function openPrintableSheet(
                 : '',
           )
           .join('');
+        const psgHtml = q.psg
+          ? `<div class="psg" style="margin:6px 0 8px;padding:8px 10px;border-left:3px solid #94a3b8;background:#f8fafc;font-size:13px;line-height:1.65;white-space:pre-wrap">${renderInlineMediaHtml(q.psg, q.media)}</div>`
+          : '';
         const stemHtml = renderInlineMediaHtml(q.q, q.media);
         const optsHtml =
           q.type === 'mcq' || q.type === 'multi'
@@ -2173,7 +2210,7 @@ export function openPrintableSheet(
             }</div>`
           : `<div class="myans">作答：________________________</div>`;
         parts.push(
-          `<div class="q"><div class="stem"><b>${n}. [${escapeHtml(typeLabel[q.type] || q.type)}]</b> <span style="white-space:pre-wrap">${stemHtml}</span></div>${legacyMediaHtml}${optsHtml}${ansHtml}</div>`,
+          `<div class="q">${psgHtml}<div class="stem"><b>${n}. [${escapeHtml(typeLabel[q.type] || q.type)}]</b> <span style="white-space:pre-wrap">${stemHtml}</span></div>${legacyMediaHtml}${optsHtml}${ansHtml}</div>`,
         );
       }
     }

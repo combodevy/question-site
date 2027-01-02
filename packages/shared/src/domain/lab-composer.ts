@@ -114,6 +114,9 @@ export function composeLabSession<
 
   let ordered: T[] = [];
 
+  const compareNatural = (a: string, b: string) =>
+    a.localeCompare(b, 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+
   if (mode === 'blocked_build') {
     const groups = new Map<string, T[]>();
     for (const q of questions) {
@@ -122,7 +125,8 @@ export function composeLabSession<
       if (arr) arr.push(q);
       else groups.set(k, [q]);
     }
-    ordered = Array.from(groups.values()).flat();
+    const sortedEntries = Array.from(groups.entries()).sort((a, b) => compareNatural(a[0], b[0]));
+    ordered = sortedEntries.flatMap(([, list]) => list);
     return ordered.slice(0, maxCount);
   }
 
@@ -140,7 +144,9 @@ export function composeLabSession<
     const tailPool: T[] = [];
 
     // Take mini-blocks of up to 3 items per chapter for the initial 40%, then interleave remaining
-    const bucketList = Array.from(groups.values());
+    const bucketList = Array.from(groups.entries())
+      .sort((a, b) => compareNatural(a[0], b[0]))
+      .map(([, list]) => list);
     const idxPerBucket = new Array<number>(bucketList.length).fill(0);
     while (head.length < blockCutoff) {
       let progressed = false;

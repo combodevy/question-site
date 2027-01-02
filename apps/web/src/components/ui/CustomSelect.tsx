@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Check, ChevronDown, X } from 'lucide-react';
 import { useAnimatedPresence } from '@/hooks/useAnimatedPresence';
 import { readSelectMemory, writeSelectMemory } from '@/lib/selectMemory';
+import { lockBodyScroll } from '@/lib/scrollLock';
 
 export interface SelectOption {
   value: string;
@@ -57,13 +58,24 @@ export function computeSelectPopoverPosition(params: {
   rect: { left: number; right: number; top: number; bottom: number; width: number };
   vw: number;
   vh: number;
+  layoutVh?: number;
   optionCount: number;
   groupCount: number;
   fullWidth: boolean;
   align: 'auto' | 'left' | 'right';
   measuredMenuW?: number;
 }): FloatingPopoverStyle {
-  const { rect, vw, vh, optionCount, groupCount, fullWidth, align, measuredMenuW = 0 } = params;
+  const {
+    rect,
+    vw,
+    vh,
+    layoutVh = vh,
+    optionCount,
+    groupCount,
+    fullWidth,
+    align,
+    measuredMenuW = 0,
+  } = params;
   const gap = 6;
   const spaceBelow = Math.max(0, vh - rect.bottom - gap - VIEWPORT_PAD);
   const spaceAbove = Math.max(0, rect.top - gap - VIEWPORT_PAD);
@@ -92,7 +104,7 @@ export function computeSelectPopoverPosition(params: {
 
   return {
     top: openUp ? undefined : rect.bottom + gap,
-    bottom: openUp ? Math.max(VIEWPORT_PAD, vh - rect.top + gap) : undefined,
+    bottom: openUp ? Math.max(VIEWPORT_PAD, layoutVh - rect.top + gap) : undefined,
     left,
     minWidth,
     maxWidth,
@@ -133,6 +145,8 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const backdropDownRef = useRef(false);
   const restoredKeyRef = useRef<string | null>(null);
 
   const flatOptions: SelectOption[] = groups
@@ -163,7 +177,8 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
   const computePosition = useCallback((closeIfOffscreen = false) => {
     if (typeof window === 'undefined' || !triggerRef.current) return;
     const vw = window.innerWidth || 1024;
-    const vh = window.visualViewport?.height || window.innerHeight || 768;
+    const layoutVh = window.innerHeight || 768;
+    const vh = window.visualViewport?.height || layoutVh;
 
     setIsInLabTheme(Boolean(wrapRef.current?.closest('.lab-theme')));
 
@@ -185,6 +200,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
         rect,
         vw,
         vh,
+        layoutVh,
         optionCount: flatOptions.length,
         groupCount: groups ? groups.length : 0,
         fullWidth,
@@ -210,11 +226,14 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
       }
       computePosition(e.type === 'scroll');
     };
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
     window.addEventListener('resize', onResizeOrScroll);
     window.addEventListener('scroll', onResizeOrScroll, true);
+    vv?.addEventListener('resize', onResizeOrScroll);
     return () => {
       window.removeEventListener('resize', onResizeOrScroll);
       window.removeEventListener('scroll', onResizeOrScroll, true);
+      vv?.removeEventListener('resize', onResizeOrScroll);
     };
   }, [open, computePosition]);
 
@@ -226,6 +245,8 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
       if (!target) return;
       if (wrapRef.current?.contains(target)) return;
       if (menuRef.current?.contains(target)) return;
+      // On mobile sheet, backdrop handles dismissal on click to avoid touch ghost-click tap-through
+      if (backdropRef.current && target === backdropRef.current) return;
       setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
@@ -245,12 +266,8 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
 
   // Lock body scroll on mobile bottom sheet so background doesn't rubber-band
   useEffect(() => {
-    if (!open || !isMobileSheet || typeof document === 'undefined') return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prevOverflow;
-    };
+    if (!open || !isMobileSheet) return;
+    return lockBodyScroll();
   }, [open, isMobileSheet]);
 
   const currentLabel =
@@ -357,11 +374,19 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
       ? isMobileSheet
         ? createPortal(
             <div
+              ref={backdropRef}
               className={`${isInLabTheme ? 'lab-theme ' : ''}fixed inset-0 z-[80] flex flex-col justify-end bg-black/45 backdrop-blur-[2px] ${
                 phase === 'exit' ? 'anim-fade-out pointer-events-none' : 'anim-fade-in'
               }`}
               onPointerDown={(e) => {
-                if (e.target === e.currentTarget) setOpen(false);
+                backdropDownRef.current = e.target === e.currentTarget;
+              }}
+              onClick={(e) => {
+                if (backdropDownRef.current && e.target === e.currentTarget) {
+                  e.stopPropagation();
+                  setOpen(false);
+                }
+                backdropDownRef.current = false;
               }}
             >
               <div

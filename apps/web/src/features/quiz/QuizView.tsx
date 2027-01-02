@@ -440,7 +440,16 @@ export const QuizView: React.FC<QuizViewProps> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const ui = useUiStore.getState();
-      if (finished || sheetOpen || psgOpenMobile || anyModalOpen || ui.dialog) return;
+      if (
+        finished ||
+        sheetOpen ||
+        psgOpenMobile ||
+        anyModalOpen ||
+        ui.dialog ||
+        Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))
+      ) {
+        return;
+      }
       if (shouldIgnoreQuizKeydown(e, { blockRepeat: true })) return;
       if (!q) return;
 
@@ -495,12 +504,17 @@ export const QuizView: React.FC<QuizViewProps> = ({
   });
 
   if (finished) {
-    const answeredList = queue.map((item) => ({ item, state: answers[item.id] }));
+    const liveMap = new Map(data.questions.map((item) => [item.id, item]));
+    const answeredList = queue.map((item) => ({
+      item: liveMap.get(item.id) || item,
+      state: answers[item.id],
+    }));
     const totalAnswered = answeredList.filter((x) => x.state?.answered).length;
     const correctCount = answeredList.filter((x) => x.state?.answered && x.state.ok).length;
     const wrongItems = answeredList.filter((x) => x.state?.answered && !x.state.ok);
     const acc = totalAnswered > 0 ? Math.round((correctCount / totalAnswered) * 100) : 0;
-    const totalSec = Math.max(1, Math.round((Date.now() - (startedAt || Date.now())) / 1000));
+    const endTs = useQuizStore.getState().finishedAt || Date.now();
+    const totalSec = Math.max(1, Math.round((endTs - (startedAt || endTs)) / 1000));
 
     return (
       <div className="max-w-3xl mx-auto space-y-6 py-4 anim-page-in">
@@ -536,34 +550,50 @@ export const QuizView: React.FC<QuizViewProps> = ({
               {bi(`错题速览 (${wrongItems.length})`, `Wrong Questions (${wrongItems.length})`)}
             </h3>
             <div className="divide-y divide-line">
-              {wrongItems.map(({ item, state }) => (
-                <div key={item.id} className="py-3 first:pt-0 last:pb-0 space-y-1">
-                  <div className="text-sm font-bold text-ink">
-                    <MediaContent text={item.q} media={item.media} extraMedia={getUnreferencedMedia(item)} />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3 text-xs">
-                    <span className="text-red-600 dark:text-red-400">
-                      {bi('你的作答：', 'Yours: ')}
-                      <b>
-                        {item.type === 'fill'
-                          ? formatUserFillDisplay(state?.userAns, parseFillBlanks(item.a).length)
-                          : state?.userAns}
-                      </b>
-                    </span>
-                    <span className="text-emerald-600 dark:text-emerald-400">
-                      {bi('正确答案：', 'Answer: ')}
-                      <b className="whitespace-pre-wrap">
-                        {item.type === 'fill' ? formatFillAnswerDisplay(item.a) : item.a}
-                      </b>
-                    </span>
-                  </div>
-                  {item.d && (
-                    <div className="text-xs text-ink-muted leading-relaxed">
-                      <MediaContent text={item.d} media={item.media} compact />
+              {wrongItems.map(({ item, state }) => {
+                const fmtTf = (v?: string) =>
+                  v === 'T' ? bi('正确', 'True') : v === 'F' ? bi('错误', 'False') : v || '-';
+                return (
+                  <div key={item.id} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
+                    <div className="text-sm font-bold text-ink">
+                      <MediaContent text={item.q} media={item.media} extraMedia={getUnreferencedMedia(item)} />
                     </div>
-                  )}
-                </div>
-              ))}
+                    <div className="flex flex-wrap items-baseline gap-3 text-xs">
+                      <span className="text-red-600 dark:text-red-400">
+                        {bi('你的作答：', 'Yours: ')}
+                        <b>
+                          {item.type === 'fill'
+                            ? formatUserFillDisplay(state?.userAns, parseFillBlanks(item.a).length)
+                            : item.type === 'tf'
+                              ? fmtTf(state?.userAns)
+                              : state?.userAns}
+                        </b>
+                      </span>
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        {bi('正确答案：', 'Answer: ')}
+                        {item.type === 'qa' ? (
+                          <div className="mt-1 text-ink font-normal">
+                            <MediaContent text={item.a} media={item.media} compact />
+                          </div>
+                        ) : (
+                          <b className="whitespace-pre-wrap">
+                            {item.type === 'fill'
+                              ? formatFillAnswerDisplay(item.a)
+                              : item.type === 'tf'
+                                ? fmtTf(item.a.toUpperCase())
+                                : item.a}
+                          </b>
+                        )}
+                      </span>
+                    </div>
+                    {item.d && (
+                      <div className="text-xs text-ink-muted leading-relaxed">
+                        <MediaContent text={item.d} media={item.media} compact />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </Card>
         )}
@@ -595,8 +625,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
     <div className="space-y-5">
       {/* Top Focus Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
-        <div className="flex items-center gap-2 min-w-0 flex-1 basis-44">
-          <Button variant="ghost" size="sm" onClick={handleExit}>
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+          <Button variant="ghost" size="sm" onClick={handleExit} className="px-2 sm:px-3 flex-shrink-0">
             <ArrowLeft className="w-4 h-4" />
             <span className="hidden sm:inline">{bi('退出', 'Exit')}</span>
           </Button>
@@ -616,7 +646,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
           {!isAnswered && (
             <span className="hidden sm:inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-surface border border-line text-xs font-mono text-ink-muted tabular-nums">
               <Clock className="w-3.5 h-3.5" />
@@ -627,7 +657,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
             variant="outline"
             size="sm"
             onClick={() => setAutoNextOnCorrect(!autoNextOnCorrect)}
-            className={autoNextOnCorrect ? 'text-accent border-accent/40 bg-accent-soft/50' : ''}
+            className={`w-8 px-0 sm:w-auto sm:px-3 ${autoNextOnCorrect ? 'text-accent border-accent/40 bg-accent-soft/50' : ''}`}
             title={bi('答对自动跳转下一题', 'Auto-next when correct')}
           >
             <Zap className="w-3.5 h-3.5" />
@@ -639,7 +669,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
             variant="outline"
             size="sm"
             onClick={toggleStar}
-            className={isStarred ? 'text-amber-600 border-amber-400/50 bg-amber-500/10' : ''}
+            className={`w-8 px-0 sm:w-auto sm:px-3 ${isStarred ? 'text-amber-600 border-amber-400/50 bg-amber-500/10' : ''}`}
             title={bi('收藏 (快捷键 S)', 'Star (S)')}
           >
             <Star className={`w-3.5 h-3.5 ${isStarred ? 'fill-current' : ''}`} />
@@ -648,6 +678,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
             variant="outline"
             size="sm"
             onClick={() => onInspectQuestion(q)}
+            className="w-8 px-0 sm:w-auto sm:px-3"
             title={bi('历史作答', 'Attempt history')}
           >
             <History className="w-3.5 h-3.5" />
@@ -656,11 +687,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
             variant="outline"
             size="sm"
             onClick={() => onEditQuestion(q)}
+            className="w-8 px-0 sm:w-auto sm:px-3"
             title={bi('快速勘误', 'Edit question')}
           >
             <Edit3 className="w-3.5 h-3.5" />
           </Button>
-          <Button variant="outline" size="sm" onClick={() => setSheetOpen(true)}>
+          <Button variant="outline" size="sm" onClick={() => setSheetOpen(true)} className="w-8 px-0 sm:w-auto sm:px-3">
             <Grid3X3 className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">{bi('答题卡', 'Map')}</span>
           </Button>
@@ -752,31 +784,44 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 }
 
                 return (
-                  <button
+                  <div
                     key={letter}
-                    type="button"
-                    disabled={isAnswered}
-                    onClick={() => submitChoice(letter)}
-                    className={`w-full text-left p-4 rounded-2xl border transition-all duration-200 ${!isAnswered ? 'hover:translate-x-0.5 active:scale-[0.99]' : ''} flex items-start gap-3.5 ${boxCls}`}
+                    role="button"
+                    tabIndex={isAnswered ? -1 : 0}
+                    aria-disabled={isAnswered}
+                    onClick={() => {
+                      if (!isAnswered) submitChoice(letter);
+                    }}
+                    onKeyDown={(e) => {
+                      if (!isAnswered && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        submitChoice(letter);
+                      }
+                    }}
+                    className={`w-full text-left p-4 rounded-2xl border transition-all duration-200 ${
+                      !isAnswered
+                        ? 'cursor-pointer hover:translate-x-0.5 active:scale-[0.99]'
+                        : 'cursor-default'
+                    } flex items-start gap-3.5 ${boxCls}`}
                   >
                     <span
                       className={`w-7 h-7 rounded-lg border text-xs font-mono font-semibold flex items-center justify-center flex-shrink-0 transition-colors ${badgeCls}`}
                     >
                       {letter}
                     </span>
-                    <span className="text-sm text-ink leading-relaxed pt-0.5 flex-1">
+                    <span className="text-sm text-ink leading-relaxed pt-0.5 flex-1 min-w-0">
                       <MediaContent text={opt} media={q.media} compact />
                     </span>
-                  </button>
+                  </div>
                 );
               })}
 
               {q.type === 'multi' && !isAnswered && (
-                <div className="pt-1 flex items-center justify-between">
+                <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs text-ink-muted">
                     {bi('可选择多项，完成后点击提交或按 Enter', 'Select multiple, then submit')}
                   </span>
-                  <Button variant="primary" onClick={submitMulti}>
+                  <Button variant="primary" onClick={submitMulti} className="whitespace-nowrap flex-shrink-0">
                     <Check className="w-4 h-4" />
                     {bi('确认多选答案', 'Submit Multi')}
                   </Button>
@@ -867,7 +912,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                             ? bi(`输入第 ${blankIdx + 1} 空答案…`, `Type blank #${blankIdx + 1}…`)
                             : bi('在此输入填空答案…', 'Type your answer…')
                         }
-                        className={`flex-1 h-10 px-3.5 rounded-xl border text-sm outline-none transition-colors disabled:opacity-90 ${inputStateCls}`}
+                        className={`flex-1 min-w-0 h-10 px-3.5 rounded-xl border text-sm outline-none transition-colors disabled:opacity-90 ${inputStateCls}`}
                       />
                     </div>
                   );

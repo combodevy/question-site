@@ -123,6 +123,7 @@ interface ActiveSession {
     elapsedSec?: number;
     sectionScores?: EnglishSectionScore[];
     attempts?: EnglishAttemptRecord[];
+    retryWrongOnly?: boolean;
   } | null;
   curSec: string;
   retryWrongOnly?: boolean;
@@ -188,7 +189,7 @@ export function matchClozeBlankOffsets(
   const candidatesByNo = new Map<number, Array<{ no: number; start: number; end: number; score: number }>>();
   for (const no of sortedNos) candidatesByNo.set(no, []);
 
-  const re = /(?<![\w,])(\d+)(?![\w])(?!\.\d)(?!,\d{3})/g;
+  const re = /(?<![A-Za-z0-9,])(\d+)(?![A-Za-z0-9])(?!\.\d)(?!,\d{3})/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(passage)) !== null) {
     const no = Number.parseInt(m[1], 10);
@@ -382,6 +383,7 @@ export const EnglishView: React.FC<{
   const lookupReqSeqRef = useRef(0);
   const openPaperSeqRef = useRef(0);
   const openPaperAbortRef = useRef<AbortController | null>(null);
+  const submittingRef = useRef(false);
   const keysFetchPromiseRef = useRef<Promise<Record<string, Record<string, string>> | null> | null>(null);
   const prevUserIdRef = useRef<string | undefined>(userId);
 
@@ -448,7 +450,7 @@ export const EnglishView: React.FC<{
     });
   }, []);
 
-  // Auto-collapse sidebar while taking an exam, restore on exit
+  // Auto-collapse sidebar while taking an exam without mutating persisted localStorage pref
   const prevSidebarCollapsedRef = useRef<boolean | null>(null);
   useEffect(() => {
     const active = Boolean(sess);
@@ -458,10 +460,10 @@ export const EnglishView: React.FC<{
         prevSidebarCollapsedRef.current = sidebarCollapsed;
       }
       if (!sidebarCollapsed) {
-        setSidebarCollapsed(true);
+        setSidebarCollapsed(true, { persist: false });
       }
     } else if (prevSidebarCollapsedRef.current !== null) {
-      setSidebarCollapsed(prevSidebarCollapsedRef.current);
+      setSidebarCollapsed(prevSidebarCollapsedRef.current, { persist: false });
       prevSidebarCollapsedRef.current = null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -479,7 +481,7 @@ export const EnglishView: React.FC<{
       openPaperAbortRef.current = null;
       onExamModeChange?.(false);
       if (prevSidebarCollapsedRef.current !== null) {
-        setSidebarCollapsed(prevSidebarCollapsedRef.current);
+        setSidebarCollapsed(prevSidebarCollapsedRef.current, { persist: false });
         prevSidebarCollapsedRef.current = null;
       }
     };
@@ -631,9 +633,7 @@ export const EnglishView: React.FC<{
   const scrollToBlank = useCallback((no: number) => {
     window.requestAnimationFrame(() => {
       const el = passageScrollRef.current?.querySelector(`[data-eng-blank="${no}"]`) as HTMLElement | null;
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
+      el?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     });
   }, []);
 
@@ -644,18 +644,14 @@ export const EnglishView: React.FC<{
     flashTimerRef.current = window.setTimeout(() => setFlashedPara(null), 1500);
     window.requestAnimationFrame(() => {
       const el = passageScrollRef.current?.querySelector(`[data-eng-para="${upper}"]`) as HTMLElement | null;
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
+      el?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     });
   }, []);
 
   const scrollToRightQuestion = useCallback((no: number) => {
     window.requestAnimationFrame(() => {
       const el = rightPaneRef.current?.querySelector(`[data-eng-qcard="${no}"]`) as HTMLElement | null;
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }
+      el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     });
   }, []);
 
@@ -933,114 +929,138 @@ export const EnglishView: React.FC<{
   };
 
   const submitPaper = async () => {
-    if (!sess || sess.graded) return;
-    const answeredNos = new Set(Object.keys(sess.answers).map((k) => Number(k)));
+    if (!sess || sess.graded || submittingRef.current) return;
+    const snapSess = sess;
+    const snapPaperId = snapSess.id;
+    const snapSeq = openPaperSeqRef.current;
+    const snapUid = userId;
+    const answeredNos = new Set(Object.keys(snapSess.answers).map((k) => Number(k)));
     if (answeredNos.size === 0) {
       pushToast(bi('尚未作答任何题目', 'No answers selected'), 'warning');
       return;
     }
-    const unansweredNos = sess.questions
+    const unansweredNos = snapSess.questions
       .filter((q) => !answeredNos.has(q.no))
       .map((q) => q.no);
 
-    if (unansweredNos.length > 0) {
-      const previewList = unansweredNos
-        .slice(0, 12)
-        .map((n) => `Q${n}`)
-        .join(', ');
-      const suffix = unansweredNos.length > 12 ? bi(` 等共 ${unansweredNos.length} 题`, ` (+${unansweredNos.length - 12} more)`) : '';
-      const ok = await confirm({
-        title: bi('确认交卷', 'Submit Paper'),
-        message: bi(
-          `还有 ${unansweredNos.length} 题未作答（${previewList}${suffix}），确定现在交卷吗？`,
-          `${unansweredNos.length} unanswered (${previewList}${suffix}). Submit anyway?`,
-        ),
-        confirmText: bi('确认交卷', 'Submit'),
-        cancelText: bi('返回检查', 'Review'),
+    submittingRef.current = true;
+    try {
+      if (unansweredNos.length > 0) {
+        const previewList = unansweredNos
+          .slice(0, 12)
+          .map((n) => `Q${n}`)
+          .join(', ');
+        const suffix =
+          unansweredNos.length > 12
+            ? bi(` 等共 ${unansweredNos.length} 题`, ` (+${unansweredNos.length - 12} more)`)
+            : '';
+        const ok = await confirm({
+          title: bi('确认交卷', 'Submit Paper'),
+          message: bi(
+            `还有 ${unansweredNos.length} 题未作答（${previewList}${suffix}），确定现在交卷吗？`,
+            `${unansweredNos.length} unanswered (${previewList}${suffix}). Submit anyway?`,
+          ),
+          confirmText: bi('确认交卷', 'Submit'),
+          cancelText: bi('返回检查', 'Review'),
+        });
+        if (!ok) return;
+      }
+
+      if (openPaperSeqRef.current !== snapSeq || prevUserIdRef.current !== snapUid) return;
+
+      clockRef.current = pauseEnglishClock(clockRef.current, Date.now());
+      const finalElapsedSec = getEnglishClockElapsedSec(clockRef.current, Date.now());
+      setElapsedSec(finalElapsedSec);
+      setTimerRunning(false);
+      const resolvedKeys = builtinKeys ?? (await loadBuiltinKeys(true));
+
+      if (openPaperSeqRef.current !== snapSeq || prevUserIdRef.current !== snapUid) return;
+
+      const paperKey = resolvedKeys?.[snapPaperId] || {};
+      const keyed = snapSess.questions.filter((q) => paperKey[String(q.no)]);
+      const nowTs = Date.now();
+
+      if (!keyed.length) {
+        const attemptRec: EnglishAttemptRecord = {
+          ts: nowTs,
+          correct: 0,
+          total: snapSess.questions.length,
+          answeredCount: answeredNos.size,
+          elapsedSec: timerMode !== 'off' ? finalElapsedSec : undefined,
+          selfCheck: true,
+        };
+        const attempts = snapSess.retryWrongOnly
+          ? readPaperAttemptHistory(snapPaperId, snapSess.result as Record<string, unknown> | null, snapUid)
+          : appendPaperAttemptHistory(snapPaperId, attemptRec, snapSess.result as Record<string, unknown> | null, snapUid);
+        persistSession(
+          {
+            ...snapSess,
+            graded: true,
+            result: {
+              correct: 0,
+              total: snapSess.questions.length,
+              selfCheck: true,
+              ts: nowTs,
+              elapsedSec: attemptRec.elapsedSec,
+              attempts,
+              ...(snapSess.retryWrongOnly ? { retryWrongOnly: true } : {}),
+            },
+          },
+          Boolean(snapSess.retryWrongOnly),
+        );
+        setShowResultReport(true);
+        pushToast(bi('当前试卷无标准答案，已记录为自测完成', 'Completed in self-check mode'), 'info');
+        return;
+      }
+
+      let correct = 0;
+      const sectionScores: EnglishSectionScore[] = snapSess.secOrder.map((sec) => {
+        const secKeyed = keyed.filter((q) => q.sec === sec);
+        let secRight = 0;
+        for (const q of secKeyed) {
+          if ((snapSess.answers[String(q.no)] || '') === (paperKey[String(q.no)] || '').toUpperCase()) {
+            secRight++;
+            correct++;
+          }
+        }
+        return {
+          sec,
+          label: snapSess.sections[sec]?.label || sec,
+          correct: secRight,
+          total: secKeyed.length,
+        };
       });
-      if (!ok) return;
-    }
 
-    clockRef.current = pauseEnglishClock(clockRef.current, Date.now());
-    const finalElapsedSec = getEnglishClockElapsedSec(clockRef.current, Date.now());
-    setElapsedSec(finalElapsedSec);
-    setTimerRunning(false);
-    const resolvedKeys = builtinKeys ?? (await loadBuiltinKeys(true));
-    const paperKey = resolvedKeys?.[sess.id] || {};
-    const keyed = sess.questions.filter((q) => paperKey[String(q.no)]);
-    const nowTs = Date.now();
-
-    if (!keyed.length) {
       const attemptRec: EnglishAttemptRecord = {
         ts: nowTs,
-        correct: 0,
-        total: sess.questions.length,
+        correct,
+        total: keyed.length,
         answeredCount: answeredNos.size,
         elapsedSec: timerMode !== 'off' ? finalElapsedSec : undefined,
-        selfCheck: true,
+        partial: keyed.length < snapSess.questions.length,
+        sectionScores,
       };
-      const attempts = appendPaperAttemptHistory(sess.id, attemptRec, sess.result as Record<string, unknown> | null, userId);
-      persistSession({
-        ...sess,
-        graded: true,
-        result: {
-          correct: 0,
-          total: sess.questions.length,
-          selfCheck: true,
-          ts: nowTs,
-          elapsedSec: attemptRec.elapsedSec,
-          attempts,
-        },
-      });
+
+      const attempts = snapSess.retryWrongOnly
+        ? readPaperAttemptHistory(snapPaperId, snapSess.result as Record<string, unknown> | null, snapUid)
+        : appendPaperAttemptHistory(snapPaperId, attemptRec, snapSess.result as Record<string, unknown> | null, snapUid);
+
+      const result = {
+        correct,
+        total: keyed.length,
+        partial: keyed.length < snapSess.questions.length,
+        ts: nowTs,
+        elapsedSec: attemptRec.elapsedSec,
+        sectionScores,
+        attempts,
+        ...(snapSess.retryWrongOnly ? { retryWrongOnly: true } : {}),
+      };
+      persistSession({ ...snapSess, graded: true, result }, Boolean(snapSess.retryWrongOnly));
       setShowResultReport(true);
-      pushToast(bi('当前试卷无标准答案，已记录为自测完成', 'Completed in self-check mode'), 'info');
-      return;
+      pushToast(bi(`判分完成：正确 ${correct}/${keyed.length}`, `Score: ${correct}/${keyed.length}`), 'success');
+    } finally {
+      submittingRef.current = false;
     }
-
-    let correct = 0;
-    const sectionScores: EnglishSectionScore[] = sess.secOrder.map((sec) => {
-      const secKeyed = keyed.filter((q) => q.sec === sec);
-      let secRight = 0;
-      for (const q of secKeyed) {
-        if ((sess.answers[String(q.no)] || '') === (paperKey[String(q.no)] || '').toUpperCase()) {
-          secRight++;
-          correct++;
-        }
-      }
-      return {
-        sec,
-        label: sess.sections[sec]?.label || sec,
-        correct: secRight,
-        total: secKeyed.length,
-      };
-    });
-
-    const attemptRec: EnglishAttemptRecord = {
-      ts: nowTs,
-      correct,
-      total: keyed.length,
-      answeredCount: answeredNos.size,
-      elapsedSec: timerMode !== 'off' ? finalElapsedSec : undefined,
-      partial: keyed.length < sess.questions.length,
-      sectionScores,
-    };
-
-    const attempts = sess.retryWrongOnly
-      ? readPaperAttemptHistory(sess.id, sess.result as Record<string, unknown> | null, userId)
-      : appendPaperAttemptHistory(sess.id, attemptRec, sess.result as Record<string, unknown> | null, userId);
-
-    const result = {
-      correct,
-      total: keyed.length,
-      partial: keyed.length < sess.questions.length,
-      ts: nowTs,
-      elapsedSec: attemptRec.elapsedSec,
-      sectionScores,
-      attempts,
-    };
-    persistSession({ ...sess, graded: true, result }, Boolean(sess.retryWrongOnly));
-    setShowResultReport(true);
-    pushToast(bi(`判分完成：正确 ${correct}/${keyed.length}`, `Score: ${correct}/${keyed.length}`), 'success');
   };
 
   const redoPaper = async () => {
@@ -1057,6 +1077,7 @@ export const EnglishView: React.FC<{
     const firstSec = secOrder[0] || '';
     const firstQ = allQs.find((q) => q.sec === firstSec)?.no ?? null;
     const historyAttempts = readPaperAttemptHistory(sess.id, sess.result as Record<string, unknown> | null, userId);
+    const lastFullAttempt = historyAttempts[historyAttempts.length - 1];
 
     persistSession({
       ...sess,
@@ -1066,9 +1087,15 @@ export const EnglishView: React.FC<{
       answers: {},
       graded: false,
       retryWrongOnly: false,
-      result: historyAttempts.length
+      result: lastFullAttempt
         ? {
-            ...(sess.result || { correct: 0, total: 0, ts: Date.now() }),
+            correct: lastFullAttempt.correct,
+            total: lastFullAttempt.total,
+            selfCheck: lastFullAttempt.selfCheck,
+            partial: lastFullAttempt.partial,
+            ts: lastFullAttempt.ts,
+            elapsedSec: lastFullAttempt.elapsedSec,
+            sectionScores: lastFullAttempt.sectionScores,
             attempts: historyAttempts,
           }
         : null,
@@ -1226,9 +1253,7 @@ export const EnglishView: React.FC<{
     const btn = navStripRef.current.querySelector(
       `[data-testid="eng-nav-q-${activeQNo}"]`,
     ) as HTMLElement | null;
-    if (btn) {
-      btn.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-    }
+    btn?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest', inline: 'center' });
   }, [activeQNo, sess?.curSec]);
 
   const addPassageAnnotation = (style: 'highlight' | 'underline') => {
@@ -1744,7 +1769,7 @@ export const EnglishView: React.FC<{
     return (
       <div
         data-testid="eng-exam-workspace"
-        className="flex flex-col gap-2 md:gap-3 h-[calc(100dvh-0.75rem)] md:h-[calc(100dvh-1.5rem)] overflow-hidden anim-page-in pt-[env(safe-area-inset-top)]"
+        className="flex flex-col gap-2 md:gap-3 flex-1 min-h-0 md:h-[calc(100dvh-1.5rem)] overflow-hidden anim-page-in"
       >
         {/* Top Exam Header Bar */}
         <div className="flex-shrink-0 flex items-center justify-between gap-2">
@@ -2051,11 +2076,11 @@ export const EnglishView: React.FC<{
           </div>
         </div>
 
-        {/* Floating Dictionary Overlay Card (Works on Mobile, iPad & Desktop with Chinese + English + Audio + Manual Search!) */}
+        {/* Floating Dictionary Overlay Card (Floating sheet on Mobile so split-pane never collapses; inline on Desktop) */}
         {wordLookup && (
           <div
             data-testid="eng-word-lookup-card"
-            className="flex-shrink-0 p-3 rounded-2xl ios-glass-bar border border-accent/35 space-y-2 text-xs anim-slide-down max-h-56 overflow-y-auto custom-scroll"
+            className="fixed inset-x-2 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-50 md:static md:inset-auto md:z-auto flex-shrink-0 p-3 rounded-2xl ios-glass-bar border border-accent/35 shadow-2xl md:shadow-none space-y-2 text-xs anim-slide-down max-h-[42dvh] md:max-h-56 overflow-y-auto overscroll-contain custom-scroll"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -2173,11 +2198,11 @@ export const EnglishView: React.FC<{
                 value={manualLookupInput}
                 onChange={(e) => setManualLookupInput(e.target.value)}
                 placeholder={bi('输入其他英文单词或短语直接查词…', 'Type another word or phrase…')}
-                className="flex-1 h-7 px-2.5 rounded-lg bg-canvas border border-line text-xs text-ink outline-none focus:border-accent"
+                className="flex-1 min-w-0 h-9 sm:h-7 px-2.5 rounded-lg bg-canvas border border-line text-base sm:text-xs text-ink outline-none focus:border-accent"
               />
               <button
                 type="submit"
-                className="h-7 px-2.5 rounded-lg bg-accent text-accent-fg text-xs font-medium cursor-pointer"
+                className="h-9 sm:h-7 px-3 sm:px-2.5 rounded-lg bg-accent text-accent-fg text-xs font-medium cursor-pointer flex-shrink-0 whitespace-nowrap"
               >
                 {bi('查词', 'Search')}
               </button>
@@ -2489,7 +2514,11 @@ export const EnglishView: React.FC<{
                           <div className="min-w-0 flex-1 px-2 py-1 rounded-lg bg-accent-soft/60 border border-accent/30 flex items-center justify-between gap-1.5 text-xs">
                             <span className="font-mono font-bold text-accent flex-shrink-0">Q{q.no}</span>
                             <span className="truncate font-medium text-ink">
-                              {letter ? `${letter}. ${word}` : bi('点下方单词填入', 'Tap a word below')}
+                              {letter
+                                ? `${letter}. ${word}`
+                                : curSecMeta.words && curSecMeta.words.length > 0
+                                  ? bi('点下方单词填入', 'Tap a word below')
+                                  : bi('选择下方选项', 'Tap an option below')}
                             </span>
                             {sess.graded && keyAns && letter !== keyAns && (
                               <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400 flex-shrink-0">
@@ -2578,13 +2607,13 @@ export const EnglishView: React.FC<{
                     })}
                   </div>
 
-                  {/* Compact 3-Column Word Bank Grid (fits all 15 words comfortably!) */}
-                  {curSecMeta.words && curSecMeta.words.length > 0 && (
+                  {/* Word Bank Grid (CET-4/6) OR Per-Question 4-Option Cloze Choices (Kaoyan Use of English) */}
+                  {curSecMeta.words && curSecMeta.words.length > 0 ? (
                     <div
                       data-testid="eng-word-bank"
                       className="flex-1 min-h-0 overflow-y-auto custom-scroll pr-0.5"
                     >
-                      <div className="grid grid-cols-3 gap-1.5">
+                      <div className="grid grid-cols-2 min-[420px]:grid-cols-3 gap-1.5">
                         {curSecMeta.words.map((word, idx) => {
                           const letter = String.fromCharCode(65 + idx);
                           const usedNos = wordUsageMap.get(letter) || [];
@@ -2652,7 +2681,91 @@ export const EnglishView: React.FC<{
                         </div>
                       )}
                     </div>
-                  )}
+                  ) : activeQuestionObj && activeQuestionObj.o.length > 0 ? (
+                    <div
+                      data-testid="eng-cloze-choices"
+                      className="flex-1 min-h-0 overflow-y-auto custom-scroll pr-0.5 space-y-1.5"
+                    >
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {activeQuestionObj.o.map((optText, idx) => {
+                          const letter = String.fromCharCode(65 + idx);
+                          const chosen = sess.answers[String(activeQuestionObj.no)] || '';
+                          const keyAns = (keyMap[String(activeQuestionObj.no)] || '').toUpperCase();
+                          const isPicked = chosen === letter;
+                          const isEliminated = (eliminatedOpts[String(activeQuestionObj.no)] || []).includes(letter);
+
+                          let cls = 'border-line bg-canvas text-ink';
+                          if (sess.graded && keyAns) {
+                            if (letter === keyAns) {
+                              cls = 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold';
+                            } else if (isPicked) {
+                              cls = 'border-red-500 bg-red-500/15 text-red-700 dark:text-red-300 font-semibold';
+                            }
+                          } else if (isPicked) {
+                            cls = 'border-accent bg-accent text-accent-fg font-semibold shadow-sm';
+                          } else if (isEliminated) {
+                            cls = 'border-line/60 bg-canvas/50 text-ink-muted line-through opacity-60';
+                          }
+
+                          return (
+                            <div key={letter} className="flex items-stretch gap-1 min-w-0">
+                              <button
+                                type="button"
+                                disabled={sess.graded && !tapLookupMode}
+                                data-testid={`eng-cloze-opt-${letter}`}
+                                onClick={() => {
+                                  if (tapLookupMode) {
+                                    void triggerWordLookup(optText);
+                                    return;
+                                  }
+                                  if (!sess.graded) {
+                                    assignAnswer(activeQuestionObj.no, letter, {
+                                      autoAdvance: true,
+                                      toggleIfSame: false,
+                                    });
+                                  }
+                                }}
+                                className={`flex-1 min-w-0 flex items-center gap-1.5 px-2.5 py-2.5 rounded-xl border text-left text-xs transition-all cursor-pointer active:scale-[0.98] ${cls}`}
+                              >
+                                <span
+                                  className={`font-mono font-bold flex-shrink-0 ${
+                                    isPicked && !sess.graded ? 'text-accent-fg' : 'text-accent'
+                                  }`}
+                                >
+                                  {letter}
+                                </span>
+                                <span className="break-words min-w-0 flex-1">{optText}</span>
+                              </button>
+                              {!sess.graded && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleEliminateOption(activeQuestionObj.no, letter)}
+                                  title={bi('排除此项', 'Eliminate option')}
+                                  aria-label={bi(`排除选项 ${letter}`, `Eliminate ${letter}`)}
+                                  className={`w-7 rounded-xl border inline-flex items-center justify-center flex-shrink-0 cursor-pointer ${
+                                    isEliminated
+                                      ? 'border-accent/40 bg-accent-soft text-accent'
+                                      : 'border-line bg-canvas text-ink-muted hover:text-ink'
+                                  }`}
+                                >
+                                  <Strikethrough className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {curSecAllDone && nextSecKey && !sess.graded && (
+                        <div className="pt-2 flex justify-center">
+                          <Button size="sm" variant="primary" onClick={() => switchToSection(nextSecKey)}>
+                            {bi('本部分已完成，前往下一部分', 'Section Done, Next Section')}
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
                 </Card>
               ) : (
                 /* Desktop & iPad Cloze Right Pane: Q26-Q35 Slots on Top + Word Bank Directly Below! */
@@ -2661,7 +2774,9 @@ export const EnglishView: React.FC<{
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
                       <span>
                         {currentActiveNo !== null
-                          ? bi(`当前空位：Q${currentActiveNo}（点选下方词库或按键盘 A–O 填入）`, `Active: Q${currentActiveNo} (click word or press A-O)`)
+                          ? curSecMeta.words && curSecMeta.words.length > 0
+                            ? bi(`当前空位：Q${currentActiveNo}（点选下方词库或按键盘 A–O 填入）`, `Active: Q${currentActiveNo} (click word or press A-O)`)
+                            : bi(`当前空位：Q${currentActiveNo}（选择下方 A–D 或按键盘 A–D 填入）`, `Active: Q${currentActiveNo} (click A-D or press A-D)`)
                           : bi('点击题号选择空位', 'Select a blank')}
                       </span>
                       <span className="text-[11px] hidden lg:inline">
@@ -2759,8 +2874,8 @@ export const EnglishView: React.FC<{
                     </div>
                   </Card>
 
-                  {/* Word Bank Directly Below Q-Slots (Reusable, Shows Used Q Numbers + Tap Lookup!) */}
-                  {curSecMeta.words && curSecMeta.words.length > 0 && (
+                  {/* Word Bank Directly Below Q-Slots (CET-4/6) OR Active Q 4-Option Cloze Card (Kaoyan Use of English) */}
+                  {curSecMeta.words && curSecMeta.words.length > 0 ? (
                     <Card padding="sm" className="space-y-2" data-testid="eng-word-bank">
                       <div className="flex items-center justify-between text-xs gap-2">
                         <span className="font-semibold text-ink">
@@ -2832,7 +2947,89 @@ export const EnglishView: React.FC<{
                         })}
                       </div>
                     </Card>
-                  )}
+                  ) : activeQuestionObj && activeQuestionObj.o.length > 0 ? (
+                    <Card padding="sm" className="space-y-2.5" data-testid="eng-cloze-choices">
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span className="font-semibold text-ink font-mono">
+                          {bi(`Q${activeQuestionObj.no} 选项`, `Q${activeQuestionObj.no} Options`)}
+                        </span>
+                        <span className="text-[11px] text-ink-muted">
+                          {tapLookupMode
+                            ? bi('点词查词中：点击选项查看释义', 'Tap any option to look up')
+                            : bi('点击选项或按键盘 A–D 作答', 'Click or press A-D')}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {activeQuestionObj.o.map((optText, idx) => {
+                          const letter = String.fromCharCode(65 + idx);
+                          const chosen = sess.answers[String(activeQuestionObj.no)] || '';
+                          const keyAns = (keyMap[String(activeQuestionObj.no)] || '').toUpperCase();
+                          const isPicked = chosen === letter;
+                          const isEliminated = (eliminatedOpts[String(activeQuestionObj.no)] || []).includes(letter);
+
+                          let cls = 'border-line bg-canvas text-ink hover:border-accent/60 hover:bg-surface-muted/60';
+                          if (sess.graded && keyAns) {
+                            if (letter === keyAns) {
+                              cls = 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold';
+                            } else if (isPicked) {
+                              cls = 'border-red-500 bg-red-500/15 text-red-700 dark:text-red-300 font-semibold';
+                            }
+                          } else if (isPicked) {
+                            cls = 'border-accent bg-accent text-accent-fg font-semibold shadow-sm';
+                          } else if (isEliminated) {
+                            cls = 'border-line/60 bg-canvas/50 text-ink-muted line-through opacity-60';
+                          }
+
+                          return (
+                            <div key={letter} className="flex items-stretch gap-1 min-w-0">
+                              <button
+                                type="button"
+                                disabled={sess.graded && !tapLookupMode}
+                                data-testid={`eng-cloze-opt-${letter}`}
+                                onClick={() => {
+                                  if (tapLookupMode) {
+                                    void triggerWordLookup(optText);
+                                    return;
+                                  }
+                                  if (!sess.graded) {
+                                    assignAnswer(activeQuestionObj.no, letter, {
+                                      autoAdvance: true,
+                                      toggleIfSame: false,
+                                    });
+                                  }
+                                }}
+                                className={`flex-1 min-w-0 flex items-center gap-2 px-3 py-2.5 rounded-xl border text-left text-xs transition-all cursor-pointer ${cls}`}
+                              >
+                                <span
+                                  className={`font-mono font-semibold flex-shrink-0 ${
+                                    isPicked && !sess.graded ? 'text-accent-fg' : 'text-accent'
+                                  }`}
+                                >
+                                  {letter}
+                                </span>
+                                <span className="break-words min-w-0 flex-1">{optText}</span>
+                              </button>
+                              {!sess.graded && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleEliminateOption(activeQuestionObj.no, letter)}
+                                  title={bi('排除此项', 'Eliminate option')}
+                                  aria-label={bi(`排除选项 ${letter}`, `Eliminate ${letter}`)}
+                                  className={`w-8 rounded-xl border inline-flex items-center justify-center flex-shrink-0 cursor-pointer ${
+                                    isEliminated
+                                      ? 'border-accent/40 bg-accent-soft text-accent'
+                                      : 'border-line bg-canvas text-ink-muted hover:text-ink'
+                                  }`}
+                                >
+                                  <Strikethrough className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </Card>
+                  ) : null}
 
                   {curSecAllDone && nextSecKey && !sess.graded && (
                     <div className="flex justify-end">

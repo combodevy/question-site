@@ -23,6 +23,7 @@ import {
     type V2QuestionRow,
 } from '../lib/v2-helpers.js';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
+import { removeUserMediaBucket } from './media.js';
 import type { AppEnv } from '../types.js';
 
 export function createAdminRouter(): Hono<AppEnv> {
@@ -74,7 +75,7 @@ export function createAdminRouter(): Hono<AppEnv> {
         const page = Math.max(1, parseInt(c.req.query('page') || '1', 10) || 1);
         const pageSize = Math.min(100, Math.max(1, parseInt(c.req.query('pageSize') || '20', 10) || 20));
         const searchQ = (c.req.query('q') || '').trim().toLowerCase();
-        const searchEscaped = searchQ.replace(/[%_]/g, '\\$&');
+        const searchEscaped = searchQ.replace(/[\\%_]/g, '\\$&');
         const whereSql = searchQ ? "WHERE lower(u.username) LIKE ? ESCAPE '\\'" : '';
 
         const totalRow = (
@@ -269,14 +270,16 @@ export function createAdminRouter(): Hono<AppEnv> {
             else wrongCount += 1;
 
             if (Number.isFinite(h.answered_at)) {
-                const dStr = new Date(h.answered_at + 8 * 3_600_000).toISOString().slice(0, 10);
-                daySet.add(dStr);
-                historyForSm2.push({
-                    rid: h.rid,
-                    id: h.question_id,
-                    r: ok,
-                    t: h.answered_at,
-                });
+                const dt = new Date(h.answered_at + 8 * 3_600_000);
+                if (!Number.isNaN(dt.getTime())) {
+                    daySet.add(dt.toISOString().slice(0, 10));
+                    historyForSm2.push({
+                        rid: h.rid,
+                        id: h.question_id,
+                        r: ok,
+                        t: h.answered_at,
+                    });
+                }
             }
         }
 
@@ -502,11 +505,19 @@ export function createAdminRouter(): Hono<AppEnv> {
         const salt = generateSalt();
         const passwordHash = await hashPassword(parsed.data.password, salt);
 
-        rawDb
-            .prepare(
-                'INSERT INTO users (id, username, password_hash, salt, token_version) VALUES (?, ?, ?, ?, 1)'
-            )
-            .run(newUserId, queryName, passwordHash, salt);
+        try {
+            rawDb
+                .prepare(
+                    'INSERT INTO users (id, username, password_hash, salt, token_version) VALUES (?, ?, ?, ?, 1)'
+                )
+                .run(newUserId, queryName, passwordHash, salt);
+        } catch (err) {
+            const msg = String((err as Error)?.message || err);
+            if (/UNIQUE/i.test(msg)) {
+                return c.json({ error: 'Username already exists' }, 400);
+            }
+            throw err;
+        }
 
         return c.json(
             {
@@ -522,6 +533,7 @@ export function createAdminRouter(): Hono<AppEnv> {
 
     // 3. DELETE USERS
     router.post('/delete-users', async (c) => {
+        const config = c.get('config');
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
 
@@ -529,7 +541,11 @@ export function createAdminRouter(): Hono<AppEnv> {
         if (!body) return c.json({ error: '无效的 JSON 请求体' }, 400);
 
         const userIds = Array.isArray(body.userIds)
-            ? body.userIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
+            ? Array.from(
+                  new Set(
+                      body.userIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
+                  )
+              )
             : [];
         if (userIds.length === 0) {
             return c.json({ error: 'userIds array is required' }, 400);
@@ -538,6 +554,7 @@ export function createAdminRouter(): Hono<AppEnv> {
             return c.json({ error: '不能删除当前登录的管理员账号' }, 400);
         }
 
+        const deletedIds: string[] = [];
         rawDb.transaction(() => {
             for (const uid of userIds) {
                 const sets = rawDb
@@ -550,11 +567,18 @@ export function createAdminRouter(): Hono<AppEnv> {
                 rawDb.prepare('DELETE FROM sync_logs WHERE user_id = ?').run(uid);
                 rawDb.prepare('DELETE FROM bank_snapshots WHERE user_id = ?').run(uid);
                 rawDb.prepare('DELETE FROM user_backups WHERE user_id = ?').run(uid);
-                rawDb.prepare('DELETE FROM users WHERE id = ?').run(uid);
+                const info = rawDb.prepare('DELETE FROM users WHERE id = ?').run(uid);
+                if (info.changes > 0) {
+                    deletedIds.push(uid);
+                }
             }
         })();
 
-        return c.json({ ok: true, deletedCount: userIds.length }, 200);
+        for (const uid of deletedIds) {
+            removeUserMediaBucket(config.mediaDir, uid);
+        }
+
+        return c.json({ ok: true, deletedCount: deletedIds.length }, 200);
     });
 
     // 3.5 RESET USER PASSWORD (increments token_version + revokes refresh tokens)
@@ -725,7 +749,9 @@ export function createAdminRouter(): Hono<AppEnv> {
 
         for (const uid of targetUserIds) {
             try {
+                let txSkipped = 0;
                 rawDb.transaction(() => {
+                    txSkipped = 0;
                     const meta = ensureUserSyncMeta(rawDb, uid, safeName);
                     const existingRows = rawDb
                         .prepare(
@@ -742,7 +768,7 @@ export function createAdminRouter(): Hono<AppEnv> {
                     for (const t of template) {
                         const fp = questionFingerprint(t);
                         if (seen.has(fp)) {
-                            skippedDuplicate += 1;
+                            txSkipped += 1;
                             continue;
                         }
                         seen.add(fp);
@@ -786,6 +812,7 @@ export function createAdminRouter(): Hono<AppEnv> {
                         )
                         .run(nextVersion, nextSeq, now, uid);
                 })();
+                skippedDuplicate += txSkipped;
                 successCount += 1;
             } catch (err) {
                 console.error(`Failed to push to user ${uid}:`, err);
@@ -955,7 +982,14 @@ export function createAdminRouter(): Hono<AppEnv> {
 
         const { userId: targetUid, setId, name, questions, expectedVersion, explicitDeleteIds } =
             body;
-        if (!targetUid || !setId || typeof name !== 'string' || !Array.isArray(questions)) {
+        if (
+            typeof targetUid !== 'string' ||
+            !targetUid.trim() ||
+            !Number.isFinite(Number(setId)) ||
+            Number(setId) <= 0 ||
+            typeof name !== 'string' ||
+            !Array.isArray(questions)
+        ) {
             return c.json({ error: 'Missing required parameters' }, 400);
         }
         const trimmedName = name.trim();

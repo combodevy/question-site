@@ -1,8 +1,10 @@
 import React, { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { CheckCircle2, Clock, FileText, X, XCircle } from 'lucide-react';
 import type { HistoryEntry } from '@qs/shared';
 import type { LocalQuestion } from '@/db';
 import { useBi } from '@/i18n/useBi';
+import { lockBodyScroll } from '@/lib/scrollLock';
 import { Badge } from '@/components/ui/Badge';
 import { MediaContent } from '@/components/ui/MediaContent';
 import { QuestionPreviewBlock } from '@/components/ui/QuestionPreviewBlock';
@@ -23,6 +25,11 @@ export const QuestionInsightDrawer: React.FC<QuestionInsightDrawerProps> = ({
   const { mounted, phase } = useAnimatedPresence(Boolean(question), 220);
   const displayQ = useLastValue(question);
   const drawerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!question) return;
+    return lockBodyScroll();
+  }, [question]);
 
   useEffect(() => {
     if (!question) return;
@@ -58,14 +65,14 @@ export const QuestionInsightDrawer: React.FC<QuestionInsightDrawerProps> = ({
     recent.some((r) => r.t < (displayQ._editedAt as number));
 
   const fmtDuration = (ms?: number, capped?: boolean) => {
-    if (!ms || ms <= 0) return '—';
+    if (!ms || ms <= 0) return '-';
     if (capped) return bi('≥5分', '≥5m');
     const sec = Math.round(ms / 1000);
     if (sec < 60) return `${sec}s`;
     return `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, '0')}s`;
   };
 
-  return (
+  const drawerNode = (
     <div
       className={`fixed inset-0 z-[60] flex justify-end ${exiting ? 'pointer-events-none' : ''}`}
       data-testid="question-insight-drawer"
@@ -87,7 +94,7 @@ export const QuestionInsightDrawer: React.FC<QuestionInsightDrawerProps> = ({
           exiting ? 'anim-drawer-out' : 'anim-drawer-in'
         }`}
       >
-        <div className="px-5 py-4 border-b border-line flex items-start justify-between gap-3">
+        <div className="px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-4 border-b border-line flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="text-xs text-ink-muted truncate">
               {displayQ.sub} / {displayQ.chap}
@@ -99,14 +106,14 @@ export const QuestionInsightDrawer: React.FC<QuestionInsightDrawerProps> = ({
             onClick={() => {
               if (!exiting) onClose();
             }}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-muted transition-all duration-200 hover:rotate-90 active:scale-90"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-muted transition-all duration-200 hover:rotate-90 active:scale-90 flex-shrink-0"
             aria-label="Close"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto custom-scroll p-5 space-y-5">
+        <div className="flex-1 overflow-y-auto overscroll-contain custom-scroll p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-5">
           {displayQ.psg && (
             <details className="p-3 rounded-xl bg-canvas border border-line text-xs">
               <summary className="cursor-pointer font-medium text-ink-muted inline-flex items-center gap-1.5">
@@ -133,7 +140,7 @@ export const QuestionInsightDrawer: React.FC<QuestionInsightDrawerProps> = ({
             <div className="p-3 rounded-xl bg-surface-muted/60">
               <div className="text-ink-muted">{bi('错误率 / 均时', 'Error Rate / Avg')}</div>
               <div className="text-base font-semibold text-ink tabular-nums mt-1">
-                {errRate}% / {avgSec !== null ? `${avgSec}s` : '—'}
+                {errRate}% / {avgSec !== null ? `${avgSec}s` : '-'}
               </div>
             </div>
           </div>
@@ -201,4 +208,6 @@ export const QuestionInsightDrawer: React.FC<QuestionInsightDrawerProps> = ({
       </aside>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(drawerNode, document.body) : drawerNode;
 };

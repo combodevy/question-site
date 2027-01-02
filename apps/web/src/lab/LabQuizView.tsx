@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -48,6 +49,7 @@ import { MediaContent } from '@/components/ui/MediaContent';
 import { Modal } from '@/components/ui/Modal';
 import { TrueFalseMark } from '@/components/ui/TrueFalseMark';
 import { useAnimatedPresence } from '@/hooks/useAnimatedPresence';
+import { lockBodyScroll } from '@/lib/scrollLock';
 
 interface LabQuizViewProps {
   data: LiveLabSnapshot;
@@ -84,6 +86,36 @@ function formatUserFillDisplay(userAns: string | undefined, blankCount: number):
   return parseFillDraftValues(userAns, blankCount)
     .map((v, i) => `(${i + 1}) ${v}`)
     .join('   ');
+}
+
+export function mapOrigLettersToDisplay(origLetters: string, optionOrder: number[]): string {
+  const letters = origLetters.toUpperCase().replace(/[^A-Z]/g, '').split('');
+  if (!letters.length || !optionOrder.length) return origLetters;
+  const mapped = letters.map((ch) => {
+    const origIdx = ch.charCodeAt(0) - 65;
+    const visIdx = optionOrder.indexOf(origIdx);
+    return visIdx >= 0 ? String.fromCharCode(65 + visIdx) : ch;
+  });
+  return mapped.length > 1 ? mapped.sort().join('') : mapped.join('');
+}
+
+function formatChoiceWithOptionText(
+  question: LabQuestion,
+  origLetters: string | undefined,
+  optionOrder: number[],
+): string {
+  if (!origLetters) return '';
+  const letters = origLetters.toUpperCase().replace(/[^A-Z]/g, '').split('');
+  if (!letters.length) return origLetters;
+  const items = letters.map((ch) => {
+    const origIdx = ch.charCodeAt(0) - 65;
+    const visIdx = optionOrder.indexOf(origIdx);
+    const disp = visIdx >= 0 ? String.fromCharCode(65 + visIdx) : ch;
+    const rawText = (question.o[origIdx] || '').trim();
+    const snippet = rawText.length > 48 ? `${rawText.slice(0, 48)}...` : rawText;
+    return snippet ? `${disp}. ${snippet}` : disp;
+  });
+  return items.join(' / ');
 }
 
 function renderPassageWithHighlights(text: string, highlights: string[]) {
@@ -126,6 +158,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
   const user = useLabAuthStore((s) => s.user);
   const { confirm, pushToast } = useUiStore();
   const {
+    sessionId,
     queue,
     idx,
     answers,
@@ -174,6 +207,9 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
 
   const fillInputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const passageContainerRef = useRef<HTMLDivElement | null>(null);
+  const mobilePassageContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastPassageSelectionRef = useRef<string>('');
+  const finishedAtRef = useRef<number | null>(null);
 
   const item = queue[idx];
   const q: LabQuestion | undefined = useMemo(() => {
@@ -185,9 +221,43 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
   const isAnswered = Boolean(saved?.answered);
   const isStarred = q ? Boolean(data.flagsMap.get(q.id)?.starred) : false;
 
-  // Reset transient item state when current instance changes
+  useEffect(() => {
+    if (finished) {
+      if (finishedAtRef.current === null) finishedAtRef.current = Date.now();
+    } else {
+      finishedAtRef.current = null;
+    }
+  }, [finished, sessionId]);
+
+  useEffect(() => {
+    if (!psgOpenMobile) return;
+    return lockBodyScroll();
+  }, [psgOpenMobile]);
+
+  useEffect(() => {
+    if (!q?.psg || typeof document === 'undefined') {
+      lastPassageSelectionRef.current = '';
+      return;
+    }
+    const onSelectionChange = () => {
+      const sel = window.getSelection?.();
+      const text = sel?.toString().trim() || '';
+      if (!text || text.length < 2) return;
+      const anchor = sel?.anchorNode;
+      const inDesktop = anchor && passageContainerRef.current?.contains(anchor);
+      const inMobile = anchor && mobilePassageContainerRef.current?.contains(anchor);
+      if ((inDesktop || inMobile) && q.psg?.includes(text.slice(0, 180))) {
+        lastPassageSelectionRef.current = text.slice(0, 180);
+      }
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => document.removeEventListener('selectionchange', onSelectionChange);
+  }, [q?.id, q?.psg]);
+
+  // Reset transient item state when current instance or session changes
   useEffect(() => {
     fillInputRefs.current = [];
+    lastPassageSelectionRef.current = '';
     setQaRevealed(false);
     setHintsUsed(0);
     setRequeueNotice(false);
@@ -210,7 +280,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
       setMultiDraft(new Set());
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item?.instanceId]);
+  }, [sessionId, item?.instanceId]);
 
   useEffect(() => {
     if (finished || isAnswered || !qStartedAt || settings.hideTimer) {
@@ -247,9 +317,10 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
 
   const savePassageHighlight = () => {
     if (!q || !q.psg || typeof window === 'undefined') return;
-    const sel = window.getSelection()?.toString().trim() || '';
+    const liveSel = window.getSelection()?.toString().trim() || '';
+    const sel = liveSel.length >= 2 ? liveSel : lastPassageSelectionRef.current;
     if (!sel || sel.length < 2) {
-      pushToast(bi('请先用鼠标选中短文中的关键句', 'Select key text in the passage first'), 'info');
+      pushToast(bi('请先选中短文中的关键句再点击标亮', 'Select key text in the passage first'), 'info');
       return;
     }
     const snippet = sel.slice(0, 180);
@@ -272,6 +343,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
       });
       pushToast(bi('已标注关键依据句', 'Highlighted evidence sentence'), 'success');
     }
+    lastPassageSelectionRef.current = '';
     window.getSelection()?.removeAllRanges();
   };
 
@@ -420,7 +492,12 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
     const capturedRecordedAt = saved.recordedAt;
 
     void (async () => {
-      const ok = await patchAnswerConfidence(targetInstanceId, 1);
+      let ok = false;
+      try {
+        ok = await patchAnswerConfidence(targetInstanceId, 1);
+      } catch {
+        ok = false;
+      }
       const nowSt = useLabQuizStore.getState();
       const nowItem = nowSt.queue.find((it) => it.instanceId === targetInstanceId);
       const nowAns = nowSt.answers[targetInstanceId];
@@ -487,6 +564,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
         return;
       }
       if (!okConfirm) {
+        setDelayedExitOpen(false);
         const nextUnanswered = findNextUnansweredIndex(
           cur.queue,
           (it) => it.instanceId,
@@ -680,7 +758,8 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
     const hyperItems = wrongItems.filter((x) => x.state?.conf === 3);
     const guessOkItems = answeredList.filter((x) => x.state?.answered && x.state.ok && x.state.conf === 1);
     const acc = totalAnswered > 0 ? Math.round((correctCount / totalAnswered) * 100) : 0;
-    const totalSec = Math.max(1, Math.round((Date.now() - (startedAt || Date.now())) / 1000));
+    const endTs = finishedAtRef.current ?? Date.now();
+    const totalSec = Math.max(1, Math.round((endTs - (startedAt || endTs)) / 1000));
 
     return (
       <div className="max-w-3xl mx-auto space-y-6 py-4 anim-page-in" data-testid="lab-session-summary">
@@ -736,46 +815,67 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
               {bi(`错题与解析 (${wrongItems.length})`, `Wrong Items & Explanations (${wrongItems.length})`)}
             </h3>
             <div className="divide-y divide-line">
-              {wrongItems.map(({ it, state }) => (
-                <div key={it.instanceId} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <Badge tone="neutral">{it.question.sub} / {it.question.chap}</Badge>
-                    {state?.conf === 3 && (
-                      <Badge tone="danger">{bi('易混错题', 'High-Conf Error')}</Badge>
+              {wrongItems.map(({ it, state }) => {
+                const liveQ = data.questions.find((dq) => dq.id === it.questionId) || it.question;
+                const formatAns = (ans: string | undefined) => {
+                  if (!ans) return '-';
+                  if (liveQ.type === 'tf') {
+                    return ans.toUpperCase() === 'T' ? bi('正确', 'True') : bi('错误', 'False');
+                  }
+                  if (liveQ.type === 'mcq' || liveQ.type === 'multi') {
+                    return formatChoiceWithOptionText(liveQ, ans, it.optionOrder);
+                  }
+                  return ans;
+                };
+                return (
+                  <div key={it.instanceId} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Badge tone="neutral" className="max-w-full">
+                        <span className="truncate">{liveQ.sub} / {liveQ.chap}</span>
+                      </Badge>
+                      {state?.conf === 3 && (
+                        <Badge tone="danger">{bi('易混错题', 'High-Conf Error')}</Badge>
+                      )}
+                    </div>
+                    <div className="text-sm font-bold text-ink">
+                      <MediaContent
+                        text={liveQ.q}
+                        media={liveQ.media}
+                        extraMedia={getUnreferencedMedia(liveQ)}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-xs">
+                      <span className="text-red-600 dark:text-red-400">
+                        {bi('你的作答：', 'Yours: ')}
+                        <b>
+                          {liveQ.type === 'fill'
+                            ? formatUserFillDisplay(state?.userAns, parseFillBlanks(liveQ.a).length)
+                            : formatAns(state?.userAns)}
+                        </b>
+                      </span>
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        {bi('正确答案：', 'Answer: ')}
+                        {liveQ.type === 'qa' ? (
+                          <span className="inline-block align-top font-semibold text-emerald-700 dark:text-emerald-300">
+                            <MediaContent text={liveQ.a} media={liveQ.media} compact />
+                          </span>
+                        ) : (
+                          <b className="whitespace-pre-wrap">
+                            {liveQ.type === 'fill'
+                              ? formatFillAnswerDisplay(liveQ.a)
+                              : formatAns(liveQ.a)}
+                          </b>
+                        )}
+                      </span>
+                    </div>
+                    {liveQ.d && (
+                      <div className="text-xs text-ink-muted leading-relaxed">
+                        <MediaContent text={liveQ.d} media={liveQ.media} compact />
+                      </div>
                     )}
                   </div>
-                  <div className="text-sm font-bold text-ink">
-                    <MediaContent
-                      text={it.question.q}
-                      media={it.question.media}
-                      extraMedia={getUnreferencedMedia(it.question)}
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3 text-xs">
-                    <span className="text-red-600 dark:text-red-400">
-                      {bi('你的作答：', 'Yours: ')}
-                      <b>
-                        {it.question.type === 'fill'
-                          ? formatUserFillDisplay(state?.userAns, parseFillBlanks(it.question.a).length)
-                          : state?.userAns}
-                      </b>
-                    </span>
-                    <span className="text-emerald-600 dark:text-emerald-400">
-                      {bi('正确答案：', 'Answer: ')}
-                      <b className="whitespace-pre-wrap">
-                        {it.question.type === 'fill'
-                          ? formatFillAnswerDisplay(it.question.a)
-                          : it.question.a}
-                      </b>
-                    </span>
-                  </div>
-                  {it.question.d && (
-                    <div className="text-xs text-ink-muted leading-relaxed">
-                      <MediaContent text={it.question.d} media={it.question.media} compact />
-                    </div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </Card>
         )}
@@ -808,14 +908,20 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
     <div className="space-y-5">
       {/* Top Focus Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
-        <div className="flex items-center gap-2 min-w-0 flex-1 basis-44">
-          <Button variant="ghost" size="sm" onClick={handleExit}>
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={handleExit}
+            className="w-8 px-0 sm:w-auto sm:px-3 flex-shrink-0"
+            title={bi('退出', 'Exit')}
+          >
             <ArrowLeft className="w-4 h-4" />
             <span className="hidden sm:inline">{bi('退出', 'Exit')}</span>
           </Button>
           <div className="min-w-0">
             <div className="text-xs font-medium text-ink truncate flex items-center gap-1.5">
-              <span>{title || `${q.sub} / ${q.chap}`}</span>
+              <span className="truncate">{title || `${q.sub} / ${q.chap}`}</span>
               {item.isRequeued && (
                 <Badge tone="warning">{bi('错题再测', 'Retest')}</Badge>
               )}
@@ -833,7 +939,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
           {!isAnswered && !settings.hideTimer && (
             <span className="hidden sm:inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-surface border border-line text-xs font-mono text-ink-muted tabular-nums">
               <Clock className="w-3.5 h-3.5" />
@@ -847,6 +953,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
               onClick={handleRequestHint}
               data-testid="lab-hint-btn"
               title={bi('查看解题提示', 'Show hint')}
+              className="w-8 px-0 sm:w-auto sm:px-3"
             >
               <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
               <span className="hidden sm:inline">
@@ -858,12 +965,20 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
             variant="outline"
             size="sm"
             onClick={toggleStar}
-            className={isStarred ? 'text-amber-600 border-amber-400/50 bg-amber-500/10' : ''}
+            className={`w-8 px-0 sm:w-auto sm:px-2.5 ${
+              isStarred ? 'text-amber-600 border-amber-400/50 bg-amber-500/10' : ''
+            }`}
             title={bi('科学精练收藏 (S)', 'Lab Star (S)')}
           >
             <Star className={`w-3.5 h-3.5 ${isStarred ? 'fill-current' : ''}`} />
           </Button>
-          <Button variant="outline" size="sm" onClick={() => setSheetOpen(true)}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setSheetOpen(true)}
+            className="w-8 px-0 sm:w-auto sm:px-3"
+            title={bi('答题卡', 'Map')}
+          >
             <Grid3X3 className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">{bi('答题卡', 'Map')}</span>
           </Button>
@@ -875,9 +990,11 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
               disabled={submittingDelayed}
               onClick={() => void handleFinishSession()}
               data-testid="lab-delayed-submit-btn"
+              className="whitespace-nowrap"
             >
               <Check className="w-3.5 h-3.5" />
-              {bi('交卷看精析', 'Grade All')}
+              {bi('交卷', 'Grade')}
+              <span className="hidden sm:inline">{bi('看精析', ' All')}</span>
             </Button>
           )}
         </div>
@@ -889,7 +1006,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
       </div>
 
       <div
-        key={item.instanceId}
+        key={`${sessionId}::${item.instanceId}`}
         className={`${q.psg ? 'grid grid-cols-1 md:grid-cols-12 gap-5 items-start' : 'max-w-3xl mx-auto'} anim-question-in`}
       >
         {/* Reading Passage Split-Pane with Highlight Tools */}
@@ -907,6 +1024,8 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onPointerDown={(e) => e.preventDefault()}
                     onClick={savePassageHighlight}
                     title={bi('高亮选中依据句', 'Highlight selection')}
                     className="px-2 py-0.5 rounded border border-line text-xs text-ink-muted hover:text-ink inline-flex items-center gap-1"
@@ -1097,17 +1216,30 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                     boxCls = 'bg-surface/40 border-line opacity-40 line-through';
                   }
 
+                  const optDisabled = isAnswered || isEliminated;
                   return (
-                    <button
+                    <div
                       key={`${origIdx}-${visIdx}`}
-                      type="button"
-                      disabled={isAnswered || isEliminated}
+                      role="button"
+                      tabIndex={optDisabled ? -1 : 0}
+                      aria-disabled={optDisabled}
                       data-testid={`lab-opt-${visIdx}`}
                       data-orig-letter={origLetter}
-                      onClick={() => submitChoice(origLetter)}
+                      onClick={() => {
+                        if (!optDisabled) submitChoice(origLetter);
+                      }}
+                      onKeyDown={(e) => {
+                        if (optDisabled) return;
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          submitChoice(origLetter);
+                        }
+                      }}
                       style={{ '--stagger-i': visIdx } as React.CSSProperties}
                       className={`anim-stagger w-full text-left p-4 rounded-2xl border transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                        !isAnswered && !isEliminated ? 'hover:translate-x-0.5 active:scale-[0.985]' : ''
+                        !optDisabled
+                          ? 'cursor-pointer hover:translate-x-0.5 active:scale-[0.985]'
+                          : 'cursor-default'
                       } flex items-start gap-3.5 ${boxCls}`}
                     >
                       <span
@@ -1115,19 +1247,19 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                       >
                         {displayLetter}
                       </span>
-                      <span className="text-sm text-ink leading-relaxed pt-0.5 flex-1">
+                      <span className="text-sm text-ink leading-relaxed pt-0.5 flex-1 min-w-0">
                         <MediaContent text={optText} media={q.media} compact />
                       </span>
-                    </button>
+                    </div>
                   );
                 })}
 
                 {q.type === 'multi' && !isAnswered && (
-                  <div className="pt-1 flex items-center justify-between">
+                  <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs text-ink-muted">
                       {bi('可选择多项，完成后点击提交或按 Enter', 'Select multiple, then submit')}
                     </span>
-                    <Button variant="primary" onClick={submitMulti}>
+                    <Button variant="primary" onClick={submitMulti} className="whitespace-nowrap">
                       <Check className="w-4 h-4" />
                       {bi('确认多选答案', 'Submit Multi')}
                     </Button>
@@ -1218,7 +1350,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                             ? bi(`输入第 ${blankIdx + 1} 空答案…`, `Type blank #${blankIdx + 1}…`)
                             : bi('在此输入填空答案…', 'Type your answer…')
                         }
-                        className={`flex-1 h-10 px-3.5 rounded-xl border text-sm outline-none transition-colors disabled:opacity-90 ${inputStateCls}`}
+                        className={`flex-1 min-w-0 h-10 px-3.5 rounded-xl border text-sm outline-none transition-colors disabled:opacity-90 ${inputStateCls}`}
                       />
                     </div>
                   );
@@ -1323,7 +1455,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
 
           {/* Delayed Mode Saved Notice (before grading) */}
           {isAnswered && settings.delayedFeedback && (
-            <Card className="border-accent/40 bg-accent-soft/30 flex items-center justify-between gap-2 text-xs anim-slide-down">
+            <Card className="border-accent/40 bg-accent-soft/30 flex flex-wrap items-center justify-between gap-2 text-xs anim-slide-down">
               <span className="text-ink font-medium">
                 {bi('已记录本题作答，交卷后统一核对答案与解析。', 'Answer saved. Full grading shows upon submission.')}
               </span>
@@ -1386,10 +1518,26 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
                           ? bi('已记为待巩固，系统将缩短复习间隔', 'Scheduled for soon review')
                           : bi(
                               `${saved?.conf === 3 ? '易混错题 | ' : '回答有误 | '}正确答案：${
-                                q.type === 'fill' ? formatFillAnswerDisplay(q.a) : q.a
+                                q.type === 'fill'
+                                  ? formatFillAnswerDisplay(q.a)
+                                  : q.type === 'tf'
+                                    ? q.a.toUpperCase() === 'T'
+                                      ? '正确'
+                                      : '错误'
+                                    : q.type === 'mcq' || q.type === 'multi'
+                                      ? mapOrigLettersToDisplay(q.a, item.optionOrder)
+                                      : q.a
                               }`,
                               `${saved?.conf === 3 ? 'High-Conf Error | ' : 'Incorrect | '}Answer: ${
-                                q.type === 'fill' ? formatFillAnswerDisplay(q.a) : q.a
+                                q.type === 'fill'
+                                  ? formatFillAnswerDisplay(q.a)
+                                  : q.type === 'tf'
+                                    ? q.a.toUpperCase() === 'T'
+                                      ? 'True'
+                                      : 'False'
+                                    : q.type === 'mcq' || q.type === 'multi'
+                                      ? mapOrigLettersToDisplay(q.a, item.optionOrder)
+                                      : q.a
                               }`,
                             )}
                       </span>
@@ -1478,63 +1626,73 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
       </div>
 
       {/* Mobile Passage Drawer */}
-      {q.psg && psgMobileMounted && (
-        <div
-          className={`fixed inset-0 z-50 md:hidden flex flex-col bg-surface ${
-            psgMobilePhase === 'exit' ? 'anim-sheet-out pointer-events-none' : 'anim-sheet-in'
-          }`}
-        >
-          <div className="px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 border-b border-line flex items-center justify-between gap-2">
-            <span className="text-sm font-semibold text-ink">{bi('阅读材料', 'Passage')}</span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={savePassageHighlight}
-                className="px-2 py-1 rounded border border-line text-xs text-ink-muted inline-flex items-center gap-1"
-              >
-                <Highlighter className="w-3 h-3 text-amber-500" />
-                {bi('标亮', 'Mark')}
-              </button>
-              {currentHighlights.length > 0 && (
+      {q.psg &&
+        psgMobileMounted &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={bi('阅读材料', 'Passage')}
+            className={`lab-theme fixed inset-0 z-50 md:hidden flex flex-col bg-surface ${
+              psgMobilePhase === 'exit' ? 'anim-sheet-out pointer-events-none' : 'anim-sheet-in'
+            }`}
+          >
+            <div className="px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 border-b border-line flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-ink">{bi('阅读材料', 'Passage')}</span>
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={clearPassageHighlights}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onPointerDown={(e) => e.preventDefault()}
+                  onClick={savePassageHighlight}
+                  className="px-2 py-1 rounded border border-line text-xs text-ink-muted inline-flex items-center gap-1"
+                >
+                  <Highlighter className="w-3 h-3 text-amber-500" />
+                  {bi('标亮', 'Mark')}
+                </button>
+                {currentHighlights.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearPassageHighlights}
+                    className="px-2 py-1 rounded border border-line text-xs text-ink-muted hover:text-ink"
+                  >
+                    {bi('清除', 'Clear')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPsgFontSize((v) => Math.max(12, v - 1))}
                   className="px-2 py-1 rounded border border-line text-xs text-ink-muted hover:text-ink"
                 >
-                  {bi('清除', 'Clear')}
+                  A-
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setPsgFontSize((v) => Math.max(12, v - 1))}
-                className="px-2 py-1 rounded border border-line text-xs text-ink-muted hover:text-ink"
-              >
-                A-
-              </button>
-              <button
-                type="button"
-                onClick={() => setPsgFontSize((v) => Math.min(22, v + 1))}
-                className="px-2 py-1 rounded border border-line text-xs text-ink-muted hover:text-ink"
-              >
-                A+
-              </button>
-              <button
-                type="button"
-                onClick={() => setPsgOpenMobile(false)}
-                className="p-1 text-ink-muted hover:text-ink transition-transform duration-200 hover:rotate-90 active:scale-90"
-              >
-                <X className="w-5 h-5" />
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setPsgFontSize((v) => Math.min(22, v + 1))}
+                  className="px-2 py-1 rounded border border-line text-xs text-ink-muted hover:text-ink"
+                >
+                  A+
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPsgOpenMobile(false)}
+                  className="p-1 text-ink-muted hover:text-ink transition-transform duration-200 hover:rotate-90 active:scale-90"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
-          </div>
-          <div
-            className="flex-1 overflow-y-auto p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] font-serif leading-relaxed whitespace-pre-wrap text-ink"
-            style={{ fontSize: `${psgFontSize}px` }}
-          >
-            {renderPassageWithHighlights(q.psg, currentHighlights)}
-          </div>
-        </div>
-      )}
+            <div
+              ref={mobilePassageContainerRef}
+              className="flex-1 overflow-y-auto overscroll-contain p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] font-serif leading-relaxed whitespace-pre-wrap text-ink"
+              style={{ fontSize: `${psgFontSize}px` }}
+            >
+              {renderPassageWithHighlights(q.psg, currentHighlights)}
+            </div>
+          </div>,
+          document.body,
+        )}
 
       {/* Map Sheet */}
       <Modal

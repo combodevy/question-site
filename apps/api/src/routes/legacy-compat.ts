@@ -56,6 +56,11 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
 
+        const rl = checkRateLimit(`save-set:${authUser.id}`, 120, 60_000);
+        if (!rl.ok) {
+            return c.json({ error: `同步过于频繁，请 ${rl.retryAfter} 秒后再试` }, 429);
+        }
+
         const body = await readJsonBody<Record<string, unknown>>(c.req.raw, MAX_JSON_BYTES);
         if (!body) return c.json({ error: '无效的 JSON 请求体或体积超过 10MB 上限' }, 400);
 
@@ -121,7 +126,9 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                 ensureUserSyncMeta(rawDb, authUser.id, name);
             const effectiveState: Record<string, unknown> | null =
                 state ||
-                (isFirstSave ? { history: [], trash: {}, starred: [], hiddenMistakeIds: [] } : null);
+                (isFirstSave && !statePartial
+                    ? { history: [], trash: {}, starred: [], hiddenMistakeIds: [] }
+                    : null);
 
             {
                 const currentVersion =
@@ -387,11 +394,14 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                         for (const row of existingActive) keptIds.add(row.id);
                     }
 
-                    // 2) 回收站同步（全量态且显式传入 state.trash 时以客户端为准）
+                    // 2) 回收站同步（全量态且显式传入 state.trash 时以客户端为准；metadata-only 过时版本不覆写/清空服务端回收站）
+                    const isStaleMetadataOnly =
+                        skipQuestionsUpdate && !isFirstSave && clientVersion !== currentVersion;
                     const hasTrashField =
                         Object.prototype.hasOwnProperty.call(st, 'trash') && st.trash !== undefined;
                     const keptTrashIds = new Set<string>();
                     if (
+                        !isStaleMetadataOnly &&
                         st.trash &&
                         typeof st.trash === 'object' &&
                         !Array.isArray(st.trash)
@@ -488,7 +498,12 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                             if (!keptIds.has(row.id) && !keptTrashIds.has(row.id)) {
                                 markPurged.run(now, now, nextSeq, authUser.id, row.id);
                             }
-                        } else if (row.deleted_at != null && !statePartial && hasTrashField) {
+                        } else if (
+                            row.deleted_at != null &&
+                            !statePartial &&
+                            hasTrashField &&
+                            !isStaleMetadataOnly
+                        ) {
                             if (!keptTrashIds.has(row.id) && !keptIds.has(row.id)) {
                                 markPurged.run(now, now, nextSeq, authUser.id, row.id);
                             }
@@ -496,8 +511,8 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                     }
 
                     // 3) 作答历史同步
-                    if (Array.isArray(st.history)) {
-                        if (!skipQuestionsUpdate) {
+                    if (Array.isArray(st.history) || (historyAppend && historyAppend.length > 0)) {
+                        if (Array.isArray(st.history) && !skipQuestionsUpdate) {
                             // 全量保存（含 resetHistory 清空或备份恢复）以客户端为准
                             rawDb
                                 .prepare('DELETE FROM v2_answer_history WHERE user_id = ?')
@@ -505,7 +520,9 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                             historyResetSeq = nextSeq;
                         }
                         const combinedHist = [
-                            ...(st.history as Array<Record<string, unknown>>),
+                            ...(Array.isArray(st.history)
+                                ? (st.history as Array<Record<string, unknown>>)
+                                : []),
                             ...(historyAppend || []),
                         ];
                         for (let idx = 0; idx < combinedHist.length; idx += 1) {
@@ -613,6 +630,11 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
         const config = c.get('config');
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
+
+        const rl = checkRateLimit(`user-backups:${authUser.id}`, 30, 60_000);
+        if (!rl.ok) {
+            return c.json({ error: `备份操作过于频繁，请 ${rl.retryAfter} 秒后再试` }, 429);
+        }
 
         const body = await readJsonBody<Record<string, unknown>>(c.req.raw, MAX_JSON_BYTES);
         if (!body) return c.json({ error: '无效的 JSON 请求体或体积超过 10MB 上限' }, 400);

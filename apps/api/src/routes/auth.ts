@@ -27,6 +27,7 @@ import {
     isRateBucketLocked,
 } from '../middleware/rate-limit.js';
 import { requireAuth } from '../middleware/auth.js';
+import { removeUserMediaBucket } from './media.js';
 import type { AppEnv } from '../types.js';
 
 const REFRESH_COOKIE_NAME = 'qs_refresh';
@@ -300,6 +301,13 @@ export function createAuthRouter(): Hono<AppEnv> {
             return c.json({ error: '失败次数过多，该账号已临时锁定，请 15 分钟后再试' }, 429);
         }
 
+        // Reserve failure counters synchronously BEFORE async PBKDF2 so concurrent bursts cannot bypass lockouts
+        const failRes = checkRateLimit(failKey, 10, 15 * 60 * 1000);
+        const acctFailRes = checkRateLimit(acctFailKey, 20, 15 * 60 * 1000);
+        if (!failRes.ok || !acctFailRes.ok) {
+            return c.json({ error: '失败次数过多，该账号已临时锁定，请 15 分钟后再试' }, 429);
+        }
+
         const user = rawDb
             .prepare(
                 'SELECT id, username, password_hash, salt, token_version FROM users WHERE username = ?'
@@ -316,15 +324,11 @@ export function createAuthRouter(): Hono<AppEnv> {
 
         if (!user) {
             await hashPassword(password, '00000000000000000000000000000000');
-            checkRateLimit(failKey, 10, 15 * 60 * 1000);
-            checkRateLimit(acctFailKey, 20, 15 * 60 * 1000);
             return c.json({ error: '用户不存在或密码错误' }, 400);
         }
 
         const currentHash = await hashPassword(password, user.salt);
         if (!timingSafeEqualStr(currentHash, user.password_hash)) {
-            checkRateLimit(failKey, 10, 15 * 60 * 1000);
-            checkRateLimit(acctFailKey, 20, 15 * 60 * 1000);
             return c.json({ error: '用户不存在或密码错误' }, 400);
         }
 
@@ -910,6 +914,7 @@ export function createAuthRouter(): Hono<AppEnv> {
             rawDb.prepare('DELETE FROM users WHERE id = ?').run(delUser.id);
         })();
 
+        removeUserMediaBucket(config.mediaDir, delUser.id);
         removeFromVault(c, c.req.raw, delUser.id, config.isProduction);
         deleteCookie(c, REFRESH_COOKIE_NAME, { path: '/api/auth' });
         return c.json({ ok: true }, 200);

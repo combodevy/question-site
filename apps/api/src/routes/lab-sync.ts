@@ -295,44 +295,47 @@ export function createLabSyncRouter(): Hono<AppEnv> {
                 } else if (m.op === 'lab_set_flag') {
                     const existingFlag = rawDb
                         .prepare(
-                            'SELECT starred, mistake_hidden FROM lab_question_flags WHERE user_id = ? AND question_id = ?'
+                            'SELECT starred, mistake_hidden, updated_at FROM lab_question_flags WHERE user_id = ? AND question_id = ?'
                         )
                         .get(authUser.id, m.questionId) as
-                        | { starred: number; mistake_hidden: number }
+                        | { starred: number; mistake_hidden: number; updated_at: number }
                         | undefined;
 
-                    const nextStarred =
-                        typeof m.starred === 'boolean'
-                            ? m.starred
-                                ? 1
-                                : 0
-                            : (existingFlag?.starred ?? 0);
-                    const nextHidden =
-                        typeof m.mistakeHidden === 'boolean'
-                            ? m.mistakeHidden
-                                ? 1
-                                : 0
-                            : (existingFlag?.mistake_hidden ?? 0);
+                    const opUpdatedAt = m.updatedAt ?? now;
+                    if (!existingFlag || opUpdatedAt >= existingFlag.updated_at) {
+                        const nextStarred =
+                            typeof m.starred === 'boolean'
+                                ? m.starred
+                                    ? 1
+                                    : 0
+                                : (existingFlag?.starred ?? 0);
+                        const nextHidden =
+                            typeof m.mistakeHidden === 'boolean'
+                                ? m.mistakeHidden
+                                    ? 1
+                                    : 0
+                                : (existingFlag?.mistake_hidden ?? 0);
 
-                    rawDb
-                        .prepare(
-                            `INSERT INTO lab_question_flags
-                                (user_id, question_id, starred, mistake_hidden, updated_at, sync_seq)
-                             VALUES (?, ?, ?, ?, ?, ?)
-                             ON CONFLICT(user_id, question_id) DO UPDATE SET
-                                starred = excluded.starred,
-                                mistake_hidden = excluded.mistake_hidden,
-                                updated_at = excluded.updated_at,
-                                sync_seq = excluded.sync_seq`
-                        )
-                        .run(
-                            authUser.id,
-                            m.questionId,
-                            nextStarred,
-                            nextHidden,
-                            m.updatedAt ?? now,
-                            seq
-                        );
+                        rawDb
+                            .prepare(
+                                `INSERT INTO lab_question_flags
+                                    (user_id, question_id, starred, mistake_hidden, updated_at, sync_seq)
+                                 VALUES (?, ?, ?, ?, ?, ?)
+                                 ON CONFLICT(user_id, question_id) DO UPDATE SET
+                                    starred = excluded.starred,
+                                    mistake_hidden = excluded.mistake_hidden,
+                                    updated_at = excluded.updated_at,
+                                    sync_seq = excluded.sync_seq`
+                            )
+                            .run(
+                                authUser.id,
+                                m.questionId,
+                                nextStarred,
+                                nextHidden,
+                                opUpdatedAt,
+                                seq
+                            );
+                    }
                     results.push({ opId: m.opId, op: m.op, status: 'applied', syncSeq: seq });
                 } else if (m.op === 'lab_restore_hidden_mistakes') {
                     rawDb

@@ -107,6 +107,7 @@ interface QuizStoreState {
   attemptSeq: Record<string, number>;
   drafts: Record<string, string>;
   finished: boolean;
+  finishedAt: number | null;
   startedAt: number;
   qStartedAt: number;
   setUserId: (uid: string) => void;
@@ -135,6 +136,7 @@ export const useQuizStore = create<QuizStoreState>((set, get) => ({
   attemptSeq: {},
   drafts: {},
   finished: false,
+  finishedAt: null,
   startedAt: 0,
   qStartedAt: 0,
 
@@ -155,6 +157,7 @@ export const useQuizStore = create<QuizStoreState>((set, get) => ({
       attemptSeq: {},
       drafts: {},
       finished: false,
+      finishedAt: null,
       startedAt: now,
       qStartedAt: now,
     }));
@@ -201,6 +204,7 @@ export const useQuizStore = create<QuizStoreState>((set, get) => ({
       attemptSeq: {},
       drafts: filteredDrafts,
       finished: false,
+      finishedAt: null,
       startedAt: snap.startedAt || Date.now(),
       qStartedAt: Date.now(),
     }));
@@ -342,7 +346,7 @@ export const useQuizStore = create<QuizStoreState>((set, get) => ({
 
   finishSession: () => {
     clearUnfinishedQuizSnapshot(get().userId);
-    set({ finished: true });
+    set({ finished: true, finishedAt: Date.now() });
   },
 
   exitSession: () => {
@@ -356,6 +360,7 @@ export const useQuizStore = create<QuizStoreState>((set, get) => ({
       attemptSeq: {},
       drafts: {},
       finished: false,
+      finishedAt: null,
     }));
   },
 
@@ -369,6 +374,7 @@ export const useQuizStore = create<QuizStoreState>((set, get) => ({
       attemptSeq: {},
       drafts: {},
       finished: false,
+      finishedAt: null,
     }));
   },
 

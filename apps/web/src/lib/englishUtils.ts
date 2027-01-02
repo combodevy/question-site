@@ -174,7 +174,9 @@ export function readPaperAttemptHistory(
     if (Array.isArray(arr)) {
       for (const item of arr) pushRecord(item);
     }
-    pushRecord(fromResult);
+    if (!(fromResult as { retryWrongOnly?: boolean }).retryWrongOnly) {
+      pushRecord(fromResult);
+    }
   }
 
   try {

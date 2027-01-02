@@ -85,7 +85,7 @@ export function verifyJwt(token: string, secret: string): JwtPayload | null {
     }
 }
 
-async function readStreamWithLimit(
+export async function readStreamWithLimit(
     stream: ReadableStream<Uint8Array>,
     maxBytes: number
 ): Promise<Uint8Array | null> {

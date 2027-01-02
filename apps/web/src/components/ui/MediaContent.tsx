@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { MediaItem } from '@qs/shared';
 import {
   SAFE_IMG_URL_RE,
@@ -6,6 +7,7 @@ import {
   sanitizeTableHTML,
   type MediaSegment,
 } from '@/lib/text';
+import { lockBodyScroll } from '@/lib/scrollLock';
 import { HighlightedText } from './HighlightedText';
 
 export interface MediaContentProps {
@@ -56,6 +58,7 @@ export const MediaContent: React.FC<MediaContentProps> = ({
 
   useEffect(() => {
     if (!zoomSrc) return;
+    const unlock = lockBodyScroll();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (document.querySelector('[data-select-open="true"]')) return;
@@ -67,7 +70,10 @@ export const MediaContent: React.FC<MediaContentProps> = ({
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      unlock();
+    };
   }, [zoomSrc]);
 
   return (
@@ -120,25 +126,29 @@ export const MediaContent: React.FC<MediaContentProps> = ({
         })}
       </div>
 
-      {zoomSrc && (
-        <div
-          ref={lightboxRef}
-          role="dialog"
-          aria-modal="true"
-          aria-label={zoomSrc.alt || 'Image preview'}
-          className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 cursor-zoom-out"
-          onClick={(e) => {
-            e.stopPropagation();
-            setZoomSrc(null);
-          }}
-        >
-          <img
-            src={zoomSrc.src}
-            alt={zoomSrc.alt}
-            className="max-w-full max-h-[90vh] rounded-xl bg-white object-contain shadow-2xl"
-          />
-        </div>
-      )}
+      {zoomSrc &&
+        (typeof document !== 'undefined'
+          ? createPortal(
+              <div
+                ref={lightboxRef}
+                role="dialog"
+                aria-modal="true"
+                aria-label={zoomSrc.alt || 'Image preview'}
+                className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 cursor-zoom-out"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setZoomSrc(null);
+                }}
+              >
+                <img
+                  src={zoomSrc.src}
+                  alt={zoomSrc.alt}
+                  className="max-w-full max-h-[90dvh] rounded-xl bg-white object-contain shadow-2xl"
+                />
+              </div>,
+              document.body,
+            )
+          : null)}
     </>
   );
 };

@@ -77,7 +77,7 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
       startLabSyncEngine(localClaims.id);
       const expectedUid = localClaims.id;
       try {
-        const res = await authApi.me();
+        const res = await authApi.me(expectedUid);
         const cur = get();
         if (
           cur.status === 'authenticated' &&
@@ -94,6 +94,7 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
     }
 
     const refreshed = await authApi.refresh();
+    if (get().status !== 'booting') return;
     if (refreshed?.ok && refreshed.token) {
       setStoredToken(refreshed.token);
       const claims = parseJwtSub(refreshed.token);
@@ -110,6 +111,7 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
       }
     }
 
+    if (get().status !== 'booting') return;
     set({ status: 'unauthenticated', user: null, sessionExpired: false });
     void get().fetchSavedAccounts();
   },
@@ -220,7 +222,7 @@ export const useLabAuthStore = create<LabAuthState>((set, get) => ({
     const expectedUid = get().user?.id;
     if (!expectedUid || get().status !== 'authenticated') return;
     try {
-      const res = await authApi.me();
+      const res = await authApi.me(expectedUid);
       const cur = get();
       if (
         cur.status === 'authenticated' &&
@@ -324,6 +326,7 @@ if (typeof window !== 'undefined') {
       void useLabAuthStore.getState().fetchSavedAccounts();
     } else if (st.sessionExpired) {
       useLabAuthStore.setState({ sessionExpired: false });
+      void getLabSyncEngine()?.syncNow({ quiet: true });
     }
   });
 }

@@ -60,12 +60,16 @@ const AuthenticatedApp: React.FC = () => {
   const [printOpen, setPrintOpen] = useState(false);
 
   const selectTab = (tab: NavTab) => {
+    setInspectQ(null);
     setActiveTab(tab);
     window.history.replaceState(null, '', `#${tab}`);
   };
 
   useEffect(() => {
-    const onHash = () => setActiveTab(readInitialTab());
+    const onHash = () => {
+      setInspectQ(null);
+      setActiveTab(readInitialTab());
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -106,7 +110,12 @@ const AuthenticatedApp: React.FC = () => {
           />
         </div>
       ) : (
-        <div key={activeTab} className="anim-page-in">
+        <div
+          key={activeTab}
+          className={`anim-page-in ${
+            activeTab === 'english' && englishExamActive ? 'flex-1 min-h-0 flex flex-col' : ''
+          }`}
+        >
           {activeTab === 'dashboard' && (
             <DashboardView
               data={data}
@@ -127,6 +136,7 @@ const AuthenticatedApp: React.FC = () => {
               data={data}
               stats={stats}
               jumpFilter={libJump}
+              onConsumeJumpFilter={() => setLibJump(null)}
               onEditQuestion={(q, presetSub, presetChap) =>
                 setEditorState({ open: true, question: q, presetSub, presetChap })
               }

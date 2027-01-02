@@ -21,6 +21,7 @@ const LAB_BROADCAST_CHANNEL = 'qs_lab_sync';
 const PUSH_BATCH_SIZE = 400;
 const HISTORY_CHUNK_SIZE = 1000;
 const MAX_PUSH_BATCH_BYTES = 4 * 1024 * 1024;
+const MAX_PUSH_HISTORY_ENTRIES = 5000;
 const LAB_QUARANTINED_OPS_META_KEY = 'labQuarantinedOps';
 
 export interface LabQuarantinedOutboxOp {
@@ -870,14 +871,29 @@ export class LabSyncEngine {
   async updateSettings(next: LabSettings): Promise<void> {
     this.assertWritable();
     const clean = parseLabSettings(next);
-    await this.db.meta.put({ key: 'settings', value: clean });
-    await this.enqueueAndNotify([
-      {
+    const now = Date.now();
+    await this.db.transaction('rw', this.db.meta, this.db.outbox, async () => {
+      await this.db.meta.put({ key: 'settings', value: clean });
+      // Coalesce any existing pending settings mutations so rapid drags/toggles stay atomic and compact
+      const existingSettingsOps = await this.db.outbox
+        .filter((o) => o.mutation.op === 'lab_update_settings')
+        .toArray();
+      if (existingSettingsOps.length > 0) {
+        await this.db.outbox
+          .where('opId')
+          .anyOf(existingSettingsOps.map((o) => o.opId))
+          .delete();
+      }
+      const m: LabSyncMutation = {
         opId: makeOpId(),
         op: 'lab_update_settings',
         settings: clean,
-      },
-    ]);
+      };
+      await this.db.outbox.add({ opId: m.opId, op: m.op, mutation: m, createdAt: now });
+    });
+    await this.refreshMetaAndNotify();
+    this.broadcast();
+    this.schedulePush();
   }
 
   syncNow(opts?: { quiet?: boolean }): Promise<boolean> {
@@ -913,18 +929,44 @@ export class LabSyncEngine {
         await this.db.transaction('rw', this.db.outbox, async () => {
           const allOps = await this.db.outbox.orderBy('seq').toArray();
           const rebuilt: LabOutboxEntry[] = [];
+          const reboundExact = new Map<string, string>();
+          const reboundByRid = new Map<string, string>();
           for (const item of allOps) {
             if (item.mutation.op === 'lab_append_history' && item.mutation.entries.length > 2000) {
+              const oldOpId = item.opId;
               const { entries, lastPracticeTime } = item.mutation;
               for (let i = 0; i < entries.length; i += HISTORY_CHUNK_SIZE) {
+                const slice = entries.slice(i, i + HISTORY_CHUNK_SIZE);
                 const m: LabSyncMutation = {
                   opId: makeOpId(),
                   op: 'lab_append_history',
-                  entries: entries.slice(i, i + HISTORY_CHUNK_SIZE),
+                  entries: slice,
                   ...(lastPracticeTime !== undefined ? { lastPracticeTime } : {}),
                 };
+                for (const entry of slice) {
+                  reboundExact.set(`${oldOpId}::${entry.rid}::${entry.id}::${entry.t}`, m.opId);
+                  reboundByRid.set(`${oldOpId}::${entry.rid}`, m.opId);
+                }
                 rebuilt.push({ opId: m.opId, op: m.op, mutation: m, createdAt: item.createdAt });
               }
+            } else if (item.mutation.op === 'lab_update_history' && item.mutation.dependsOnOpId) {
+              const oldDep = item.mutation.dependsOnOpId;
+              const exactKey =
+                item.mutation.questionId !== undefined && item.mutation.answeredAt !== undefined
+                  ? `${oldDep}::${item.mutation.rid}::${item.mutation.questionId}::${item.mutation.answeredAt}`
+                  : null;
+              const nextDep =
+                (exactKey ? reboundExact.get(exactKey) : undefined) ??
+                reboundByRid.get(`${oldDep}::${item.mutation.rid}`) ??
+                oldDep;
+              const nextMutation: LabSyncMutation =
+                nextDep !== oldDep ? { ...item.mutation, dependsOnOpId: nextDep } : item.mutation;
+              rebuilt.push({
+                opId: item.opId,
+                op: item.op,
+                mutation: nextMutation,
+                createdAt: item.createdAt,
+              });
             } else {
               rebuilt.push({
                 opId: item.opId,
@@ -981,11 +1023,21 @@ export class LabSyncEngine {
 
         const batch: LabOutboxEntry[] = [];
         let batchBytes = 64;
+        let batchHistoryEntries = 0;
         for (const item of validCandidates) {
           const itemBytes = utf8ByteLength(JSON.stringify(item.mutation)) + 2;
-          if (batch.length > 0 && batchBytes + itemBytes > MAX_PUSH_BATCH_BYTES) break;
+          const itemHistEntries =
+            item.mutation.op === 'lab_append_history' ? item.mutation.entries.length : 0;
+          if (
+            batch.length > 0 &&
+            (batchBytes + itemBytes > MAX_PUSH_BATCH_BYTES ||
+              batchHistoryEntries + itemHistEntries > MAX_PUSH_HISTORY_ENTRIES)
+          ) {
+            break;
+          }
           batch.push(item);
           batchBytes += itemBytes;
+          batchHistoryEntries += itemHistEntries;
         }
 
         const batchByOpId = new Map(batch.map((b) => [b.opId, b]));

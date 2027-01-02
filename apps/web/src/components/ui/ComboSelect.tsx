@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Plus, X } from 'lucide-react';
 import { useAnimatedPresence } from '@/hooks/useAnimatedPresence';
+import { lockBodyScroll } from '@/lib/scrollLock';
 import {
   MOBILE_SHEET_BREAKPOINT,
   computeSelectPopoverPosition,
@@ -55,7 +56,19 @@ export const ComboSelect: React.FC<ComboSelectProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const sheetInputRef = useRef<HTMLInputElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const backdropDownRef = useRef(false);
   const suppressNextFocusOpenRef = useRef(false);
+  const [isNarrowMobile, setIsNarrowMobile] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < MOBILE_SHEET_BREAKPOINT,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setIsNarrowMobile(window.innerWidth < MOBILE_SHEET_BREAKPOINT);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const uniqueOptions = useMemo(() => {
     const seen = new Set<string>();
@@ -86,7 +99,8 @@ export const ComboSelect: React.FC<ComboSelectProps> = ({
     (closeIfOffscreen = false) => {
       if (typeof window === 'undefined' || !wrapRef.current) return;
       const vw = window.innerWidth || 1024;
-      const vh = window.visualViewport?.height || window.innerHeight || 768;
+      const layoutVh = window.innerHeight || 768;
+      const vh = window.visualViewport?.height || layoutVh;
 
       setIsInLabTheme(Boolean(wrapRef.current.closest('.lab-theme')));
 
@@ -109,6 +123,7 @@ export const ComboSelect: React.FC<ComboSelectProps> = ({
           rect,
           vw,
           vh,
+          layoutVh,
           optionCount: Math.max(1, filteredOptions.length + (showCreateOption ? 1 : 0)),
           groupCount: 0,
           fullWidth: true,
@@ -135,11 +150,14 @@ export const ComboSelect: React.FC<ComboSelectProps> = ({
       }
       computePosition(e.type === 'scroll');
     };
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
     window.addEventListener('resize', onResizeOrScroll);
     window.addEventListener('scroll', onResizeOrScroll, true);
+    vv?.addEventListener('resize', onResizeOrScroll);
     return () => {
       window.removeEventListener('resize', onResizeOrScroll);
       window.removeEventListener('scroll', onResizeOrScroll, true);
+      vv?.removeEventListener('resize', onResizeOrScroll);
     };
   }, [open, computePosition]);
 
@@ -150,6 +168,7 @@ export const ComboSelect: React.FC<ComboSelectProps> = ({
       if (!target) return;
       if (wrapRef.current?.contains(target)) return;
       if (menuRef.current?.contains(target)) return;
+      if (backdropRef.current && target === backdropRef.current) return;
       setOpen(false);
       setIsFiltering(false);
     };
@@ -173,12 +192,8 @@ export const ComboSelect: React.FC<ComboSelectProps> = ({
   }, [open]);
 
   useEffect(() => {
-    if (!open || !isMobileSheet || typeof document === 'undefined') return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prevOverflow;
-    };
+    if (!open || !isMobileSheet) return;
+    return lockBodyScroll();
   }, [open, isMobileSheet]);
 
   const openAllOptions = () => {
@@ -331,14 +346,20 @@ export const ComboSelect: React.FC<ComboSelectProps> = ({
       ? isMobileSheet
         ? createPortal(
             <div
+              ref={backdropRef}
               className={`${isInLabTheme ? 'lab-theme ' : ''}fixed inset-0 z-[80] flex flex-col justify-end bg-black/45 backdrop-blur-[2px] ${
                 phase === 'exit' ? 'anim-fade-out pointer-events-none' : 'anim-fade-in'
               }`}
               onPointerDown={(e) => {
-                if (e.target === e.currentTarget) {
+                backdropDownRef.current = e.target === e.currentTarget;
+              }}
+              onClick={(e) => {
+                if (backdropDownRef.current && e.target === e.currentTarget) {
+                  e.stopPropagation();
                   setOpen(false);
                   setIsFiltering(false);
                 }
+                backdropDownRef.current = false;
               }}
             >
               <div
@@ -370,7 +391,7 @@ export const ComboSelect: React.FC<ComboSelectProps> = ({
                     <X className="w-4 h-4" />
                   </button>
                 </div>
-                <div className="px-3 pt-2.5 pb-1.5 flex-shrink-0">
+                <div className="px-3 pt-2.5 pb-1.5 flex items-center gap-2 flex-shrink-0">
                   <input
                     ref={sheetInputRef}
                     type="text"
@@ -379,11 +400,36 @@ export const ComboSelect: React.FC<ComboSelectProps> = ({
                       onChange(e.target.value);
                       setIsFiltering(true);
                     }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (trimmedValue) {
+                          handlePickOption(trimmedValue);
+                        } else {
+                          setOpen(false);
+                          setIsFiltering(false);
+                        }
+                      }
+                    }}
                     placeholder={placeholder}
-                    className="w-full h-10 px-3 rounded-xl bg-surface border border-line text-sm text-ink outline-none focus:border-accent"
+                    className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-surface border border-line text-base sm:text-sm text-ink outline-none focus:border-accent"
                   />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (trimmedValue) {
+                        handlePickOption(trimmedValue);
+                      } else {
+                        setOpen(false);
+                        setIsFiltering(false);
+                      }
+                    }}
+                    className="h-10 px-3.5 rounded-xl bg-accent text-accent-fg text-xs font-semibold flex-shrink-0 whitespace-nowrap cursor-pointer"
+                  >
+                    确定
+                  </button>
                 </div>
-                <div className="flex-1 min-h-0 overflow-y-auto custom-scroll px-2 py-2 pb-[max(0.85rem,env(safe-area-inset-bottom))]">
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain custom-scroll px-2 py-2 pb-[max(0.85rem,env(safe-area-inset-bottom))]">
                   {renderOptionsBody(true)}
                 </div>
               </div>
@@ -440,6 +486,7 @@ export const ComboSelect: React.FC<ComboSelectProps> = ({
           aria-label={ariaLabel || placeholder}
           data-testid={testId}
           disabled={disabled}
+          readOnly={isNarrowMobile}
           value={value}
           placeholder={placeholder}
           onFocus={() => {

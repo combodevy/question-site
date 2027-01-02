@@ -1,5 +1,6 @@
 import {
   SyncMutationSchema,
+  isSafeKey,
   type HistoryEntry,
   type Question,
   type SyncMutation,
@@ -20,6 +21,7 @@ import { useUiStore } from '@/store/useUiStore';
 const BROADCAST_CHANNEL = 'qs_v2_sync';
 const PUSH_BATCH_SIZE = 1000;
 const HISTORY_CHUNK_SIZE = 1000;
+const MAX_PUSH_HISTORY_ENTRIES = 5000;
 const MAX_PUSH_BATCH_BYTES = 4 * 1024 * 1024;
 const QUARANTINED_OPS_META_KEY = 'quarantinedOps';
 
@@ -563,11 +565,36 @@ export class SyncEngine {
     }
 
     await this.db.transaction('rw', this.db.questions, this.db.outbox, async () => {
+      // If a pending bank reset, purge, or unversioned upsert exists in outbox, local version
+      // may not match server's monotonically bumped purged version; omit baseVersion to avoid false conflicts.
+      let hasBankWideReset = false;
+      const unversionedOrPurgedIds = new Set<string>();
+      if (useBaseVersion) {
+        const pendingOps = await this.db.outbox.toArray();
+        for (const p of pendingOps) {
+          if (p.mutation.op === 'clear_bank' || p.mutation.op === 'empty_trash') {
+            hasBankWideReset = true;
+          } else if (p.mutation.op === 'destroy_question') {
+            unversionedOrPurgedIds.add(p.mutation.questionId);
+          } else if (
+            p.mutation.op === 'upsert_question' &&
+            p.mutation.baseVersion === undefined
+          ) {
+            unversionedOrPurgedIds.add(p.mutation.question.id);
+          }
+        }
+      }
+
       const finalMutations: SyncMutation[] = [];
       for (const item of prepared) {
         const { q } = item;
         const existing = await this.db.questions.get(q.id);
-        const baseVersion = useBaseVersion && existing ? existing.version : undefined;
+        const allowBaseVersion =
+          useBaseVersion &&
+          Boolean(existing) &&
+          !hasBankWideReset &&
+          !unversionedOrPurgedIds.has(q.id);
+        const baseVersion = allowBaseVersion && existing ? existing.version : undefined;
         const nextLocal: LocalQuestion = {
           ...q,
           version: (existing?.version ?? 0) + 1,
@@ -1023,6 +1050,9 @@ export class SyncEngine {
     if (clean.length > 200) {
       throw new Error('科目名称不能超过 200 字符');
     }
+    if (!isSafeKey(clean)) {
+      throw new Error('科目名称不合法');
+    }
     const targets = await this.db.questions
       .filter((q) => q.deletedAt === null && q.sub === oldSub)
       .toArray();
@@ -1036,6 +1066,9 @@ export class SyncEngine {
     if (!clean || clean === oldChap) return;
     if (clean.length > 200) {
       throw new Error('章节名称不能超过 200 字符');
+    }
+    if (!isSafeKey(clean)) {
+      throw new Error('章节名称不合法');
     }
     const targets = await this.db.questions
       .filter((q) => q.deletedAt === null && q.sub === sub && q.chap === oldChap)
@@ -1577,11 +1610,21 @@ export class SyncEngine {
 
         const batch: OutboxEntry[] = [];
         let batchBytes = 64;
+        let batchHistoryEntries = 0;
         for (const item of validCandidates) {
           const itemBytes = utf8ByteLength(JSON.stringify(item.mutation)) + 2;
-          if (batch.length > 0 && batchBytes + itemBytes > MAX_PUSH_BATCH_BYTES) break;
+          const itemHistCount =
+            item.mutation.op === 'append_history' ? item.mutation.entries.length : 0;
+          if (
+            batch.length > 0 &&
+            (batchBytes + itemBytes > MAX_PUSH_BATCH_BYTES ||
+              batchHistoryEntries + itemHistCount > MAX_PUSH_HISTORY_ENTRIES)
+          ) {
+            break;
+          }
           batch.push(item);
           batchBytes += itemBytes;
+          batchHistoryEntries += itemHistCount;
         }
 
         const batchByOpId = new Map(batch.map((b) => [b.opId, b]));
@@ -1628,6 +1671,17 @@ export class SyncEngine {
                 item.status === 'duplicate' ||
                 (item.status === 'not_found' && item.op !== 'update_history')
               ) {
+                if (item.status === 'applied' && item.op === 'upsert_question' && typeof item.version === 'number') {
+                  const orig = batchByOpId.get(item.opId);
+                  const qid =
+                    orig?.mutation.op === 'upsert_question' ? orig.mutation.question.id : null;
+                  if (qid) {
+                    const localRow = await this.db.questions.get(qid);
+                    if (localRow && localRow.version !== item.version) {
+                      await this.db.questions.update(qid, { version: item.version });
+                    }
+                  }
+                }
                 opsToRemove.push(item.opId);
               } else {
                 // P1 & P2: Server rejected this op (invalid, non-question conflict, or update_history not_found).
@@ -1723,6 +1777,7 @@ export class SyncEngine {
               p.mutation.op === 'destroy_question'
             ) {
               pendingQuestionIds.add(p.mutation.questionId);
+              pendingFlagIds.add(p.mutation.questionId);
             } else if (p.mutation.op === 'set_flag') {
               pendingFlagIds.add(p.mutation.questionId);
             } else if (p.mutation.op === 'upsert_english_progress') {

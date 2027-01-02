@@ -527,13 +527,13 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
             {loadedCtx && ` | 基线版本 v${loadedCtx.version}`}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex p-0.5 rounded-xl bg-surface-muted border border-line text-xs">
             <button
               type="button"
               disabled={saving}
               onClick={() => switchMode('visual')}
-              className={`px-3 py-1.5 rounded-lg disabled:opacity-50 ${
+              className={`px-3 py-1.5 rounded-lg whitespace-nowrap disabled:opacity-50 ${
                 mode === 'visual' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-ink-muted'
               }`}
             >
@@ -543,7 +543,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
               type="button"
               disabled={saving}
               onClick={() => switchMode('json')}
-              className={`px-3 py-1.5 rounded-lg disabled:opacity-50 ${
+              className={`px-3 py-1.5 rounded-lg whitespace-nowrap disabled:opacity-50 ${
                 mode === 'json' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-ink-muted'
               }`}
             >
@@ -555,6 +555,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
             variant="outline"
             disabled={loadingBank || saving || !selectedUid}
             onClick={() => void loadTargetBank(selectedUid)}
+            className="whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingBank ? 'animate-spin' : ''}`} />
             刷新
@@ -565,6 +566,7 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
             loading={saving}
             disabled={!canEdit || saving}
             onClick={() => void handleSave()}
+            className="whitespace-nowrap"
           >
             <Save className="w-3.5 h-3.5" />
             保存推送
@@ -691,23 +693,23 @@ export const AdminBankEditorView: React.FC<AdminBankEditorViewProps> = ({ initia
               {filtered.slice(0, 60).map(({ item, index }) => (
                 <Card key={item.id} padding="sm" className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Badge tone="accent">{item.type}</Badge>
+                    <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                      <Badge tone="accent" className="flex-shrink-0">{item.type}</Badge>
                       <input
                         value={item.sub}
                         onChange={(e) => updateQuestionAt(index, { sub: e.target.value })}
-                        className="h-7 px-2 rounded-lg bg-canvas border border-line text-xs text-ink w-28"
+                        className="h-7 px-2 rounded-lg bg-canvas border border-line text-xs text-ink min-w-[90px] flex-1 sm:flex-none sm:w-28"
                       />
                       <input
                         value={item.chap}
                         onChange={(e) => updateQuestionAt(index, { chap: e.target.value })}
-                        className="h-7 px-2 rounded-lg bg-canvas border border-line text-xs text-ink w-32"
+                        className="h-7 px-2 rounded-lg bg-canvas border border-line text-xs text-ink min-w-[100px] flex-1 sm:flex-none sm:w-32"
                       />
                     </div>
                     <button
                       type="button"
                       onClick={() => handleDeleteVisualAt(index)}
-                      className="p-1.5 text-ink-muted hover:text-red-500"
+                      className="p-1.5 text-ink-muted hover:text-red-500 flex-shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

@@ -164,9 +164,9 @@ export const AdminOpsView: React.FC = () => {
       </div>
 
       {pollError && (
-        <div className="p-3 rounded-xl border border-red-500/40 bg-red-500/10 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
-          <span>{pollError}</span>
-          <Button size="sm" variant="outline" onClick={() => void loadAll(false)}>
+        <div className="p-3 rounded-xl border border-red-500/40 bg-red-500/10 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
+          <span className="min-w-0 break-words">{pollError}</span>
+          <Button size="sm" variant="outline" onClick={() => void loadAll(false)} className="whitespace-nowrap">
             立即重试
           </Button>
         </div>
@@ -255,7 +255,7 @@ export const AdminOpsView: React.FC = () => {
       {/* Server Backups & Logs */}
       {metrics && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <Card className="lg:col-span-4 space-y-3">
+          <Card className="lg:col-span-4 min-w-0 space-y-3">
             <h3 className="text-sm font-semibold text-ink">服务器冷/热备份目录</h3>
             {metrics.backups.length === 0 ? (
               <div className="text-xs text-ink-muted py-6 text-center">暂无备份快照</div>
@@ -264,18 +264,18 @@ export const AdminOpsView: React.FC = () => {
                 {metrics.backups.map((b) => (
                   <div
                     key={b.name}
-                    className="p-2.5 rounded-xl border border-line bg-canvas/60 flex items-center justify-between text-xs"
+                    className="p-2.5 rounded-xl border border-line bg-canvas/60 flex items-center justify-between gap-2 text-xs"
                   >
                     <span className="font-mono font-medium text-ink truncate">{b.name}</span>
-                    <Badge tone="neutral">{b.size}</Badge>
+                    <Badge tone="neutral" className="flex-shrink-0">{b.size}</Badge>
                   </div>
                 ))}
               </div>
             )}
           </Card>
 
-          <Card className="lg:col-span-8 space-y-3">
-            <div className="flex items-center justify-between">
+          <Card className="lg:col-span-8 min-w-0 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-ink">
                 <Terminal className="w-4 h-4 text-accent" />
                 <span>实时服务日志</span>
@@ -284,7 +284,7 @@ export const AdminOpsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setLogTab('journal')}
-                  className={`px-2.5 py-1 rounded-md ${
+                  className={`px-2.5 py-1 rounded-md whitespace-nowrap ${
                     logTab === 'journal' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-ink-muted'
                   }`}
                 >
@@ -293,7 +293,7 @@ export const AdminOpsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setLogTab('nginx')}
-                  className={`px-2.5 py-1 rounded-md ${
+                  className={`px-2.5 py-1 rounded-md whitespace-nowrap ${
                     logTab === 'nginx' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-ink-muted'
                   }`}
                 >
@@ -301,7 +301,7 @@ export const AdminOpsView: React.FC = () => {
                 </button>
               </div>
             </div>
-            <pre className="p-3 rounded-xl bg-canvas border border-line font-mono text-[11px] text-ink leading-relaxed max-h-72 overflow-auto custom-scroll whitespace-pre-wrap">
+            <pre className="p-3 rounded-xl bg-canvas border border-line font-mono text-[11px] text-ink leading-relaxed max-h-72 overflow-auto custom-scroll whitespace-pre-wrap break-all">
               {logTab === 'journal' ? metrics.logs.journal : metrics.logs.nginx}
             </pre>
           </Card>

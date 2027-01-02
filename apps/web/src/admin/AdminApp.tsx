@@ -143,7 +143,7 @@ export const AdminApp: React.FC = () => {
 
   if (state === 'unauth' || state === 'forbidden') {
     return (
-      <div className="min-h-screen bg-canvas flex items-center justify-center p-4">
+      <div className="min-h-screen bg-canvas flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
         <div className="max-w-sm w-full bg-surface border border-line rounded-2xl p-6 space-y-4 shadow-sm">
           <div className="flex items-center justify-between">
             <h1 className="text-base font-semibold text-ink">管理控制台登录</h1>
@@ -204,13 +204,18 @@ export const AdminApp: React.FC = () => {
     );
   }
 
-  const nav: Array<{ key: AdminTab; label: string; icon: React.ReactNode }> = [
-    { key: 'ops', label: '概览与运维', icon: <Activity className="w-4 h-4" /> },
-    { key: 'users', label: '用户档案', icon: <Users className="w-4 h-4" /> },
-    { key: 'bank', label: '题库编辑', icon: <BookOpen className="w-4 h-4" /> },
-    { key: 'broadcast', label: '广播下发', icon: <Send className="w-4 h-4" /> },
-    { key: 'logs', label: '审计日志', icon: <FileSpreadsheet className="w-4 h-4" /> },
+  const nav: Array<{ key: AdminTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
+    { key: 'ops', label: '概览与运维', shortLabel: '运维', icon: <Activity className="w-4 h-4" /> },
+    { key: 'users', label: '用户档案', shortLabel: '用户', icon: <Users className="w-4 h-4" /> },
+    { key: 'bank', label: '题库编辑', shortLabel: '题库', icon: <BookOpen className="w-4 h-4" /> },
+    { key: 'broadcast', label: '广播下发', shortLabel: '广播', icon: <Send className="w-4 h-4" /> },
+    { key: 'logs', label: '审计日志', shortLabel: '日志', icon: <FileSpreadsheet className="w-4 h-4" /> },
   ];
+
+  const selectAdminTab = (next: AdminTab) => {
+    setBankTargetUid(undefined);
+    setTab(next);
+  };
 
   return (
     <div className="min-h-screen bg-canvas flex flex-col md:flex-row">
@@ -224,7 +229,7 @@ export const AdminApp: React.FC = () => {
             <button
               key={item.key}
               type="button"
-              onClick={() => setTab(item.key)}
+              onClick={() => selectAdminTab(item.key)}
               className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
                 tab === item.key
                   ? 'bg-accent-soft text-accent'
@@ -264,34 +269,67 @@ export const AdminApp: React.FC = () => {
         </div>
       </aside>
 
-      <header className="md:hidden bg-surface border-b border-line px-4 py-3 flex items-center justify-between gap-2">
-        <span className="text-sm font-semibold text-ink whitespace-nowrap">Admin Console</span>
-        <div className="flex items-center gap-1.5 overflow-x-auto">
+      <header className="md:hidden sticky top-0 z-30 bg-surface/95 backdrop-blur border-b border-line pt-[calc(0.5rem+env(safe-area-inset-top))]">
+        <div className="px-3 pb-2 flex items-center justify-between gap-2">
+          <div className="min-w-0 flex items-center gap-2">
+            <span className="text-sm font-semibold text-ink whitespace-nowrap">Admin Console</span>
+            {user?.username && (
+              <span className="text-[11px] text-ink-muted truncate max-w-[90px]">{user.username}</span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            <a
+              href="/index.html"
+              className="h-7 px-2 rounded-lg border border-line text-[11px] text-ink-muted hover:text-ink inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <ArrowLeft className="w-3 h-3" />
+              前台
+            </a>
+            <button
+              type="button"
+              onClick={toggleDark}
+              title="切换主题"
+              aria-label="切换主题"
+              className="w-7 h-7 rounded-lg border border-line text-ink-muted hover:text-ink flex items-center justify-center flex-shrink-0"
+            >
+              {isDarkActive ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              title="退出登录"
+              aria-label="退出登录"
+              className="w-7 h-7 rounded-lg border border-line text-ink-muted hover:text-red-500 flex items-center justify-center flex-shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+        <nav
+          aria-label="管理控制台导航"
+          className="px-2 pb-2 grid grid-cols-5 gap-1"
+        >
           {nav.map((item) => (
             <button
               key={item.key}
               type="button"
-              onClick={() => setTab(item.key)}
-              className={`px-2.5 py-1 rounded-lg text-xs whitespace-nowrap ${
-                tab === item.key ? 'bg-accent text-accent-fg' : 'text-ink-muted'
+              aria-current={tab === item.key ? 'page' : undefined}
+              aria-label={item.label}
+              onClick={() => selectAdminTab(item.key)}
+              className={`px-1 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 transition-colors ${
+                tab === item.key
+                  ? 'bg-accent text-accent-fg shadow-sm'
+                  : 'text-ink-muted hover:text-ink hover:bg-surface-muted'
               }`}
             >
-              {item.label}
+              {item.icon}
+              <span className="truncate">{item.shortLabel}</span>
             </button>
           ))}
-          <button
-            type="button"
-            onClick={() => void handleLogout()}
-            title="退出登录"
-            aria-label="退出登录"
-            className="w-7 h-7 rounded-lg border border-line text-ink-muted hover:text-red-500 flex items-center justify-center flex-shrink-0"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        </nav>
       </header>
 
-      <main className="flex-1 md:pl-60 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto">
+      <main className="flex-1 min-w-0 md:pl-60 p-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:p-6 lg:p-8 max-w-6xl w-full mx-auto">
         <div key={tab} className="anim-page-in">
           {tab === 'ops' && <AdminOpsView />}
           {tab === 'users' && (
@@ -308,7 +346,7 @@ export const AdminApp: React.FC = () => {
         </div>
       </main>
 
-      <BackToTop />
+      <BackToTop compactBottom />
       <ToastHost />
       <ConfirmDialog />
     </div>

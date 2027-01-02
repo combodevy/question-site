@@ -15,7 +15,7 @@ import {
   Target,
   TrendingUp,
 } from 'lucide-react';
-import { computeSrs, type HistoryEntry } from '@qs/shared';
+import { computeSrs, getEndOfDayUtc8Ms, type HistoryEntry } from '@qs/shared';
 import type { LocalQuestion } from '@/db';
 import type { LiveStudySnapshot, StudyStats } from '@/sync/hooks';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -58,6 +58,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   const [loadedScopeKey, setLoadedScopeKey] = useState(scopePrefKey);
   const [trendRange, setTrendRange] = useState<TrendRange>('7d');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [selectedHeat, setSelectedHeat] = useState<{ key: string; count: number } | null>(null);
 
   useEffect(() => {
     if (loadedScopeKey === scopePrefKey) return;
@@ -252,9 +253,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       arr.push(h);
       histByQ.set(h.id, arr);
     }
-    const endOfToday = new Date();
-    endOfToday.setHours(23, 59, 59, 999);
-    const todayMs = endOfToday.getTime();
+    const todayMs = getEndOfDayUtc8Ms();
     const DAY = 86_400_000;
 
     const groups = [
@@ -594,96 +593,110 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             </div>
           </div>
 
-          <svg key={trendRange} viewBox="0 0 600 156" className="w-full h-44 overflow-visible">
-            <line x1="0" y1="130" x2="600" y2="130" stroke="var(--border)" strokeWidth="1" />
-            {trendSeries.map((d, i) => {
-              const x = i * barStep + (barStep - barW) / 2;
-              const centerX = i * barStep + barStep / 2;
-              const totalH = Math.round((d.total / maxBar) * 114);
-              const okH = d.total > 0 ? Math.round((d.correct / d.total) * totalH) : 0;
-              const showLabel =
-                trendRange === '7d' ||
-                trendRange === '1y' ||
-                i % 5 === 0 ||
-                i === trendSeries.length - 1;
-              return (
-                <g
-                  key={d.key}
-                  onMouseEnter={() => setHoveredIdx(i)}
-                  onMouseLeave={() => setHoveredIdx(null)}
-                  className="cursor-pointer"
-                >
-                  <rect x={i * barStep} y={14} width={barStep} height={120} fill="transparent" />
-                  {d.total > 0 ? (
-                    <>
-                      <rect
-                        x={x}
-                        y={130 - totalH}
-                        width={barW}
-                        height={totalH}
-                        rx="3"
-                        fill="var(--accent)"
-                        fillOpacity="0.24"
-                        className="anim-bar-grow"
-                      />
-                      <rect
-                        x={x}
-                        y={130 - okH}
-                        width={barW}
-                        height={okH}
-                        rx="3"
-                        fill="var(--accent)"
-                        className="anim-bar-grow"
-                      />
-                    </>
-                  ) : (
-                    <rect x={x} y={128} width={barW} height={2} rx="1" fill="var(--border)" />
-                  )}
-                  {showLabel && (
-                    <text
-                      x={centerX}
-                      y={148}
-                      textAnchor="middle"
-                      fontSize="10"
-                      fill="var(--text-muted)"
-                    >
-                      {d.label}
-                    </text>
-                  )}
-                </g>
-              );
-            })}
-            {accLinePoints.includes(' ') && (
-              <polyline
-                fill="none"
-                stroke="#f59e0b"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                points={accLinePoints}
-                className="pointer-events-none"
-              />
-            )}
-            {trendSeries.map((d, i) => {
-              if (d.total === 0) return null;
-              const x = i * barStep + barStep / 2;
-              const y = 130 - Math.round((d.acc / 100) * 112);
-              return (
-                <circle
-                  key={`pt-${d.key}`}
-                  cx={x}
-                  cy={y}
-                  r={hoveredIdx === i ? 4.5 : 3}
-                  fill="#f59e0b"
+          <div className="overflow-x-auto custom-scroll -mx-1 px-1">
+            <svg
+              key={trendRange}
+              viewBox="0 0 600 156"
+              className="w-full min-w-[420px] sm:min-w-0 h-44 overflow-visible"
+            >
+              <line x1="0" y1="130" x2="600" y2="130" stroke="var(--border)" strokeWidth="1" />
+              {trendSeries.map((d, i) => {
+                const x = i * barStep + (barStep - barW) / 2;
+                const centerX = i * barStep + barStep / 2;
+                const totalH = Math.round((d.total / maxBar) * 114);
+                const okH = d.total > 0 ? Math.round((d.correct / d.total) * totalH) : 0;
+                const showLabel =
+                  trendRange === '7d' ||
+                  trendRange === '1y' ||
+                  i % 5 === 0 ||
+                  i === trendSeries.length - 1;
+                return (
+                  <g
+                    key={d.key}
+                    onMouseEnter={() => setHoveredIdx(i)}
+                    onMouseLeave={() => setHoveredIdx(null)}
+                    onClick={() => setHoveredIdx((prev) => (prev === i ? null : i))}
+                    className="cursor-pointer"
+                  >
+                    <rect x={i * barStep} y={14} width={barStep} height={120} fill="transparent" />
+                    {d.total > 0 ? (
+                      <>
+                        <rect
+                          x={x}
+                          y={130 - totalH}
+                          width={barW}
+                          height={totalH}
+                          rx="3"
+                          fill="var(--accent)"
+                          fillOpacity="0.24"
+                          className="anim-bar-grow"
+                        />
+                        <rect
+                          x={x}
+                          y={130 - okH}
+                          width={barW}
+                          height={okH}
+                          rx="3"
+                          fill="var(--accent)"
+                          className="anim-bar-grow"
+                        />
+                      </>
+                    ) : (
+                      <rect x={x} y={128} width={barW} height={2} rx="1" fill="var(--border)" />
+                    )}
+                    {showLabel && (
+                      <text
+                        x={centerX}
+                        y={148}
+                        textAnchor="middle"
+                        fontSize="11"
+                        fill="var(--text-muted)"
+                      >
+                        {d.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+              {accLinePoints.includes(' ') && (
+                <polyline
+                  fill="none"
+                  stroke="#f59e0b"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  points={accLinePoints}
                   className="pointer-events-none"
                 />
-              );
-            })}
-          </svg>
+              )}
+              {trendSeries.map((d, i) => {
+                if (d.total === 0) return null;
+                const x = i * barStep + barStep / 2;
+                const y = 130 - Math.round((d.acc / 100) * 112);
+                return (
+                  <circle
+                    key={`pt-${d.key}`}
+                    cx={x}
+                    cy={y}
+                    r={hoveredIdx === i ? 4.5 : 3}
+                    fill="#f59e0b"
+                    className="pointer-events-none"
+                  />
+                );
+              })}
+            </svg>
+          </div>
         </Card>
 
         <Card className="lg:col-span-5 space-y-4">
-          <h3 className="text-sm font-semibold text-ink">{bi('12 周学习热力与题型表现', '12-Week Consistency & Types')}</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-ink">{bi('12 周学习热力与题型表现', '12-Week Consistency & Types')}</h3>
+            {selectedHeat && (
+              <span className="text-[11px] font-mono text-ink-muted tabular-nums">
+                {selectedHeat.key}: {selectedHeat.count} {bi('题', 'Q')}
+              </span>
+            )}
+          </div>
 
           <div className="grid grid-cols-12 gap-1.5">
             {heatmap84.map((c) => {
@@ -691,11 +704,17 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               if (c.count >= 25) bg = 'bg-accent';
               else if (c.count >= 10) bg = 'bg-accent/70';
               else if (c.count >= 1) bg = 'bg-accent/30';
+              const active = selectedHeat?.key === c.key;
               return (
-                <div
+                <button
                   key={c.key}
+                  type="button"
                   title={`${c.key}: ${c.count}`}
-                  className={`aspect-square rounded-[3px] ${bg}`}
+                  aria-label={`${c.key}: ${c.count}`}
+                  onClick={() => setSelectedHeat((prev) => (prev?.key === c.key ? null : { key: c.key, count: c.count }))}
+                  className={`aspect-square rounded-[3px] ${bg} transition-transform active:scale-90 ${
+                    active ? 'ring-2 ring-accent ring-offset-1 ring-offset-surface' : ''
+                  }`}
                 />
               );
             })}

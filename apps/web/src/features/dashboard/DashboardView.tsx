@@ -138,8 +138,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   const last7Days = useMemo(() => {
+    const activeIds = new Set(data.questions.map((q) => q.id));
     const map = new Map<string, { total: number; correct: number }>();
     for (const h of data.history) {
+      if (!activeIds.has(h.id)) continue;
       const k = localDayKey(h.t);
       const b = map.get(k) || { total: 0, correct: 0 };
       b.total++;
@@ -159,7 +161,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       });
     }
     return out;
-  }, [data.history]);
+  }, [data.history, data.questions]);
 
   const maxDayTotal = Math.max(1, ...last7Days.map((d) => d.total));
 

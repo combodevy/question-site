@@ -41,7 +41,6 @@ CREATE TABLE IF NOT EXISTS question_sets (
     state TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_question_sets_user ON question_sets(user_id);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_question_sets_user_unique ON question_sets(user_id);
 
 CREATE TABLE IF NOT EXISTS questions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -50,6 +49,15 @@ CREATE TABLE IF NOT EXISTS questions (
     FOREIGN KEY(question_set_id) REFERENCES question_sets(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_questions_set_id ON questions(question_set_id);
+
+DELETE FROM questions
+WHERE question_set_id IN (
+    SELECT id FROM question_sets
+    WHERE id NOT IN (SELECT MAX(id) FROM question_sets GROUP BY user_id)
+);
+DELETE FROM question_sets
+WHERE id NOT IN (SELECT MAX(id) FROM question_sets GROUP BY user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_question_sets_user_unique ON question_sets(user_id);
 
 CREATE TABLE IF NOT EXISTS sync_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -358,7 +366,7 @@ export function migrateLegacyToV2(
                         const arr = chaps[chap];
                         if (!Array.isArray(arr)) continue;
                         for (const item of arr) {
-                            if (item && typeof item === 'object') {
+                            if (item && typeof item === 'object' && !Array.isArray(item)) {
                                 rawQuestions.push({
                                     ...(item as Record<string, unknown>),
                                     sub: (item as Record<string, unknown>).sub || sub,
@@ -527,7 +535,7 @@ export function migrateLegacyToV2(
                             : null;
                     const capped = h.capped ? 1 : 0;
 
-                    insertHistory.run(
+                    const info = insertHistory.run(
                         s.user_id,
                         rid,
                         h.id,
@@ -536,7 +544,9 @@ export function migrateLegacyToV2(
                         dur,
                         capped
                     );
-                    userHistory += 1;
+                    if (info.changes > 0) {
+                        userHistory += 1;
+                    }
                 }
             }
 

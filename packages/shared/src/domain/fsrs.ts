@@ -312,12 +312,17 @@ export function previewFsrsIntervals(
   options?: FsrsComputeOptions,
 ): Record<FsrsRating, number> {
   const nowMs = options?.nowMs ?? Date.now();
-  const baseOpts: FsrsComputeOptions = { ...options, nowMs };
+  const maxExistingT = existingRecords.reduce(
+    (m, r) => (Number.isFinite(r.t) && r.t > m ? r.t : m),
+    -Infinity,
+  );
+  const probeT = Math.max(nowMs, maxExistingT + 1);
+  const baseOpts: FsrsComputeOptions = { ...options, nowMs: probeT };
   const makeProbe = (rating: FsrsRating): LabHistoryEntry => ({
     rid: `probe::${rating}`,
     id: existingRecords[0]?.id || 'probe',
     r: rating !== 1,
-    t: nowMs,
+    t: probeT,
     rating,
   });
 

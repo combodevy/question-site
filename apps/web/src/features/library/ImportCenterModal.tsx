@@ -1037,12 +1037,12 @@ export const ImportCenterModal: React.FC<ImportCenterModalProps> = ({
             )}
 
             {diffSummary.outOfOrderSubs.length > 0 && (
-              <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300">
+              <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300">
                 <span className="inline-flex items-center gap-1.5">
                   <AlertTriangle className="w-4 h-4 flex-shrink-0" />
                   {bi('检测到部分章节未按编号顺序列出', 'Chapters appear out of numerical order')}
                 </span>
-                <Button size="sm" variant="outline" onClick={handleAutoSortChapters}>
+                <Button size="sm" variant="outline" onClick={handleAutoSortChapters} className="whitespace-nowrap flex-shrink-0">
                   <Sparkles className="w-3.5 h-3.5" />
                   {bi('自然顺序排好', 'Sort Naturally')}
                 </Button>

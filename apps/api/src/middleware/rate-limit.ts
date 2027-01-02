@@ -27,6 +27,16 @@ function evictRateBuckets(now: number): void {
             }
         }
         if (need > 0) {
+            // Preserve active per-account lockout buckets (`fail_acct:*` with high counts)
+            // so 2-hit spray bursts cannot evict an account lockout before expiry.
+            for (const [k, v] of buckets) {
+                if (need <= 0) break;
+                if (k.startsWith('fail_acct:') && v.count >= 5) continue;
+                buckets.delete(k);
+                need -= 1;
+            }
+        }
+        if (need > 0) {
             for (const k of buckets.keys()) {
                 if (need <= 0) break;
                 buckets.delete(k);
@@ -84,30 +94,39 @@ export interface ClientIpOptions {
 }
 
 export function clientIp(request: Request, options?: ClientIpOptions): string {
+    const sanitizeIp = (raw: string | null | undefined): string => {
+        if (!raw) return '';
+        return raw.trim().slice(0, 64);
+    };
     const isLoopback = (ip: string | null | undefined) =>
-        !ip || ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
+        !ip ||
+        ip === '127.0.0.1' ||
+        ip === '::1' ||
+        ip === '::ffff:127.0.0.1' ||
+        ip.toLowerCase() === 'localhost';
 
     const trustCf = options?.trustCfProxy ?? process.env.TRUST_CF_PROXY === '1';
     if (trustCf) {
-        const cf = request.headers.get('cf-connecting-ip')?.trim();
+        const cf = sanitizeIp(request.headers.get('cf-connecting-ip'));
         if (cf && !isLoopback(cf)) return cf;
     }
 
-    const realIp = request.headers.get('x-real-ip')?.trim();
+    const realIp = sanitizeIp(request.headers.get('x-real-ip'));
     if (realIp && !isLoopback(realIp)) return realIp;
 
     const xff = request.headers.get('x-forwarded-for');
     if (xff) {
         const parts = xff
             .split(',')
-            .map((s) => s.trim())
+            .map((s) => sanitizeIp(s))
             .filter(Boolean);
-        for (let i = 0; i < parts.length; i += 1) {
+        // Walk right-to-left so the reverse proxy's appended remote addr takes precedence over spoofed leftmost headers
+        for (let i = parts.length - 1; i >= 0; i -= 1) {
             if (!isLoopback(parts[i])) return parts[i];
         }
     }
 
-    const socketIp = options?.socketIp?.trim();
+    const socketIp = sanitizeIp(options?.socketIp);
     if (socketIp) return socketIp;
-    return realIp || (xff ? xff.split(',')[0].trim() : '127.0.0.1');
+    return realIp || (xff ? sanitizeIp(xff.split(',').pop()) : '') || '127.0.0.1';
 }

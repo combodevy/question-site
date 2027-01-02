@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { isSafeKey } from '@qs/shared';
 import { BookOpen, Edit2, ExternalLink, FolderPlus, Plus, Trash2 } from 'lucide-react';
 import type { LiveStudySnapshot, StudyStats } from '@/sync/hooks';
 import { getSyncEngine } from '@/sync/engine';
@@ -73,6 +74,10 @@ export const BankManagerModal: React.FC<BankManagerModalProps> = ({
       pushToast(bi('科目名称不能超过 200 个字符', 'Subject name cannot exceed 200 characters'), 'warning');
       return;
     }
+    if (!isSafeKey(clean)) {
+      pushToast(bi('科目名称包含保留关键字，请换一个', 'Invalid reserved subject name'), 'warning');
+      return;
+    }
     try {
       await getSyncEngine()?.renameSubject(sub, clean);
       setSelectedSub(clean);
@@ -116,6 +121,10 @@ export const BankManagerModal: React.FC<BankManagerModalProps> = ({
     if (!clean || clean === chap) return;
     if (clean.length > 200) {
       pushToast(bi('章节名称不能超过 200 个字符', 'Chapter name cannot exceed 200 characters'), 'warning');
+      return;
+    }
+    if (!isSafeKey(clean)) {
+      pushToast(bi('章节名称包含保留关键字，请换一个', 'Invalid reserved chapter name'), 'warning');
       return;
     }
     try {

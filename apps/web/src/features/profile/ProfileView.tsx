@@ -459,7 +459,7 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="max-w-4xl mx-auto space-y-6 pb-14 sm:pb-0">
       <div>
         <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink">
           {bi('账户与设置', 'Account & Settings')}

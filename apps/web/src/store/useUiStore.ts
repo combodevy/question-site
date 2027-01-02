@@ -105,10 +105,12 @@ interface UiState {
   defaultLimit: DefaultLimitPref;
   toasts: ToastItem[];
   dialog: DialogState | null;
+  batchBarActive: boolean;
   setTheme: (mode: ThemeMode) => void;
   setLang: (lang: 'zh' | 'en') => void;
-  setSidebarCollapsed: (collapsed: boolean) => void;
+  setSidebarCollapsed: (collapsed: boolean, opts?: { persist?: boolean }) => void;
   toggleSidebarCollapsed: () => void;
+  setBatchBarActive: (active: boolean) => void;
   setAutoNextOnCorrect: (enabled: boolean) => void;
   setDailyGoal: (goal: number) => void;
   setDefaultLimit: (limit: DefaultLimitPref) => void;
@@ -150,12 +152,17 @@ export const useUiStore = create<UiState>((set, get) => ({
   defaultLimit: getInitialDefaultLimit(),
   toasts: [],
   dialog: null,
+  batchBarActive: false,
 
-  setSidebarCollapsed: (collapsed) => {
-    try {
-      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
-    } catch {
-      // ignore
+  setBatchBarActive: (active) => set({ batchBarActive: active }),
+
+  setSidebarCollapsed: (collapsed, opts) => {
+    if (opts?.persist !== false) {
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
+      } catch {
+        // ignore
+      }
     }
     set({ sidebarCollapsed: collapsed });
   },

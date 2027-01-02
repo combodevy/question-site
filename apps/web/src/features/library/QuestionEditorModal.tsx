@@ -269,6 +269,8 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     setStem((prev) => stripMediaPlaceholder(prev, key));
     setExplanation((prev) => stripMediaPlaceholder(prev, key));
     setQaAns((prev) => stripMediaPlaceholder(prev, key));
+    setOptions((prev) => prev.map((o) => stripMediaPlaceholder(o, key)));
+    setPsg((prev) => stripMediaPlaceholder(prev, key));
   };
 
   const getMediaUsageLabels = (key: string): string[] => {
@@ -678,8 +680,8 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                 const letter = String.fromCharCode(65 + idx);
                 const checked = ansSet.has(letter);
                 return (
-                  <div key={idx} className="flex items-center gap-2">
-                    <span className="w-6 text-xs font-mono font-semibold text-ink-muted text-center">
+                  <div key={idx} className="flex items-center gap-1.5 sm:gap-2">
+                    <span className="w-5 sm:w-6 text-xs font-mono font-semibold text-ink-muted text-center flex-shrink-0">
                       {letter}.
                     </span>
                     <input
@@ -690,9 +692,9 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                         setOptions(copy);
                       }}
                       placeholder={`${bi('选项内容', 'Option')} ${letter}`}
-                      className="flex-1 h-9 px-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
+                      className="flex-1 min-w-0 h-9 px-2.5 sm:px-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
                     />
-                    <label className="flex items-center gap-1.5 px-2.5 h-9 rounded-xl border border-line bg-surface-muted/40 text-xs cursor-pointer select-none">
+                    <label className="flex items-center gap-1.5 px-2 sm:px-2.5 h-9 rounded-xl border border-line bg-surface-muted/40 text-xs cursor-pointer select-none whitespace-nowrap flex-shrink-0">
                       <input
                         type="checkbox"
                         checked={checked}
@@ -705,7 +707,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                       <button
                         type="button"
                         onClick={() => removeOptionAt(idx)}
-                        className="p-1.5 text-ink-muted hover:text-red-500"
+                        className="p-1.5 text-ink-muted hover:text-red-500 flex-shrink-0"
                         aria-label="Remove option"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -795,13 +797,13 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                     }}
                     data-testid={`fill-editor-blank-${idx}`}
                     placeholder={idx === 0 ? 'TCP|传输控制协议' : bi(`第 ${idx + 1} 空标准答案…`, `Blank #${idx + 1} answer…`)}
-                    className="flex-1 h-9 px-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
+                    className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-canvas border border-line text-sm text-ink outline-none focus:border-accent"
                   />
                   {fillBlanks.length > 1 && (
                     <button
                       type="button"
                       onClick={() => setFillBlanks((prev) => prev.filter((_, i) => i !== idx))}
-                      className="p-1.5 text-ink-muted hover:text-red-500"
+                      className="p-1.5 text-ink-muted hover:text-red-500 flex-shrink-0"
                       aria-label="Remove blank"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

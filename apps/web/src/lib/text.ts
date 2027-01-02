@@ -348,7 +348,7 @@ function buildMediaLookup(media: MediaItem[]): Map<string, MediaItem> {
   return map;
 }
 
-const MEDIA_PLACEHOLDER_RE = /[\[【]\s*([^\]】\r\n]{1,40})\s*[\]】]/g;
+const MEDIA_PLACEHOLDER_RE = /[\[【]\s*([^[\]【\]\r\n]{1,40})\s*[\]】]/g;
 
 export function parseMediaSegments(text: string, media?: MediaItem[]): MediaSegment[] {
   const str = String(text ?? '');

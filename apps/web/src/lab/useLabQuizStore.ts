@@ -345,7 +345,10 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
 
     if (!st.settings.delayedFeedback && capturedRid) {
       const engine = getLabSyncEngine();
-      if (engine) {
+      if (!engine || engine.userId !== capturedUserId) {
+        return false;
+      }
+      try {
         const res = await engine.updateHistoryEntry(capturedRid, {
           conf,
           ...(cur.ok && conf === 1 ? { rating: 2 } : {}),
@@ -358,6 +361,8 @@ export const useLabQuizStore = create<LabQuizState>((set, get) => ({
         if (!res.ok) {
           return false;
         }
+      } catch {
+        return false;
       }
     }
 

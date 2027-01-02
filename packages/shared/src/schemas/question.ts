@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseFillBlanks, serializeFillBlanks } from '../domain/fill.js';
 
 export const UNSAFE_OBJECT_KEYS = new Set([
     '__proto__',
@@ -69,7 +70,7 @@ export interface ChoiceRemapFailure {
 
 export type ChoiceRemapResult = ChoiceRemapSuccess | ChoiceRemapFailure;
 
-const OPTION_PREFIX_RE = /^\s*([A-ZＡ-Ｚ])[.．、，)\）]\s*/;
+const OPTION_PREFIX_RE = /^\s*([A-ZＡ-Ｚ])([.．、，)\）])\s*/;
 
 function toAsciiUpperLetter(ch: string): string {
     const code = ch.charCodeAt(0);
@@ -77,6 +78,31 @@ function toAsciiUpperLetter(ch: string): string {
         return String.fromCharCode(code - 0xff21 + 65);
     }
     return ch.toUpperCase();
+}
+
+function normalizeFullWidthUpperLetters(str: string): string {
+    return str.replace(/[Ａ-Ｚ]/g, (ch) => toAsciiUpperLetter(ch));
+}
+
+function matchCandidateOptionPrefix(rawStr: string): { label: string; rest: string } | null {
+    const m = rawStr.match(OPTION_PREFIX_RE);
+    if (!m) return null;
+    const label = toAsciiUpperLetter(m[1]);
+    const sep = m[2];
+    const rest = rawStr.slice(m[0].length).trim();
+
+    // Never treat combined-choice expressions or chemical/element lists ("A、B均正确", "C、N、O", "H、O") as option labels
+    if (
+        (sep === '、' || sep === '，') &&
+        /^[A-ZＡ-Ｚ](?:[a-z]?(?:[、，,]|$)|[、，,\s与和及均都对错])/.test(rest)
+    ) {
+        return null;
+    }
+    // Never treat compact abbreviations ("U.S.A.", "A.M.", "B.C.") as option labels
+    if (sep === '.' && m[0].trim() === `${m[1]}.` && /^[A-Z]\./.test(rest)) {
+        return null;
+    }
+    return { label, rest };
 }
 
 /**
@@ -95,6 +121,24 @@ export function remapChoiceOptionsAndAnswer(
     if (!aText) {
         return { ok: false, error: '缺少正确答案 (a)' };
     }
+    const aNormalized = normalizeFullWidthUpperLetters(aText);
+
+    // Pre-scan option list to distinguish real option label prefixes (e.g. A./B./C.)
+    // from domain content that happens to start with "<Letter><punct>" (e.g. "E. coli", "S. aureus").
+    const scanned = rawOptions.map((raw, origIdx) => {
+        const rawStr = raw == null ? '' : String(raw).trim();
+        const posLetter = origIdx < 26 ? String.fromCharCode(65 + origIdx) : '';
+        const cand = rawStr ? matchCandidateOptionPrefix(rawStr) : null;
+        return { rawStr, posLetter, cand };
+    });
+    const nonEmptyRawCount = scanned.filter((s) => s.rawStr.length > 0).length;
+    const candidateCount = scanned.filter((s) => s.cand !== null).length;
+    const matchingPosCount = scanned.filter(
+        (s) => s.cand !== null && s.posLetter && s.cand.label === s.posLetter
+    ).length;
+    const treatAsLabeledList =
+        (candidateCount >= 2 && matchingPosCount >= 1) ||
+        (candidateCount >= 1 && candidateCount === nonEmptyRawCount && matchingPosCount >= 1);
 
     const origToNew = new Map<string, string>();
     const emptyOrigLetters = new Set<string>();
@@ -103,14 +147,13 @@ export function remapChoiceOptionsAndAnswer(
     let hadEmptyBeforeNonEmpty = false;
     let sawEmpty = false;
 
-    for (let origIdx = 0; origIdx < rawOptions.length; origIdx += 1) {
-        const raw = rawOptions[origIdx];
-        const rawStr = raw == null ? '' : String(raw).trim();
-        const posLetter = origIdx < 26 ? String.fromCharCode(65 + origIdx) : '';
-
-        const prefixMatch = rawStr.match(OPTION_PREFIX_RE);
-        const explicitLabel = prefixMatch ? toAsciiUpperLetter(prefixMatch[1]) : null;
-        const cleaned = prefixMatch ? rawStr.slice(prefixMatch[0].length).trim() : rawStr;
+    for (let origIdx = 0; origIdx < scanned.length; origIdx += 1) {
+        const { rawStr, posLetter, cand } = scanned[origIdx];
+        const useLabel =
+            cand !== null &&
+            (treatAsLabeledList || (cand.rest === '' && Boolean(posLetter) && cand.label === posLetter));
+        const explicitLabel = useLabel ? cand.label : null;
+        const cleaned = useLabel ? cand.rest : rawStr;
 
         if (strictLabels && explicitLabel) {
             if (seenExplicitLabels.has(explicitLabel)) {
@@ -152,8 +195,8 @@ export function remapChoiceOptionsAndAnswer(
     const maxOrigLetter = String.fromCharCode(64 + Math.min(26, rawOptions.length));
 
     if (qType === 'mcq') {
-        let aUp = aText.toUpperCase();
-        let autoFixed = false;
+        let aUp = aNormalized.toUpperCase();
+        let autoFixed = aNormalized !== aText;
         if (!/^[A-Z]$/.test(aUp)) {
             const exactTextIdx = opts.findIndex((o) => o.toLowerCase() === aText.toLowerCase());
             if (exactTextIdx >= 0) {
@@ -165,9 +208,11 @@ export function remapChoiceOptionsAndAnswer(
                 };
             }
         }
-        const leadMatch = aUp.match(
-            /^(?:选项|ANSWER\s*[:：]?\s*)?([A-Z])(?:[.．、，)\）\s].*)?$/i
-        );
+        // Reject multi-answer strings like "A、B", "A B", "A, B", "A/B" instead of silently truncating to "A"
+        const looksMultiAnswer = /^(?:选项|ANSWER\s*[:：]?\s*)?[A-Z](?:[,，、\s;/|]+[A-Z])+$/.test(aUp);
+        const leadMatch = looksMultiAnswer
+            ? null
+            : aUp.match(/^(?:选项|ANSWER\s*[:：]?\s*)?([A-Z])(?:[.．、，)\）\s].*)?$/i);
         if (leadMatch && aUp.length > 1) {
             const candidate = leadMatch[1].toUpperCase();
             if (origToNew.has(candidate) || emptyOrigLetters.has(candidate)) {
@@ -206,7 +251,7 @@ export function remapChoiceOptionsAndAnswer(
     }
 
     // Multi-choice
-    const cleanedLetters = aText.toUpperCase().replace(/[,，、\s;/|]+/g, '');
+    const cleanedLetters = aNormalized.toUpperCase().replace(/[,，、\s;/|]+/g, '');
     if (!/^[A-Z]+$/.test(cleanedLetters)) {
         return { ok: false, error: `多选题答案 "${aText}" 必须是字母组合（如 AB）` };
     }
@@ -247,7 +292,7 @@ export function normalizeQuestion(
     defaultSub = '默认科目',
     defaultChap = '默认章节'
 ): Question | null {
-    if (!raw || typeof raw !== 'object') return null;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const r = raw as Record<string, unknown>;
 
     const qText =
@@ -320,8 +365,15 @@ export function normalizeQuestion(
     }
 
     let finalOpts = cleanOpts;
-    let finalAns = type === 'fill' || type === 'qa' ? aText.trim() : aText.toUpperCase().trim();
-    if ((type === 'mcq' || type === 'multi') && opts.length > 0 && cleanOpts.length < opts.length) {
+    let finalAns = type === 'fill' || type === 'qa' ? aText.trim() : normalizeFullWidthUpperLetters(aText).toUpperCase().trim();
+    const hasEmptyOrPrefixEmptySlot =
+        cleanOpts.length < opts.length ||
+        opts.some((o) => {
+            const s = o == null ? '' : String(o).trim();
+            const cand = s ? matchCandidateOptionPrefix(s) : null;
+            return cand !== null && cand.rest === '';
+        });
+    if ((type === 'mcq' || type === 'multi') && opts.length > 0 && hasEmptyOrPrefixEmptySlot) {
         const remapped = remapChoiceOptionsAndAnswer(opts, aText, type, false);
         if (!remapped.ok) {
             return null;
@@ -349,7 +401,7 @@ export function normalizeQuestion(
 
     const sub = isSafeKey(rawSub) ? rawSub : '默认科目';
     const chap = isSafeKey(rawChap) ? rawChap : defaultChap;
-    const id = typeof r.id === 'string' && r.id.trim() ? r.id : crypto.randomUUID();
+    const id = typeof r.id === 'string' && r.id.trim() ? r.id.trim() : crypto.randomUUID();
     const d =
         typeof r.d === 'string'
             ? r.d
@@ -529,6 +581,15 @@ export function validateStrictQuestion(
     } else if (type === 'fill') {
         if (aText.length > 2000) {
             return { ok: false, error: '填空题答案过长（上限 2000 字符）' };
+        }
+        const parsedBlanks = parseFillBlanks(aText);
+        if (parsedBlanks.length === 0) {
+            return { ok: false, error: '填空题答案缺少有效内容' };
+        }
+        const canonical = serializeFillBlanks(parsedBlanks.map((alts) => alts.join('|')));
+        if (canonical !== aText) {
+            aText = canonical;
+            autoFixed = true;
         }
     }
 

@@ -1,6 +1,8 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useAnimatedPresence } from '@/hooks/useAnimatedPresence';
+import { lockBodyScroll } from '@/lib/scrollLock';
 
 export interface ModalProps {
   open: boolean;
@@ -33,7 +35,24 @@ export const Modal: React.FC<ModalProps> = ({
   children,
 }) => {
   const { mounted, phase } = useAnimatedPresence(open, 200);
+  const anchorRef = useRef<HTMLSpanElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const backdropDownRef = useRef(false);
+  const [isInLabTheme, setIsInLabTheme] = useState(
+    () => typeof document !== 'undefined' && Boolean(document.querySelector('.lab-theme')),
+  );
+
+  useLayoutEffect(() => {
+    if (!mounted) return;
+    if (anchorRef.current) {
+      setIsInLabTheme(Boolean(anchorRef.current.closest('.lab-theme')));
+    }
+  }, [mounted]);
+
+  useEffect(() => {
+    if (!open) return;
+    return lockBodyScroll();
+  }, [open]);
 
   useEffect(() => {
     if (!open || !closeOnEsc) return;
@@ -54,14 +73,21 @@ export const Modal: React.FC<ModalProps> = ({
   if (!mounted) return null;
   const exiting = phase === 'exit';
 
-  return (
+  const modalNode = (
     <div
       data-state={exiting ? 'closing' : 'open'}
-      className={`fixed inset-0 z-50 flex items-end sm:items-center justify-center p-2 sm:p-5 bg-black/45 backdrop-blur-[2px] ${
+      className={`${isInLabTheme ? 'lab-theme ' : ''}fixed inset-0 z-50 flex items-end sm:items-center justify-center p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-5 bg-black/45 backdrop-blur-[2px] ${
         exiting ? 'anim-fade-out pointer-events-none' : 'anim-fade-in'
       }`}
       onPointerDown={(e) => {
-        if (open && closeOnBackdrop && e.target === e.currentTarget) onClose();
+        backdropDownRef.current = open && closeOnBackdrop && e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropDownRef.current && open && closeOnBackdrop && e.target === e.currentTarget) {
+          e.stopPropagation();
+          onClose();
+        }
+        backdropDownRef.current = false;
       }}
     >
       <div
@@ -88,7 +114,13 @@ export const Modal: React.FC<ModalProps> = ({
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="flex-1 min-h-0 overflow-y-auto custom-scroll px-4 sm:px-5 py-3.5 sm:py-4">{children}</div>
+        <div
+          className={`flex-1 min-h-0 overflow-y-auto overscroll-contain custom-scroll px-4 sm:px-5 py-3.5 sm:py-4 ${
+            !footer ? 'pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-4' : ''
+          }`}
+        >
+          {children}
+        </div>
         {footer && (
           <div className="px-4 sm:px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:py-3.5 border-t border-line bg-surface-muted/40 flex flex-wrap items-center justify-end gap-2">
             {footer}
@@ -96,5 +128,12 @@ export const Modal: React.FC<ModalProps> = ({
         )}
       </div>
     </div>
+  );
+
+  return (
+    <>
+      <span ref={anchorRef} style={{ display: 'none' }} aria-hidden="true" />
+      {typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode}
+    </>
   );
 };

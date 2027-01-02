@@ -113,7 +113,7 @@ export const AdminLogsView: React.FC = () => {
               </div>
               {l.error && <div className="text-red-600 dark:text-red-400">{l.error}</div>}
               {l.delta && (
-                <pre className="text-[11px] font-mono text-ink-muted overflow-x-auto">
+                <pre className="mt-1 p-2 rounded-lg bg-canvas/70 border border-line/60 text-[11px] font-mono text-ink-muted whitespace-pre-wrap break-all max-h-40 overflow-y-auto custom-scroll">
                   {JSON.stringify(l.delta)}
                 </pre>
               )}

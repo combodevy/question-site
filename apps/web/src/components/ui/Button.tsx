@@ -20,9 +20,9 @@ const VARIANT_CLS: Record<NonNullable<ButtonProps['variant']>, string> = {
 };
 
 const SIZE_CLS: Record<NonNullable<ButtonProps['size']>, string> = {
-  sm: 'h-8 px-3 text-xs rounded-lg gap-1.5',
-  md: 'h-9 px-4 text-sm rounded-xl gap-2',
-  lg: 'h-11 px-5 text-sm rounded-xl gap-2',
+  sm: 'min-h-8 py-1 px-3 text-xs rounded-lg gap-1.5',
+  md: 'min-h-9 py-1.5 px-4 text-sm rounded-xl gap-2',
+  lg: 'min-h-11 py-2 px-5 text-sm rounded-xl gap-2',
 };
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(

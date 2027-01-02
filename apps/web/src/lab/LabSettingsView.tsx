@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Brain,
@@ -34,10 +34,28 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
   const [quarantinedOps, setQuarantinedOps] = useState<LabQuarantinedOutboxOp[]>([]);
   const [quarantineHidden, setQuarantineHidden] = useState(false);
   const [quarantineBusyId, setQuarantineBusyId] = useState<string | null>(null);
+  const pendingWritesRef = useRef(0);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDraftRef = useRef<LabSettings | null>(null);
 
   useEffect(() => {
-    setSettings(data.settings);
+    if (pendingWritesRef.current === 0 && !debounceTimerRef.current) {
+      setSettings(data.settings);
+    }
   }, [data.settings]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+        if (pendingDraftRef.current) {
+          void getLabSyncEngine()?.updateSettings(pendingDraftRef.current);
+          pendingDraftRef.current = null;
+        }
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -68,9 +86,35 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
     URL.revokeObjectURL(url);
   };
 
-  const commitSettings = (next: LabSettings) => {
+  const flushPendingSettings = (target?: LabSettings) => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const next = target ?? pendingDraftRef.current;
+    pendingDraftRef.current = null;
+    if (!next) return;
+    pendingWritesRef.current += 1;
+    void getLabSyncEngine()
+      ?.updateSettings(next)
+      .catch(() => undefined)
+      .finally(() => {
+        pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+      });
+  };
+
+  const commitSettings = (next: LabSettings, immediate = false) => {
     setSettings(next);
-    void getLabSyncEngine()?.updateSettings(next);
+    if (immediate) {
+      flushPendingSettings(next);
+      return;
+    }
+    pendingDraftRef.current = next;
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      flushPendingSettings();
+    }, 180);
   };
 
   const handleManualSync = async () => {
@@ -141,6 +185,8 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
             const val = Math.max(0.8, Math.min(0.95, Number(e.target.value) / 100));
             commitSettings({ ...settings, desiredRetention: val });
           }}
+          onPointerUp={() => flushPendingSettings()}
+          onKeyUp={() => flushPendingSettings()}
           className="w-full accent-[var(--accent)]"
         />
 
@@ -176,7 +222,7 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
           <div className="p-3 rounded-xl bg-canvas border border-line space-y-1 card-hover">
             <div className="text-ink-muted">{bi('共享题库', 'Shared Bank')}</div>
-            <div className="font-semibold text-ink">{bi(`账号与 ${stats.totalQuestions} 道题库`, `Account + ${stats.totalQuestions} Qs`)}</div>
+            <div className="font-semibold text-ink">{bi(`账号与 ${stats.totalQuestions} 道题目`, `Account + ${stats.totalQuestions} Qs`)}</div>
           </div>
           <div className="p-3 rounded-xl bg-canvas border border-line space-y-1 card-hover">
             <div className="text-ink-muted">{bi('独立记录', 'Practice History')}</div>

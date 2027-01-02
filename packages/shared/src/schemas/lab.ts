@@ -12,7 +12,7 @@ export const LabHistoryEntrySchema = z.object({
   rid: z.string().min(1),
   id: z.string().min(1),
   r: z.boolean(),
-  t: z.number().finite(),
+  t: z.number().finite().min(0).max(8.64e15),
   d: z.number().nonnegative().optional(),
   capped: z.boolean().optional(),
   conf: LabConfidenceSchema.optional(),
