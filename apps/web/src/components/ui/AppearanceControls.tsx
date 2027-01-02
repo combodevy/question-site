@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Minus, Monitor, Moon, Palette, Plus, Sun, Type } from 'lucide-react';
-import type { ColorPaletteId, QuizFontSize, ThemeMode } from '@qs/shared';
+import type { ColorPaletteId, ThemeMode } from '@qs/shared';
 import {
+  COLOR_PALETTE_MAP,
   COLOR_PALETTES,
   QUIZ_FONT_TIER_MAP,
   QUIZ_FONT_TIERS,
@@ -13,20 +14,60 @@ import { resolveIsDark, useUiStore } from '@/store/useUiStore';
 import { useBi } from '@/i18n/useBi';
 import { Modal } from '@/components/ui/Modal';
 
+/**
+ * Jewel-like dual-tone circular preview orb:
+ * upper-left half displays the palette's real paper/night canvas color,
+ * lower-right half displays its real accent color, framed by its harmonized border.
+ */
+const PaletteOrb: React.FC<{
+  canvas: string;
+  accent: string;
+  border: string;
+  accentFg: string;
+  selected?: boolean;
+  size?: 'sm' | 'md';
+}> = ({ canvas, accent, border, accentFg, selected = false, size = 'md' }) => {
+  const dim = size === 'sm' ? 'w-5 h-5' : 'w-7 h-7';
+  const checkCls = size === 'sm' ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5';
+  return (
+    <span
+      aria-hidden="true"
+      className={`relative inline-flex items-center justify-center rounded-full flex-shrink-0 transition-transform duration-150 ${dim}`}
+      style={{
+        background: `linear-gradient(135deg, ${canvas} 0%, ${canvas} 48%, ${accent} 48%, ${accent} 100%)`,
+        boxShadow: `inset 0 0 0 1px ${border}`,
+      }}
+    >
+      {selected && (
+        <span
+          className="w-4 h-4 rounded-full inline-flex items-center justify-center shadow-sm"
+          style={{ backgroundColor: accent, color: accentFg }}
+        >
+          <Check className={checkCls} strokeWidth={3} />
+        </span>
+      )}
+    </span>
+  );
+};
+
 export interface ThemeSwatchGridProps {
   isLabContext?: boolean;
-  compact?: boolean;
+  /**
+   * 'orbs': Minimal single-row jewel color orbs (ideal for horizontal Settings rows).
+   * 'pills': Clean 2-column compact pills with split-orb + label (ideal for AppearanceModal).
+   */
+  variant?: 'orbs' | 'pills';
+  onHoverPalette?: (id: ColorPaletteId | null) => void;
   onSelectPalette?: (id: ColorPaletteId) => void;
 }
 
 /**
- * Interactive grid of 10 harmonized dual-mode color palettes.
- * Each card displays a miniature UI preview rendered in its real light/dark canvas,
- * surface, border, and accent colors so users see the visual harmony before selecting.
+ * Clean, distraction-free selector for the 10 harmonized dual-mode color palettes.
  */
 export const ThemeSwatchGrid: React.FC<ThemeSwatchGridProps> = ({
   isLabContext = false,
-  compact = false,
+  variant = 'orbs',
+  onHoverPalette,
   onSelectPalette,
 }) => {
   const { bi, lang } = useBi();
@@ -38,21 +79,64 @@ export const ThemeSwatchGrid: React.FC<ThemeSwatchGridProps> = ({
     onSelectPalette?.(id);
   };
 
+  if (variant === 'orbs') {
+    return (
+      <div
+        role="radiogroup"
+        aria-label={bi('主题配色', 'Color Palette')}
+        className="grid grid-cols-5 w-fit sm:flex sm:flex-wrap items-center gap-x-3 gap-y-2.5 sm:gap-2"
+        onMouseLeave={() => onHoverPalette?.(null)}
+      >
+        {COLOR_PALETTES.map((item) => {
+          const selected = palette === item.id;
+          const sw = getPaletteSwatch(item.id, isDark, isLabContext);
+          const title = lang === 'en' ? item.nameEn : item.nameZh;
+          const desc = lang === 'en' ? item.descEn : item.descZh;
+
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              aria-label={`${title} (${desc})`}
+              title={`${title} - ${desc}`}
+              data-testid={`palette-option-${item.id}`}
+              onMouseEnter={() => onHoverPalette?.(item.id)}
+              onFocus={() => onHoverPalette?.(item.id)}
+              onBlur={() => onHoverPalette?.(null)}
+              onClick={() => handleSelect(item.id)}
+              className={`group relative rounded-full p-0.5 transition-all duration-150 cursor-pointer active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
+                selected
+                  ? 'ring-2 ring-accent ring-offset-2 ring-offset-surface scale-105'
+                  : 'hover:scale-110'
+              }`}
+            >
+              <PaletteOrb
+                canvas={sw.canvas}
+                accent={sw.accent}
+                border={sw.border}
+                accentFg={sw.accentFg}
+                selected={selected}
+                size="md"
+              />
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
     <div
       role="radiogroup"
-      aria-label={bi('主题颜色', 'Color Palette')}
-      className={
-        compact
-          ? 'grid grid-cols-2 gap-2'
-          : 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5'
-      }
+      aria-label={bi('主题配色', 'Color Palette')}
+      className="grid grid-cols-2 gap-1.5"
     >
       {COLOR_PALETTES.map((item) => {
         const selected = palette === item.id;
         const sw = getPaletteSwatch(item.id, isDark, isLabContext);
         const title = lang === 'en' ? item.nameEn : item.nameZh;
-        const desc = lang === 'en' ? item.descEn : item.descZh;
 
         return (
           <button
@@ -62,78 +146,58 @@ export const ThemeSwatchGrid: React.FC<ThemeSwatchGridProps> = ({
             aria-checked={selected}
             data-testid={`palette-option-${item.id}`}
             onClick={() => handleSelect(item.id)}
-            className={`group relative text-left rounded-2xl border p-2 transition-all duration-150 cursor-pointer active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+            className={`group px-3 py-2 rounded-xl border flex items-center justify-between gap-2 transition-all duration-150 cursor-pointer active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
               selected
-                ? 'border-accent bg-accent-soft/45 ring-1 ring-accent shadow-sm'
-                : 'border-line bg-surface hover:border-accent/45 hover:bg-surface-muted/40'
+                ? 'border-accent bg-accent-soft/60 text-accent font-semibold'
+                : 'border-line bg-canvas/55 text-ink hover:bg-surface-muted/80 hover:border-line'
             }`}
           >
-            {/* Live Miniature UI Preview Card */}
-            <div
-              className="w-full rounded-xl p-2 border transition-transform duration-150 group-hover:scale-[1.01]"
-              style={{
-                backgroundColor: sw.canvas,
-                borderColor: sw.border,
-              }}
-            >
-              <div
-                className="rounded-lg p-1.5 border space-y-1.5"
-                style={{
-                  backgroundColor: sw.surface,
-                  borderColor: sw.border,
-                }}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span
-                    className="h-1.5 w-8 rounded-full"
-                    style={{ backgroundColor: sw.text, opacity: 0.78 }}
-                  />
-                  <span
-                    className="h-2.5 w-2.5 rounded-full flex-shrink-0"
-                    style={{ backgroundColor: sw.accent }}
-                  />
-                </div>
-                <div className="flex items-center gap-1">
-                  <span
-                    className="h-2.5 flex-1 rounded"
-                    style={{ backgroundColor: sw.accentSoft }}
-                  />
-                  <span
-                    className="h-2.5 w-5 rounded"
-                    style={{ backgroundColor: sw.accent }}
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-2 px-0.5 flex items-start justify-between gap-1">
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-ink truncate leading-tight flex items-center gap-1">
-                  <span
-                    aria-hidden="true"
-                    className="inline-block w-2 h-2 rounded-full flex-shrink-0"
-                    style={{ backgroundColor: sw.accent }}
-                  />
-                  <span className="truncate">{title}</span>
-                </div>
-                {!compact && (
-                  <div className="text-[10px] text-ink-muted truncate mt-0.5 leading-tight">
-                    {desc}
-                  </div>
-                )}
-              </div>
-              {selected && (
-                <span
-                  aria-hidden="true"
-                  className="w-4 h-4 rounded-full bg-accent text-accent-fg inline-flex items-center justify-center flex-shrink-0 mt-0.5"
-                >
-                  <Check className="w-2.5 h-2.5" strokeWidth={3} />
-                </span>
-              )}
-            </div>
+            <span className="flex items-center gap-2.5 min-w-0">
+              <PaletteOrb
+                canvas={sw.canvas}
+                accent={sw.accent}
+                border={sw.border}
+                accentFg={sw.accentFg}
+                size="sm"
+              />
+              <span className="text-xs truncate">{title}</span>
+            </span>
+            {selected && <Check className="w-3.5 h-3.5 flex-shrink-0 text-accent" strokeWidth={2.5} />}
           </button>
         );
       })}
+    </div>
+  );
+};
+
+export interface ThemePaletteSettingRowProps {
+  isLabContext?: boolean;
+}
+
+/**
+ * Clean single horizontal row for Settings views:
+ * Left shows label + active (or hovered) palette name; Right shows 10 jewel split-tone orbs.
+ */
+export const ThemePaletteSettingRow: React.FC<ThemePaletteSettingRowProps> = ({
+  isLabContext = false,
+}) => {
+  const { bi, lang } = useBi();
+  const { palette } = useUiStore();
+  const [hoveredId, setHoveredId] = useState<ColorPaletteId | null>(null);
+  const displayMeta = COLOR_PALETTE_MAP[hoveredId ?? palette] || COLOR_PALETTE_MAP.default;
+  const displayName = lang === 'en' ? displayMeta.nameEn : displayMeta.nameZh;
+
+  return (
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex items-baseline gap-2 min-w-0">
+        <span className="text-sm font-medium text-ink">{bi('主题配色', 'Color Theme')}</span>
+        <span className="text-xs text-ink-muted truncate transition-colors">{displayName}</span>
+      </div>
+      <ThemeSwatchGrid
+        isLabContext={isLabContext}
+        variant="orbs"
+        onHoverPalette={setHoveredId}
+      />
     </div>
   );
 };
@@ -145,9 +209,7 @@ export interface AppearanceModalProps {
 }
 
 /**
- * Global Appearance modal triggered from Sidebar / Mobile Header.
- * Lets users switch Light / Dark / System, preview & pick all 10 palettes,
- * and adjust quiz reading font size in one cohesive place.
+ * Compact, zero-clutter global Appearance modal triggered from Sidebar / Mobile Header.
  */
 export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   open,
@@ -158,8 +220,8 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   const { theme, setTheme, quizFontSize, setQuizFontSize } = useUiStore();
 
   const modeItems: Array<{ k: ThemeMode; label: string; icon: React.ReactNode }> = [
-    { k: 'light', label: bi('浅色纸感', 'Light'), icon: <Sun className="w-3.5 h-3.5" /> },
-    { k: 'dark', label: bi('深邃夜间', 'Dark'), icon: <Moon className="w-3.5 h-3.5" /> },
+    { k: 'light', label: bi('浅色', 'Light'), icon: <Sun className="w-3.5 h-3.5" /> },
+    { k: 'dark', label: bi('深色', 'Dark'), icon: <Moon className="w-3.5 h-3.5" /> },
     { k: 'system', label: bi('跟随系统', 'System'), icon: <Monitor className="w-3.5 h-3.5" /> },
   ];
 
@@ -170,22 +232,16 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
       title={
         <span className="inline-flex items-center gap-2">
           <Palette className="w-4 h-4 text-accent" />
-          <span>{bi('外观与阅读设置', 'Appearance & Reading')}</span>
+          <span>{bi('外观与阅读', 'Appearance & Reading')}</span>
         </span>
       }
-      subtitle={bi(
-        '配色与字号自动记忆并同步到当前账号',
-        'Palette and font size automatically sync with your account',
-      )}
-      size="md"
+      size="sm"
     >
-      <div className="space-y-5" data-testid="appearance-modal-content">
+      <div className="space-y-4" data-testid="appearance-modal-content">
         {/* Light / Dark / System */}
-        <div className="space-y-2">
-          <div className="text-xs font-semibold text-ink-muted">
-            {bi('明暗模式', 'Color Mode')}
-          </div>
-          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-surface-muted border border-line">
+        <div className="space-y-1.5">
+          <div className="text-xs font-medium text-ink-muted">{bi('明暗模式', 'Color Mode')}</div>
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-surface-muted border border-line">
             {modeItems.map((m) => {
               const active = theme === m.k;
               return (
@@ -194,9 +250,9 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                   type="button"
                   data-testid={`appearance-mode-${m.k}`}
                   onClick={() => setTheme(m.k)}
-                  className={`h-9 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  className={`h-8 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                     active
-                      ? 'bg-surface text-ink shadow-sm ring-1 ring-line'
+                      ? 'bg-surface text-ink shadow-sm'
                       : 'text-ink-muted hover:text-ink'
                   }`}
                 >
@@ -208,31 +264,20 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
           </div>
         </div>
 
-        {/* 10 Harmonious Color Palettes */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-ink-muted">
-              {bi('主题配色（10 套明暗精调）', 'Color Themes (10 Curated Palettes)')}
-            </span>
-            <span className="text-[11px] text-ink-muted">
-              {bi('点击即刻预览生效', 'Instant live preview')}
-            </span>
-          </div>
-          <ThemeSwatchGrid isLabContext={isLabContext} compact />
+        {/* 10 Harmonious Palettes (clean 2-col pills, zero wireframe clutter) */}
+        <div className="space-y-1.5">
+          <div className="text-xs font-medium text-ink-muted">{bi('主题配色', 'Color Theme')}</div>
+          <ThemeSwatchGrid isLabContext={isLabContext} variant="pills" />
         </div>
 
-        {/* Quiz Reading Font Size Quick Bar */}
-        <div className="space-y-2 pt-3 border-t border-line">
+        {/* Quiz Font Size */}
+        <div className="space-y-1.5 pt-3 border-t border-line">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-ink-muted inline-flex items-center gap-1.5">
-              <Type className="w-3.5 h-3.5 text-accent" />
-              <span>{bi('刷题文字大小', 'Quiz Font Size')}</span>
+            <span className="text-xs font-medium text-ink-muted">
+              {bi('刷题字号', 'Quiz Text Size')}
             </span>
-            <span className="text-xs font-medium text-accent tabular-nums">
-              {lang === 'en'
-                ? QUIZ_FONT_TIER_MAP[quizFontSize].labelEn
-                : QUIZ_FONT_TIER_MAP[quizFontSize].labelZh}{' '}
-              ({QUIZ_FONT_TIER_MAP[quizFontSize].scaleLabel})
+            <span className="text-[11px] text-ink-muted tabular-nums">
+              {QUIZ_FONT_TIER_MAP[quizFontSize].scaleLabel}
             </span>
           </div>
           <div className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-surface-muted border border-line">
@@ -246,7 +291,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                   onClick={() => setQuizFontSize(tier.id)}
                   className={`h-8 rounded-lg text-xs font-medium transition-all cursor-pointer ${
                     active
-                      ? 'bg-surface text-accent font-semibold shadow-sm ring-1 ring-accent/30'
+                      ? 'bg-surface text-accent font-semibold shadow-sm'
                       : 'text-ink-muted hover:text-ink'
                   }`}
                 >
@@ -333,7 +378,7 @@ export const QuizFontSheetControl: React.FC = () => {
 };
 
 /**
- * Compact desktop topbar "Aa" button with floating Combo-style dropdown for 5-tier quiz font scaling.
+ * Compact desktop topbar "T" button with floating Combo-style dropdown for 5-tier quiz font scaling.
  */
 export const QuizFontDesktopPopover: React.FC = () => {
   const { bi, lang } = useBi();
@@ -481,8 +526,8 @@ export const QuizFontDesktopPopover: React.FC = () => {
 };
 
 /**
- * Full settings control for Quiz Font Size (used in ProfileView & LabSettingsView)
- * with 5-tier selector and a live typography preview box.
+ * Minimalist Settings row for Quiz Font Size (used in ProfileView & LabSettingsView):
+ * Clean horizontal row + quiet single-line live typography sample with zero box clutter.
  */
 export const QuizFontSettingsBlock: React.FC = () => {
   const { bi, lang } = useBi();
@@ -490,14 +535,11 @@ export const QuizFontSettingsBlock: React.FC = () => {
   const currentMeta = QUIZ_FONT_TIER_MAP[quizFontSize];
 
   return (
-    <div className="space-y-3" data-testid="settings-quiz-font-section">
+    <div className="space-y-2.5" data-testid="settings-quiz-font-section">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2 text-sm font-medium text-ink">
-          <Type className="w-4 h-4 text-ink-muted" />
-          <span>{bi('刷题文字大小', 'Quiz Reading Font Size')}</span>
-          <span className="text-xs font-mono text-accent bg-accent-soft px-1.5 py-0.5 rounded-md tabular-nums">
-            {currentMeta.scaleLabel}
-          </span>
+        <div className="flex items-baseline gap-2">
+          <span className="text-sm font-medium text-ink">{bi('刷题字号', 'Quiz Text Size')}</span>
+          <span className="text-xs text-ink-muted tabular-nums">{currentMeta.scaleLabel}</span>
         </div>
         <div className="grid grid-cols-5 sm:inline-flex p-1 rounded-xl bg-surface-muted border border-line gap-0.5">
           {QUIZ_FONT_TIERS.map((tier) => {
@@ -510,7 +552,7 @@ export const QuizFontSettingsBlock: React.FC = () => {
                 onClick={() => setQuizFontSize(tier.id)}
                 className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                   active
-                    ? 'bg-surface text-accent font-semibold shadow-sm'
+                    ? 'bg-surface text-ink font-semibold shadow-sm'
                     : 'text-ink-muted hover:text-ink'
                 }`}
               >
@@ -521,34 +563,14 @@ export const QuizFontSettingsBlock: React.FC = () => {
         </div>
       </div>
 
-      {/* Live Sample Preview */}
-      <div className="p-3.5 rounded-2xl bg-canvas border border-line space-y-2.5">
-        <div className="text-[11px] font-medium text-ink-muted">
-          {bi('实时排版预览（题干 / 选项 / 解析同步缩放）', 'Live preview (stem, options, and explanation)')}
-        </div>
-        <div className="quiz-text-stem font-bold text-ink">
+      {/* Quiet 1-line live scaling sample */}
+      <div className="px-3.5 py-2.5 rounded-xl bg-canvas/75 text-ink/90 transition-all">
+        <span className="quiz-text-option">
           {bi(
-            '间隔重复复习的核心目标是下列哪一项？',
-            'What is the core goal of spaced repetition review?',
+            '示例预览：主动提取结合间隔重复，有助于高效巩固长期记忆。',
+            'Preview: Active recall with spaced repetition strengthens long-term retention.',
           )}
-        </div>
-        <div className="p-2.5 rounded-xl bg-surface border border-accent/50 flex items-start gap-2.5">
-          <span className="w-6 h-6 mt-0.5 rounded-md bg-accent text-accent-fg text-xs font-mono font-semibold inline-flex items-center justify-center flex-shrink-0">
-            A
-          </span>
-          <span className="quiz-text-option text-ink">
-            {bi(
-              '在记忆即将衰减前安排复测，以更低题量维持长期记忆保持率',
-              'Schedule reviews just before forgetting to maintain high long-term retention',
-            )}
-          </span>
-        </div>
-        <div className="quiz-text-explain text-ink-muted">
-          {bi(
-            '解析：每次成功回忆都会拉长下次复习间隔，从而减少无效重复并加深提取痕迹。',
-            'Note: Each successful recall extends the next interval, reducing redundant practice.',
-          )}
-        </div>
+        </span>
       </div>
     </div>
   );

@@ -7,7 +7,6 @@ import {
   Download,
   KeyRound,
   LogOut,
-  Palette,
   RefreshCw,
   RotateCcw,
   Shield,
@@ -29,7 +28,7 @@ import { useBi } from '@/i18n/useBi';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
-import { QuizFontSettingsBlock, ThemeSwatchGrid } from '@/components/ui/AppearanceControls';
+import { QuizFontSettingsBlock, ThemePaletteSettingRow } from '@/components/ui/AppearanceControls';
 import { Modal } from '@/components/ui/Modal';
 import { AccountSwitcherModal } from '@/components/layout/AccountSwitcherModal';
 
@@ -533,37 +532,34 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
         </div>
 
         <div className="divide-y divide-line">
-          <div className="py-4 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-sm font-medium text-ink">
-                <Palette className="w-4 h-4 text-ink-muted" />
-                <span>{bi('外观与主题配色', 'Appearance & Color Themes')}</span>
-              </div>
-              <div className="inline-flex p-1 rounded-xl bg-surface-muted border border-line">
-                {(
-                  [
-                    { k: 'light', label: bi('浅色纸感', 'Light') },
-                    { k: 'dark', label: bi('深邃夜间', 'Dark') },
-                    { k: 'system', label: bi('跟随系统', 'System') },
-                  ] as Array<{ k: ThemeMode; label: string }>
-                ).map((m) => (
-                  <button
-                    key={m.k}
-                    type="button"
-                    onClick={() => setTheme(m.k)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      theme === m.k
-                        ? 'bg-surface text-ink shadow-sm'
-                        : 'text-ink-muted hover:text-ink'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
+          <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-sm font-medium text-ink">{bi('明暗模式', 'Color Mode')}</div>
+            <div className="grid grid-cols-3 sm:inline-flex p-1 rounded-xl bg-surface-muted border border-line">
+              {(
+                [
+                  { k: 'light', label: bi('浅色', 'Light') },
+                  { k: 'dark', label: bi('深色', 'Dark') },
+                  { k: 'system', label: bi('跟随系统', 'System') },
+                ] as Array<{ k: ThemeMode; label: string }>
+              ).map((m) => (
+                <button
+                  key={m.k}
+                  type="button"
+                  onClick={() => setTheme(m.k)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    theme === m.k
+                      ? 'bg-surface text-ink font-semibold shadow-sm'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
             </div>
+          </div>
 
-            <ThemeSwatchGrid />
+          <div className="py-4">
+            <ThemePaletteSettingRow />
           </div>
 
           <div className="py-4">
@@ -572,7 +568,7 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
 
           <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="text-sm font-medium text-ink">{bi('界面语言', 'Language')}</div>
-            <div className="inline-flex p-1 rounded-xl bg-surface-muted border border-line">
+            <div className="grid grid-cols-2 sm:inline-flex p-1 rounded-xl bg-surface-muted border border-line">
               {(
                 [
                   { k: 'zh', label: '简体中文' },
@@ -583,9 +579,9 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
                   key={l.k}
                   type="button"
                   onClick={() => setLang(l.k)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                     lang === l.k
-                      ? 'bg-surface text-ink shadow-sm'
+                      ? 'bg-surface text-ink font-semibold shadow-sm'
                       : 'text-ink-muted hover:text-ink'
                   }`}
                 >
@@ -603,7 +599,7 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
               aria-checked={autoNextOnCorrect}
               data-testid="pref-auto-next"
               onClick={() => setAutoNextOnCorrect(!autoNextOnCorrect)}
-              className={`relative w-11 h-6 rounded-full transition-colors flex-shrink-0 ${
+              className={`relative w-11 h-6 rounded-full transition-colors flex-shrink-0 cursor-pointer ${
                 autoNextOnCorrect ? 'bg-accent' : 'bg-surface-muted border border-line'
               }`}
             >
@@ -617,35 +613,38 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
 
           <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="text-sm font-medium text-ink">{bi('每日刷题目标', 'Daily Question Goal')}</div>
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex p-1 rounded-xl bg-surface-muted border border-line">
+                {([0, 20, 50, 100] as const).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setDailyGoal(preset)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer tabular-nums ${
+                      dailyGoal === preset
+                        ? 'bg-surface text-ink font-semibold shadow-sm'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {preset === 0 ? bi('关', 'Off') : `${preset}`}
+                  </button>
+                ))}
+              </div>
               <input
                 type="number"
                 min={0}
                 max={5000}
                 value={dailyGoal}
+                aria-label={bi('自定义每日刷题目标', 'Custom daily goal')}
                 onChange={(e) => setDailyGoal(Number(e.target.value || 0))}
-                className="w-20 h-8 px-2.5 rounded-lg border border-line bg-canvas text-xs text-ink tabular-nums outline-none focus:border-accent"
+                className="w-16 h-9 px-2.5 rounded-xl border border-line bg-canvas text-xs text-center text-ink tabular-nums outline-none focus:border-accent"
               />
-              {([0, 20, 50, 100] as const).map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setDailyGoal(preset)}
-                  className={`px-2.5 h-8 rounded-lg border text-xs font-medium transition-colors ${
-                    dailyGoal === preset
-                      ? 'border-accent bg-accent-soft text-accent'
-                      : 'border-line bg-canvas text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  {preset === 0 ? bi('关', 'Off') : `${preset}`}
-                </button>
-              ))}
             </div>
           </div>
 
           <div className="pt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="text-sm font-medium text-ink">{bi('默认每次练习题数', 'Default Question Limit')}</div>
-            <div className="inline-flex p-1 rounded-xl bg-surface-muted border border-line">
+            <div className="grid grid-cols-4 sm:inline-flex p-1 rounded-xl bg-surface-muted border border-line">
               {(
                 [
                   { k: '10', label: '10' },
@@ -658,9 +657,9 @@ export const ProfileView: React.FC<{ data: LiveStudySnapshot; stats: StudyStats 
                   key={opt.k}
                   type="button"
                   onClick={() => setDefaultLimit(opt.k)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                     defaultLimit === opt.k
-                      ? 'bg-surface text-ink shadow-sm'
+                      ? 'bg-surface text-ink font-semibold shadow-sm'
                       : 'text-ink-muted hover:text-ink'
                   }`}
                 >
