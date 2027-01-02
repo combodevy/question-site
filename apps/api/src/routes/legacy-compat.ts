@@ -3,6 +3,7 @@ import {
     isSafeKey,
     normalizeQuestion,
     questionFingerprint,
+    sanitizeMediaListForStorage,
     type Question,
 } from '@qs/shared';
 import { MAX_JSON_BYTES, readJsonBody } from '../lib/crypto.js';
@@ -23,6 +24,10 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
     router.get('/load-question-set', async (c) => {
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
+
+        if (!checkRateLimit('load-set:' + authUser.id, 120, 60_000).ok) {
+            return c.json({ error: '读取题库过于频繁，请稍后再试' }, 429);
+        }
 
         const meta = rawDb
             .prepare('SELECT legacy_set_id, version FROM v2_user_sync_meta WHERE user_id = ?')
@@ -361,6 +366,7 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                                 qid = `${qid}::dup::${keptIds.size}`;
                             }
                             keptIds.add(qid);
+                            const safeMedia = sanitizeMediaListForStorage(n.media);
                             upsertQ.run(
                                 authUser.id,
                                 qid,
@@ -371,7 +377,7 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                                 JSON.stringify(n.o || []),
                                 n.a,
                                 n.d || '',
-                                n.media ? JSON.stringify(n.media) : null,
+                                safeMedia ? JSON.stringify(safeMedia) : null,
                                 n.psg ?? null,
                                 typeof n.selfCheck === 'boolean' ? (n.selfCheck ? 1 : 0) : null,
                                 typeof n._editedAt === 'number' ? n._editedAt : null,
@@ -448,6 +454,7 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                                               ? chap
                                               : n.chap;
 
+                                    const safeTrashMedia = sanitizeMediaListForStorage(n.media);
                                     upsertQ.run(
                                         authUser.id,
                                         tid,
@@ -458,7 +465,7 @@ export function createLegacyCompatRouter(): Hono<AppEnv> {
                                         JSON.stringify(n.o || []),
                                         n.a,
                                         n.d || '',
-                                        n.media ? JSON.stringify(n.media) : null,
+                                        safeTrashMedia ? JSON.stringify(safeTrashMedia) : null,
                                         n.psg ?? null,
                                         typeof n.selfCheck === 'boolean'
                                             ? n.selfCheck

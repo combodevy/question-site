@@ -9,8 +9,8 @@ export const FsrsRatingSchema = z.union([
 ]);
 
 export const LabHistoryEntrySchema = z.object({
-  rid: z.string().min(1),
-  id: z.string().min(1),
+  rid: z.string().min(1).max(200),
+  id: z.string().min(1).max(200),
   r: z.boolean(),
   t: z.number().finite().min(0).max(8.64e15),
   d: z.number().nonnegative().optional(),
@@ -52,40 +52,40 @@ export function parseLabSettings(raw: unknown): LabSettings {
 
 export const LabSyncMutationSchema = z.discriminatedUnion('op', [
   z.object({
-    opId: z.string().min(1),
+    opId: z.string().min(1).max(200),
     op: z.literal('lab_append_history'),
     entries: z.array(LabHistoryEntrySchema).max(2000),
     lastPracticeTime: z.number().finite().nullable().optional(),
   }),
   z.object({
-    opId: z.string().min(1),
+    opId: z.string().min(1).max(200),
     op: z.literal('lab_update_history'),
-    rid: z.string().min(1),
+    rid: z.string().min(1).max(200),
     r: z.boolean().optional(),
     conf: LabConfidenceSchema.optional(),
     rating: FsrsRatingSchema.optional(),
-    questionId: z.string().min(1).optional(),
+    questionId: z.string().min(1).max(200).optional(),
     answeredAt: z.number().finite().optional(),
-    dependsOnOpId: z.string().min(1).optional(),
+    dependsOnOpId: z.string().min(1).max(200).optional(),
   }),
   z.object({
-    opId: z.string().min(1),
+    opId: z.string().min(1).max(200),
     op: z.literal('lab_clear_history'),
   }),
   z.object({
-    opId: z.string().min(1),
+    opId: z.string().min(1).max(200),
     op: z.literal('lab_set_flag'),
-    questionId: z.string().min(1),
+    questionId: z.string().min(1).max(200),
     starred: z.boolean().optional(),
     mistakeHidden: z.boolean().optional(),
     updatedAt: z.number().finite().optional(),
   }),
   z.object({
-    opId: z.string().min(1),
+    opId: z.string().min(1).max(200),
     op: z.literal('lab_restore_hidden_mistakes'),
   }),
   z.object({
-    opId: z.string().min(1),
+    opId: z.string().min(1).max(200),
     op: z.literal('lab_update_settings'),
     settings: LabSettingsSchema,
   }),

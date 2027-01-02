@@ -25,7 +25,11 @@ export function createTestContext(overrides?: Partial<AppConfig>): {
         port: 8787,
         host: '127.0.0.1',
         adminUsernames: ['devy-admin', 'admin'],
-        allowedOrigins: ['https://quiz.devy.cc.cd', 'http://localhost:8788'],
+        allowedOrigins: [
+            'https://quiz.devy.cc.cd',
+            'https://quiz.combodevy.cv',
+            'http://localhost:8788',
+        ],
         isProduction: false,
         ...overrides,
     };

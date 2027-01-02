@@ -175,7 +175,15 @@ function base64ToUint8(b64: string): Uint8Array {
   return out;
 }
 
-function detectMimeFromBytes(bytes: Uint8Array, fallback = 'image/png'): string {
+const MAX_EXPORT_IMAGE_BYTES = 10 * 1024 * 1024;
+const EXPORT_FETCH_TIMEOUT_MS = 15_000;
+
+export const EXPORT_TOOLBAR_SCRIPT =
+  "(function(){var p=document.getElementById('printBtn');if(p)p.addEventListener('click',function(){window.print();});var c=document.getElementById('closeBtn');if(c)c.addEventListener('click',function(){window.close();});var t=document.getElementById('toggleAnsBtn');if(t)t.addEventListener('click',function(){document.body.classList.toggle('hide-ans');t.textContent=document.body.classList.contains('hide-ans')?'\\u663e\\u793a\\u7b54\\u6848\\u4e0e\\u89e3\\u6790':'\\u9690\\u85cf\\u7b54\\u6848\\uff08\\u81ea\\u6d4b\\u6a21\\u5f0f\\uff09';});})();";
+export const EXPORT_TOOLBAR_SCRIPT_CSP_HASH =
+  'sha256-BlBvc6gJq+CRVSYukOaBWbEwhbGyH2JSxB1QacmcFBg=';
+
+function detectValidRasterMime(bytes: Uint8Array): string | null {
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
     return 'image/png';
   }
@@ -198,7 +206,7 @@ function detectMimeFromBytes(bytes: Uint8Array, fallback = 'image/png'): string 
   ) {
     return 'image/webp';
   }
-  return fallback;
+  return null;
 }
 
 /**
@@ -332,21 +340,39 @@ export async function resolveExportMediaAssets(
 
         const dataMatch = src.match(/^data:(image\/(?:png|jpe?g|gif|webp));base64,([A-Za-z0-9+/=\r\n]+)$/i);
         if (dataMatch) {
-          mime = dataMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataMatch[1].toLowerCase();
           bytes = base64ToUint8(dataMatch[2].replace(/\s+/g, ''));
+          if (bytes.byteLength === 0 || bytes.byteLength > MAX_EXPORT_IMAGE_BYTES) {
+            throw new Error('Invalid image byte size');
+          }
+          const verifiedMime = detectValidRasterMime(bytes);
+          if (!verifiedMime) throw new Error('Invalid raster image signature');
+          mime = verifiedMime;
         } else {
-          const resp = await fetch(src, { credentials: 'same-origin' });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const buf = await resp.arrayBuffer();
-          bytes = new Uint8Array(buf);
-          if (bytes.byteLength === 0) throw new Error('Empty image response');
-          const headerMime = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-          const urlExtMatch = src.match(/\.([a-z0-9]+)(?:\?|#|$)/i);
-          const urlMime = urlExtMatch ? EXT_TO_MIME[urlExtMatch[1].toLowerCase()] : undefined;
-          mime = detectMimeFromBytes(
-            bytes,
-            MIME_TO_EXT[headerMime] ? headerMime : urlMime || 'image/png',
-          );
+          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = controller ? setTimeout(() => controller.abort(), EXPORT_FETCH_TIMEOUT_MS) : null;
+          try {
+            const resp = await fetch(src, {
+              credentials: 'same-origin',
+              ...(controller ? { signal: controller.signal } : {}),
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const cl = Number(resp.headers.get('content-length') || '0');
+            if (Number.isFinite(cl) && cl > MAX_EXPORT_IMAGE_BYTES) {
+              throw new Error('Image exceeds export size limit');
+            }
+            const buf = await resp.arrayBuffer();
+            bytes = new Uint8Array(buf);
+            if (bytes.byteLength === 0 || bytes.byteLength > MAX_EXPORT_IMAGE_BYTES) {
+              throw new Error('Invalid image response size');
+            }
+            const verifiedMime = detectValidRasterMime(bytes);
+            if (!verifiedMime) {
+              throw new Error('Remote resource is not a valid raster image');
+            }
+            mime = verifiedMime;
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
         }
 
         const normMime = mime === 'image/jpg' ? 'image/jpeg' : mime;
@@ -889,6 +915,7 @@ export function buildStandaloneHtmlDocument(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: https:; script-src '${EXPORT_TOOLBAR_SCRIPT_CSP_HASH}'; base-uri 'none'; form-action 'none'; object-src 'none'" />
 <title>${title}</title>
 <style>
   :root { --accent: ${accent}; }
@@ -933,13 +960,13 @@ export function buildStandaloneHtmlDocument(
 </head>
 <body>
   <div class="toolbar no-print">
-    <button type="button" onclick="window.print()">打印 / 另存为 PDF</button>
+    <button type="button" id="printBtn">打印 / 另存为 PDF</button>
     ${
       hasToggleableAnswers
-        ? `<button type="button" class="ghost" id="toggleAnsBtn" onclick="document.body.classList.toggle('hide-ans');this.textContent=document.body.classList.contains('hide-ans')?'显示答案与解析':'隐藏答案（自测模式）'">隐藏答案（自测模式）</button>`
+        ? `<button type="button" class="ghost" id="toggleAnsBtn">隐藏答案（自测模式）</button>`
         : ''
     }
-    ${!interactiveMode ? `<button type="button" class="ghost" onclick="window.close()">关闭</button>` : ''}
+    ${!interactiveMode ? `<button type="button" class="ghost" id="closeBtn">关闭</button>` : ''}
     <span class="info">共 ${questions.length} 题 | 生成于 ${dateStr}</span>
   </div>
   <main class="sheet">
@@ -949,6 +976,7 @@ export function buildStandaloneHtmlDocument(
     ${bodyParts.join('\n')}
     ${endSection}
   </main>
+  <script>${EXPORT_TOOLBAR_SCRIPT}</script>
 </body>
 </html>`;
 }
@@ -1446,8 +1474,12 @@ export async function buildDocxBlob(
   });
 }
 
-function csvCell(val: unknown): string {
-  const s = String(val ?? '');
+export function csvCell(val: unknown): string {
+  let s = String(val ?? '');
+  // Neutralize Excel / WPS CSV formula injection (=, +, -, @, leading tab/CR) while preserving plain numbers
+  if (/^[\t\r]*[=+\-@]/.test(s) && !/^[+-]?\d+(?:\.\d+)?$/.test(s.trim())) {
+    s = `'${s}`;
+  }
   if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
 }
@@ -1724,6 +1756,11 @@ export async function executeBankExport(
       const win = window.open('', '_blank');
       if (!win) {
         throw new Error('弹出窗口被浏览器拦截，请允许弹窗或改选 "离线网页 / Word" 导出');
+      }
+      try {
+        win.opener = null;
+      } catch {
+        // ignore read-only opener in strict test environments
       }
       win.document.open();
       win.document.write(html);

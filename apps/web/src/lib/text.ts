@@ -226,8 +226,7 @@ export function highlightSegments(text: string, query: string): TextSegment[] {
   return segs.length ? segs : [{ text, hit: false }];
 }
 
-const ALLOWED_TABLE_TAGS = new Set([
-  'TABLE',
+const ALLOWED_TABLE_CHILD_TAGS = new Set([
   'THEAD',
   'TBODY',
   'TFOOT',
@@ -238,15 +237,25 @@ const ALLOWED_TABLE_TAGS = new Set([
   'COLGROUP',
   'COL',
 ]);
+const MAX_TABLE_DEPTH = 16;
+const MAX_TABLE_NODES = 5000;
 
 export function sanitizeTableHTML(html: string): string {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const raw = String(html ?? '').slice(0, 100_000);
+  if (typeof DOMParser === 'undefined') {
+    return escapeHtml(raw).slice(0, 500);
+  }
+  const doc = new DOMParser().parseFromString(raw, 'text/html');
   const root = doc.body.querySelector('table');
-  if (!root) return escapeHtml(String(html)).slice(0, 500);
+  if (!root) return escapeHtml(raw).slice(0, 500);
 
-  const clean = (node: Node): string => {
+  let nodeBudget = MAX_TABLE_NODES;
+  const clean = (node: Node, depth: number): string => {
+    if (depth > MAX_TABLE_DEPTH || nodeBudget <= 0) return '';
     const out: string[] = [];
     for (const child of Array.from(node.childNodes)) {
+      if (nodeBudget <= 0) break;
+      nodeBudget -= 1;
       if (child.nodeType === 3) {
         out.push(escapeHtml(child.textContent));
         continue;
@@ -254,27 +263,30 @@ export function sanitizeTableHTML(html: string): string {
       if (child.nodeType !== 1) continue;
       const el = child as Element;
       const tag = el.tagName;
-      if (!ALLOWED_TABLE_TAGS.has(tag)) {
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'IFRAME' || tag === 'OBJECT' || tag === 'EMBED') {
+        continue;
+      }
+      if (!ALLOWED_TABLE_CHILD_TAGS.has(tag)) {
         out.push(escapeHtml(el.textContent));
         continue;
       }
       let attrs = '';
       if (tag === 'TD' || tag === 'TH') {
         const cs = el.getAttribute('colspan');
-        if (cs) attrs += ` colspan="${Math.max(1, parseInt(cs, 10) || 1)}"`;
+        if (cs) attrs += ` colspan="${Math.min(50, Math.max(1, parseInt(cs, 10) || 1))}"`;
         const rs = el.getAttribute('rowspan');
-        if (rs) attrs += ` rowspan="${Math.max(1, parseInt(rs, 10) || 1)}"`;
+        if (rs) attrs += ` rowspan="${Math.min(50, Math.max(1, parseInt(rs, 10) || 1))}"`;
       }
-      out.push(`<${tag.toLowerCase()}${attrs}>${clean(el)}</${tag.toLowerCase()}>`);
+      out.push(`<${tag.toLowerCase()}${attrs}>${clean(el, depth + 1)}</${tag.toLowerCase()}>`);
     }
     return out.join('');
   };
 
-  return `<table>${clean(root)}</table>`;
+  return `<table>${clean(root, 0)}</table>`;
 }
 
 export const SAFE_IMG_URL_RE =
-  /^(?:https:\/\/|\/media\/(?!.*(?:\.\.|\\))[\w\-./]+\.(?:png|jpe?g|gif|webp)$|data:image\/(?:png|jpe?g|gif|webp);base64,)/i;
+  /^(?:https:\/\/(?!(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|\[::ffff:127(?:\.\d{1,3}){3}\])(?::\d+)?(?:\/|$|\?|#))[^\s"'<>\\`]+$|\/media\/(?!.*(?:\.\.|\\))[\w\-./]+\.(?:png|jpe?g|gif|webp)$|data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$)/i;
 
 export function normalizeMediaKey(raw: string): string {
   const clean = String(raw ?? '').trim();

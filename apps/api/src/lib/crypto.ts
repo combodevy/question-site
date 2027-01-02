@@ -38,30 +38,46 @@ export function randomTokenHex(bytes = 32): string {
     return crypto.randomBytes(bytes).toString('hex');
 }
 
+const MAX_JWT_LENGTH = 4096;
+const VAULT_ENC_PREFIX = 'v1.';
+const PROTO_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export interface JwtPayload {
     sub: string;
     username: string;
     role?: string;
     tv?: number;
+    iat?: number;
+    jti?: string;
+    nbf?: number;
     exp?: number;
     [key: string]: unknown;
 }
 
 export function signJwt(payload: JwtPayload, secret: string): string {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const enriched: JwtPayload = {
+        iat: nowSec,
+        jti: randomTokenHex(16),
+        ...payload,
+    };
     const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' }), 'utf8').toString(
         'base64url'
     );
-    const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const body = Buffer.from(JSON.stringify(enriched), 'utf8').toString('base64url');
     const input = `${header}.${body}`;
     const sig = crypto.createHmac('sha256', secret).update(input, 'utf8').digest('base64url');
     return `${input}.${sig}`;
 }
 
 export function verifyJwt(token: string, secret: string): JwtPayload | null {
-    if (!token || !secret) return null;
+    if (!token || !secret || token.length > MAX_JWT_LENGTH) return null;
     const parts = token.split('.');
     if (parts.length !== 3) return null;
     const [headerB64, payloadB64, sigB64] = parts;
+    if (!headerB64 || !payloadB64 || !sigB64) return null;
+
+    // 1. Constant-time HMAC verification first
     const expectedSig = crypto
         .createHmac('sha256', secret)
         .update(`${headerB64}.${payloadB64}`, 'utf8')
@@ -70,19 +86,103 @@ export function verifyJwt(token: string, secret: string): JwtPayload | null {
     if (!timingSafeEqualStr(expectedSig, sigB64)) return null;
 
     try {
+        // 2. Strictly validate JOSE header algorithm & type
+        const header = JSON.parse(
+            Buffer.from(headerB64, 'base64url').toString('utf8')
+        ) as Record<string, unknown>;
+        if (!header || typeof header !== 'object' || header.alg !== 'HS256') {
+            return null;
+        }
+        if (header.typ !== undefined && header.typ !== 'JWT') {
+            return null;
+        }
+
+        // 3. Validate claims & mandatory finite exp
         const payload = JSON.parse(
             Buffer.from(payloadB64, 'base64url').toString('utf8')
         ) as JwtPayload;
-        if (!payload || typeof payload !== 'object' || typeof payload.sub !== 'string') {
+        if (!payload || typeof payload !== 'object' || typeof payload.sub !== 'string' || !payload.sub) {
             return null;
         }
-        if (typeof payload.exp === 'number' && payload.exp < Math.floor(Date.now() / 1000)) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp < nowSec) {
+            return null;
+        }
+        if (typeof payload.nbf === 'number' && (!Number.isFinite(payload.nbf) || payload.nbf > nowSec + 60)) {
             return null;
         }
         return payload;
     } catch {
         return null;
     }
+}
+
+function deriveVaultKey(secret: string): Buffer {
+    return crypto.createHmac('sha256', secret).update('qs-vault-cookie-aes256gcm-v1', 'utf8').digest();
+}
+
+/**
+ * Authenticates & encrypts the multi-account vault cookie payload with AES-256-GCM
+ * so raw refresh tokens are never exposed or tamperable in cookie storage.
+ */
+export function encryptVaultPayload(plaintextJson: string, secret: string): string {
+    const key = deriveVaultKey(secret);
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const encrypted = Buffer.concat([cipher.update(plaintextJson, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return `${VAULT_ENC_PREFIX}${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+}
+
+/**
+ * Decrypts AES-256-GCM vault cookies (v1.*) with seamless read fallback for legacy
+ * base64url JSON vault cookies so currently signed-in users never lose sessions.
+ */
+export function decryptVaultPayload(rawCookie: string, secret: string): string | null {
+    if (!rawCookie || rawCookie.length > 8192) return null;
+    if (rawCookie.startsWith(VAULT_ENC_PREFIX)) {
+        const rest = rawCookie.slice(VAULT_ENC_PREFIX.length);
+        const parts = rest.split('.');
+        if (parts.length !== 3) return null;
+        try {
+            const iv = Buffer.from(parts[0], 'base64url');
+            const tag = Buffer.from(parts[1], 'base64url');
+            const ciphertext = Buffer.from(parts[2], 'base64url');
+            if (iv.length !== 12 || tag.length !== 16) return null;
+            const key = deriveVaultKey(secret);
+            const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+            decipher.setAuthTag(tag);
+            const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+            return decrypted.toString('utf8');
+        } catch {
+            return null;
+        }
+    }
+    // Legacy unencrypted base64url fallback (auto-upgraded on next writeVault)
+    try {
+        return Buffer.from(rawCookie, 'base64url').toString('utf8');
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Scrubs sensitive credential patterns (JWTs, Bearer headers, Cookie headers, configured secrets)
+ * from operational log output before returning to Admin UI.
+ */
+export function redactSecretsFromText(input: string, extraSecrets: string[] = []): string {
+    let out = String(input ?? '');
+    if (!out) return out;
+    // Redact Bearer tokens & raw JWT strings
+    out = out.replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[REDACTED]');
+    out = out.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]');
+    out = out.replace(/((?:qs_refresh|qs_vault|authorization|cookie)\s*[=:]\s*)([^\s;,"']+)/gi, '$1[REDACTED]');
+    for (const sec of extraSecrets) {
+        if (sec && sec.length >= 8) {
+            out = out.split(sec).join('[REDACTED_SECRET]');
+        }
+    }
+    return out;
 }
 
 export async function readStreamWithLimit(
@@ -125,6 +225,13 @@ export async function readStreamWithLimit(
     return merged;
 }
 
+function safeJsonParse(text: string): unknown {
+    return JSON.parse(text, (key, value) => {
+        if (PROTO_POLLUTION_KEYS.has(key)) return undefined;
+        return value;
+    });
+}
+
 export async function readJsonBody<T = Record<string, unknown>>(
     request: Request,
     maxBytes = MAX_JSON_BYTES,
@@ -163,7 +270,7 @@ export async function readJsonBody<T = Record<string, unknown>>(
             return {} as T;
         }
 
-        const body = JSON.parse(text);
+        const body = safeJsonParse(text);
         if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
         return body as T;
     } catch {

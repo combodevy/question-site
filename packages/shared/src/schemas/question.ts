@@ -22,34 +22,143 @@ export function isSafeKey(k: unknown): k is string {
 export const QuestionTypeSchema = z.enum(['mcq', 'multi', 'tf', 'fill', 'qa']);
 export type QuestionType = z.infer<typeof QuestionTypeSchema>;
 
+const SAFE_HTTPS_URL_RE =
+    /^https:\/\/(?!(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|\[::ffff:127(?:\.\d{1,3}){3}\])(?::\d+)?(?:\/|$|\?|#))[^\s"'<>\\`]+$/i;
+const SAFE_LOCAL_MEDIA_RE =
+    /^\/media\/(?!.*(?:\.\.|\\))[\w\-./]+\.(?:png|jpe?g|gif|webp)$/i;
+const SAFE_RASTER_DATA_URL_RE =
+    /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+const SAFE_SVG_DATA_URL_RE = /^data:image\/svg\+xml(?:;[^,]*)?,/i;
+
+export function isServerSafeImageUrl(raw: unknown): raw is string {
+    if (typeof raw !== 'string') return false;
+    const s = raw.trim();
+    if (!s || s.length > 7_000_000) return false;
+    return (
+        SAFE_LOCAL_MEDIA_RE.test(s) ||
+        SAFE_RASTER_DATA_URL_RE.test(s) ||
+        (s.length <= 4096 && SAFE_HTTPS_URL_RE.test(s))
+    );
+}
+
+export function isClientSafeImageUrl(raw: unknown): raw is string {
+    if (isServerSafeImageUrl(raw)) return true;
+    if (typeof raw !== 'string') return false;
+    const s = raw.trim();
+    return s.length > 0 && s.length <= 700_000 && SAFE_SVG_DATA_URL_RE.test(s);
+}
+
+const ALLOWED_TABLE_TAG_NAMES = new Set([
+    'table',
+    'thead',
+    'tbody',
+    'tfoot',
+    'tr',
+    'th',
+    'td',
+    'caption',
+    'colgroup',
+    'col',
+]);
+
+/**
+ * Dependency-free HTML table sanitizer for backend storage boundaries (defense-in-depth
+ * alongside frontend DOMParser sanitization). Removes all scripts/styles/handlers/tags
+ * outside the safe table allowlist and bounds colspan/rowspan to 1..50.
+ */
+export function sanitizeMediaTableHtmlText(rawHtml: string): string {
+    let s = String(rawHtml ?? '').slice(0, 100_000);
+    // Strip executable/embedded blocks entirely including inner content
+    s = s.replace(
+        /<(script|style|iframe|object|embed|svg|math|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi,
+        ''
+    );
+    s = s.replace(/<!--[\s\S]*?-->/g, '');
+    // Rewrite every tag against strict allowlist and strip all attributes except bounded colspan/rowspan
+    s = s.replace(/<\/?([a-zA-Z][a-zA-Z0-9:-]*)\b([^>]*)>/g, (full, rawTag: string, rawAttrs: string) => {
+        const tag = rawTag.toLowerCase();
+        if (!ALLOWED_TABLE_TAG_NAMES.has(tag)) return '';
+        const isClosing = full.startsWith('</');
+        if (isClosing) return `</${tag}>`;
+        let attrs = '';
+        if (tag === 'td' || tag === 'th') {
+            const csMatch = rawAttrs.match(/\bcolspan\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i);
+            if (csMatch) {
+                const n = Math.min(50, Math.max(1, parseInt(csMatch[1] || csMatch[2] || csMatch[3] || '1', 10) || 1));
+                attrs += ` colspan="${n}"`;
+            }
+            const rsMatch = rawAttrs.match(/\browspan\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i);
+            if (rsMatch) {
+                const n = Math.min(50, Math.max(1, parseInt(rsMatch[1] || rsMatch[2] || rsMatch[3] || '1', 10) || 1));
+                attrs += ` rowspan="${n}"`;
+            }
+        }
+        return `<${tag}${attrs}>`;
+    });
+    return s.trim();
+}
+
+export function sanitizeMediaListForStorage(media: MediaItem[] | undefined): MediaItem[] | undefined {
+    if (!Array.isArray(media) || media.length === 0) return undefined;
+    const out: MediaItem[] = [];
+    for (const item of media.slice(0, 50)) {
+        if (!item || typeof item !== 'object') continue;
+        if (item.type === 'table') {
+            const cleanHtml = sanitizeMediaTableHtmlText(item.html);
+            if (!cleanHtml || !/<table[\s>]/i.test(cleanHtml)) continue;
+            out.push({
+                type: 'table',
+                key: String(item.key || '').slice(0, 100),
+                html: cleanHtml,
+                ...(typeof item.caption === 'string' && item.caption
+                    ? { caption: item.caption.slice(0, 500) }
+                    : {}),
+            });
+        } else if (isServerSafeImageUrl(item.src)) {
+            out.push({
+                type: 'img',
+                key: String(item.key || '').slice(0, 100),
+                src: item.src.trim(),
+                ...(typeof item.alt === 'string' && item.alt
+                    ? { alt: item.alt.slice(0, 500) }
+                    : {}),
+            });
+        }
+    }
+    return out.length > 0 ? out : undefined;
+}
+
 export const MediaImgSchema = z.object({
     type: z.literal('img').optional().default('img'),
-    key: z.string(),
-    src: z.string(),
-    alt: z.string().optional(),
+    key: z.string().max(100),
+    src: z
+        .string()
+        .max(7_000_000)
+        .refine((v) => isClientSafeImageUrl(v), '图片地址格式不安全或不受支持'),
+    alt: z.string().max(500).optional(),
 });
 
 export const MediaTableSchema = z.object({
     type: z.literal('table'),
-    key: z.string(),
-    html: z.string(),
-    caption: z.string().optional(),
+    key: z.string().max(100),
+    html: z.string().max(100_000),
+    caption: z.string().max(500).optional(),
 });
 
 export const MediaItemSchema = z.union([MediaImgSchema, MediaTableSchema]);
 export type MediaItem = z.infer<typeof MediaItemSchema>;
 
 export const QuestionSchema = z.object({
-    id: z.string().min(1),
+    id: z.string().min(1).max(200),
     type: QuestionTypeSchema,
     q: z.string().max(20000),
-    o: z.array(z.string()).default([]),
+    o: z.array(z.string().max(10000)).max(26).default([]),
     a: z.string().max(20000),
     sub: z.string().min(1).max(200),
     chap: z.string().min(1).max(200),
-    d: z.string().default(''),
-    media: z.array(MediaItemSchema).optional(),
-    psg: z.string().optional(),
+    d: z.string().max(30000).default(''),
+    media: z.array(MediaItemSchema).max(50).optional(),
+    psg: z.string().max(60000).optional(),
     _editedAt: z.number().finite().optional(),
     selfCheck: z.boolean().optional(),
 });

@@ -22,8 +22,11 @@ export function createApp({ db, config }: { db: Database.Database; config: AppCo
         c.set('rawDb', db);
         c.set('db', drizzleDb);
         await next();
-        const duration = (performance.now() - start).toFixed(1);
-        c.header('X-Response-Time', `${duration}ms`);
+        // Suppress timing precision on auth endpoints to eliminate remote timing side-channels
+        if (!c.req.path.startsWith('/api/auth/')) {
+            const duration = (performance.now() - start).toFixed(1);
+            c.header('X-Response-Time', `${duration}ms`);
+        }
     });
 
     app.use('*', securityAndCorsMiddleware());

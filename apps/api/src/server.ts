@@ -43,7 +43,7 @@ if (migrationReport.migratedUsers > 0) {
 
 const app = createApp({ db, config });
 
-serve(
+const httpServer = serve(
     {
         fetch: app.fetch,
         port: config.port,
@@ -56,15 +56,40 @@ serve(
     }
 );
 
+// Harden Node HTTP server against slowloris / header flood / hanging connections
+if ('headersTimeout' in httpServer) {
+    httpServer.headersTimeout = 15_000;
+}
+if ('requestTimeout' in httpServer) {
+    httpServer.requestTimeout = 60_000;
+}
+if ('keepAliveTimeout' in httpServer) {
+    httpServer.keepAliveTimeout = 65_000;
+}
+if ('maxHeadersCount' in httpServer) {
+    httpServer.maxHeadersCount = 64;
+}
+
+let shuttingDown = false;
 function shutdown(signal: string) {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`[Server] Received ${signal}, closing server and database...`);
+    const closeDbAndExit = () => {
+        try {
+            db.close();
+            console.log('[Server] Database closed cleanly.');
+        } catch (err) {
+            console.error('[Server] Error closing database:', (err as Error).message);
+        }
+        process.exit(0);
+    };
     try {
-        db.close();
-        console.log('[Server] Database closed cleanly.');
-    } catch (err) {
-        console.error('[Server] Error closing database:', (err as Error).message);
+        httpServer.close(() => closeDbAndExit());
+        setTimeout(() => closeDbAndExit(), 3000).unref();
+    } catch {
+        closeDbAndExit();
     }
-    process.exit(0);
 }
 
 process.on('SIGINT', () => shutdown('SIGINT'));

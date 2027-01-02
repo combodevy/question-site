@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS v2_refresh_tokens (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     token_hash TEXT UNIQUE NOT NULL,
+    family_id TEXT,
     user_agent TEXT,
     ip TEXT,
     expires_at INTEGER NOT NULL,
@@ -243,6 +244,17 @@ export function ensureV2Schema(rawDb: Database.Database): void {
     if (!cols.some((c) => c.name === 'ui_prefs_json')) {
         rawDb.exec("ALTER TABLE users ADD COLUMN ui_prefs_json TEXT NOT NULL DEFAULT '{}'");
     }
+
+    // 兼容既有的 v2_refresh_tokens 表（无损补 family_id 列用于刷新令牌重放家族吊销）
+    const rtCols = rawDb.prepare('PRAGMA table_info(v2_refresh_tokens)').all() as Array<{
+        name: string;
+    }>;
+    if (!rtCols.some((c) => c.name === 'family_id')) {
+        rawDb.exec('ALTER TABLE v2_refresh_tokens ADD COLUMN family_id TEXT');
+    }
+    rawDb.exec(
+        'CREATE INDEX IF NOT EXISTS idx_v2_refresh_tokens_family ON v2_refresh_tokens(user_id, family_id)'
+    );
 }
 
 interface LegacySetRow {

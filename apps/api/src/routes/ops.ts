@@ -4,8 +4,9 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { Hono, type Context } from 'hono';
-import { readJsonBody } from '../lib/crypto.js';
+import { readJsonBody, redactSecretsFromText } from '../lib/crypto.js';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
+import { checkRateLimit, clientIp } from '../middleware/rate-limit.js';
 import type { AppEnv } from '../types.js';
 
 const execFileAsync = promisify(execFile);
@@ -26,7 +27,7 @@ async function safeExecFile(
     }
 }
 
-async function collectSystemMetrics(dbPath: string) {
+async function collectSystemMetrics(dbPath: string, secretsToRedact: string[]) {
     const cpus = os.cpus();
     const loadavg = os.loadavg();
     const totalMem = os.totalmem();
@@ -141,8 +142,8 @@ async function collectSystemMetrics(dbPath: string) {
         },
         backups,
         logs: {
-            journal: journalLogs,
-            nginx: nginxLogs,
+            journal: redactSecretsFromText(journalLogs, secretsToRedact),
+            nginx: redactSecretsFromText(nginxLogs, secretsToRedact),
         },
     };
 }
@@ -157,12 +158,16 @@ export function createOpsRouter(): Hono<AppEnv> {
 
     const handleMetrics = async (c: Context<AppEnv>) => {
         const config = c.get('config');
+        const authUser = c.get('authUser');
+        if (!checkRateLimit(`ops-metrics:${authUser.id}`, 60, 60_000).ok) {
+            return c.json({ error: '监控刷新过于频繁，请稍后再试' }, 429);
+        }
         const now = Date.now();
         if (cachedMetrics && now - lastMetricsTime < METRICS_TTL_MS) {
             return c.json({ ok: true, metrics: cachedMetrics, cached: true }, 200);
         }
         if (!inflightMetrics) {
-            inflightMetrics = collectSystemMetrics(config.dbPath).finally(() => {
+            inflightMetrics = collectSystemMetrics(config.dbPath, [config.jwtSecret]).finally(() => {
                 inflightMetrics = null;
             });
         }
@@ -176,6 +181,14 @@ export function createOpsRouter(): Hono<AppEnv> {
     router.get('/metrics', handleMetrics);
 
     router.post('/action', async (c) => {
+        const config = c.get('config');
+        const rawDb = c.get('rawDb');
+        const authUser = c.get('authUser');
+
+        if (!checkRateLimit(`ops-action:${authUser.id}`, 6, 5 * 60_000).ok) {
+            return c.json({ error: '运维操作过于频繁，请 5 分钟后再试' }, 429);
+        }
+
         const body = await readJsonBody<{ action?: unknown }>(c.req.raw, MAX_ACTION_BODY_BYTES);
         if (!body) {
             return c.json({ error: '无效的 JSON 请求体或体积超限' }, 400);
@@ -185,22 +198,52 @@ export function createOpsRouter(): Hono<AppEnv> {
         cachedMetrics = null;
         lastMetricsTime = 0;
 
+        const ip = clientIp(c.req.raw, { trustCfProxy: config.trustCfProxy });
+        const ua = (c.req.header('user-agent') || 'unknown').slice(0, 200);
+
         if (action === 'backup') {
             try {
                 const { stdout } = await execFileAsync('/opt/question-site/manage.sh', ['backup'], {
                     encoding: 'utf8',
                     timeout: 15000,
                 });
-                return c.json({ ok: true, message: '备份执行成功', output: String(stdout ?? '').trim() }, 200);
-            } catch (err) {
+                try {
+                    rawDb
+                        .prepare('INSERT INTO sync_logs (user_id, delta, status, error) VALUES (?, ?, ?, NULL)')
+                        .run(
+                            authUser.id,
+                            JSON.stringify({ adminAction: 'ops-backup', actor: authUser.username, ip, ua }),
+                            'admin:ops-backup'
+                        );
+                } catch {
+                    // ignore audit error
+                }
                 return c.json(
-                    { error: '备份执行失败: ' + String((err as Error)?.message || err) },
-                    500
+                    {
+                        ok: true,
+                        message: '备份执行成功',
+                        output: redactSecretsFromText(String(stdout ?? '').trim(), [config.jwtSecret]),
+                    },
+                    200
                 );
+            } catch (err) {
+                console.error('[Ops] backup failed:', err);
+                return c.json({ error: '备份执行失败，请查看服务端日志' }, 500);
             }
         }
 
         if (action === 'restart-api') {
+            try {
+                rawDb
+                    .prepare('INSERT INTO sync_logs (user_id, delta, status, error) VALUES (?, ?, ?, NULL)')
+                    .run(
+                        authUser.id,
+                        JSON.stringify({ adminAction: 'ops-restart-api', actor: authUser.username, ip, ua }),
+                        'admin:ops-restart-api'
+                    );
+            } catch {
+                // ignore audit error
+            }
             // 先返回 200 让 Nginx/前端收到确认，再延迟 200ms 脱离当前进程发起重启
             setTimeout(() => {
                 try {
@@ -219,7 +262,7 @@ export function createOpsRouter(): Hono<AppEnv> {
             return c.json({ ok: true, message: 'API 服务已触发重启' }, 200);
         }
 
-        return c.json({ error: `Unknown action: ${action}` }, 400);
+        return c.json({ error: '不支持的运维操作' }, 400);
     });
 
     return router;

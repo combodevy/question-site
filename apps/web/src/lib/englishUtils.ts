@@ -96,7 +96,14 @@ export function readPaperHighlights(
     const raw = JSON.parse(
       localStorage.getItem(scopedPaperKey(ENG_HIGHLIGHTS_PREFIX, paperId, userId)) || '{}',
     );
-    if (raw && typeof raw === 'object') return raw as Record<string, PassageHighlight[]>;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const clean: Record<string, PassageHighlight[]> = Object.create(null);
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        if (Array.isArray(v)) clean[k] = v as PassageHighlight[];
+      }
+      return clean;
+    }
   } catch {
     // ignore
   }
@@ -407,7 +414,8 @@ async function fetchDictionaryEntry(word: string): Promise<{
     if (!first) return null;
     const phonetic =
       first.phonetic || first.phonetics?.find((p) => p.text)?.text || undefined;
-    const audioUrl = first.phonetics?.find((p) => p.audio && p.audio.startsWith('http'))?.audio;
+    const rawAudio = first.phonetics?.find((p) => p.audio && /^https:\/\//i.test(p.audio))?.audio;
+    const audioUrl = rawAudio && !/[\s"'<>]/.test(rawAudio) ? rawAudio : undefined;
     const meanings: WordLookupResult['meanings'] = [];
     for (const m of first.meanings || []) {
       const def = m.definitions?.[0];
@@ -512,7 +520,7 @@ export async function lookupEnglishWord(rawWord: string): Promise<WordLookupResu
 
 export function speakEnglishWord(word: string, audioUrl?: string): void {
   if (typeof window === 'undefined' || !word) return;
-  if (audioUrl) {
+  if (audioUrl && /^https:\/\/[^\s"'<>]+$/i.test(audioUrl)) {
     try {
       const audio = new Audio(audioUrl);
       void audio.play().catch(() => speakViaWebSpeech(word));

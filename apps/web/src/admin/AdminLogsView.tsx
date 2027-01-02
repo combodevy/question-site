@@ -7,7 +7,15 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 
-type LogFilter = 'all' | 'success' | 'conflict' | 'client-error';
+type LogFilter = 'all' | 'success' | 'conflict' | 'client-error' | 'security';
+
+function isSecurityAuditStatus(status: string): boolean {
+  return (
+    status === 'security-alert' ||
+    status.startsWith('admin:') ||
+    status.startsWith('auth-')
+  );
+}
 
 export const AdminLogsView: React.FC = () => {
   const pushToast = useUiStore((s) => s.pushToast);
@@ -19,6 +27,7 @@ export const AdminLogsView: React.FC = () => {
         'success',
         'conflict',
         'client-error',
+        'security',
       ]) as LogFilter,
   );
   const [query, setQuery] = useState('');
@@ -61,11 +70,12 @@ export const AdminLogsView: React.FC = () => {
   }, [load]);
 
   const counts = useMemo(() => {
-    const c = { all: logs.length, success: 0, conflict: 0, 'client-error': 0 };
+    const c = { all: logs.length, success: 0, conflict: 0, 'client-error': 0, security: 0 };
     for (const l of logs) {
       if (l.status === 'success') c.success += 1;
       else if (l.status === 'conflict') c.conflict += 1;
       else if (l.status === 'client-error') c['client-error'] += 1;
+      if (isSecurityAuditStatus(l.status)) c.security += 1;
     }
     return c;
   }, [logs]);
@@ -73,7 +83,11 @@ export const AdminLogsView: React.FC = () => {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return logs.filter((l) => {
-      if (filter !== 'all' && l.status !== filter) return false;
+      if (filter === 'security') {
+        if (!isSecurityAuditStatus(l.status)) return false;
+      } else if (filter !== 'all' && l.status !== filter) {
+        return false;
+      }
       if (q) {
         const hay = `${l.username} ${l.status} ${l.error || ''} ${l.delta ? JSON.stringify(l.delta) : ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -124,6 +138,7 @@ export const AdminLogsView: React.FC = () => {
           {(
             [
               { k: 'all', label: '全部', count: counts.all },
+              { k: 'security', label: '安全与管理', count: counts.security },
               { k: 'success', label: '同步成功', count: counts.success },
               { k: 'conflict', label: '版本冲突', count: counts.conflict },
               { k: 'client-error', label: '客户端异常', count: counts['client-error'] },
@@ -176,7 +191,13 @@ export const AdminLogsView: React.FC = () => {
             const hasPayload = Boolean(l.delta);
             const isOpen = expandedIds.has(l.id);
             const tone =
-              l.status === 'success' ? 'success' : l.status === 'conflict' ? 'warning' : 'danger';
+              l.status === 'success'
+                ? 'success'
+                : l.status === 'conflict'
+                  ? 'warning'
+                  : l.status.startsWith('admin:') || l.status.startsWith('auth-')
+                    ? 'accent'
+                    : 'danger';
             return (
               <div key={l.id} className="p-3.5 sm:p-4 text-xs hover:bg-surface-muted/35 transition-colors space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">

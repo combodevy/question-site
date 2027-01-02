@@ -7,36 +7,25 @@ import http from 'node:http';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execSync, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 
 const PORT = 8789;
 const HOST = '127.0.0.1';
-const WRANGLER_JSON = '/opt/question-site/app/worker/wrangler.json';
 const MAX_ACTION_BODY_BYTES = 64 * 1024;
 const DEFAULT_CORS_ORIGINS = [
     'https://quiz.devy.cc.cd',
+    'https://quiz.combodevy.cv',
     'http://localhost:8788',
     'http://127.0.0.1:8788'
 ];
 
-// 读取配置与 JWT 密钥（优先读取环境变量，绝不硬编码回退密钥）
+// 读取配置与 JWT 密钥（仅读取环境变量，绝不硬编码回退密钥或从静态配置文件读取密钥）
 function loadConfig() {
-    let fileVars = {};
-    try {
-        if (fs.existsSync(WRANGLER_JSON)) {
-            const raw = fs.readFileSync(WRANGLER_JSON, 'utf8');
-            const json = JSON.parse(raw);
-            if (json && json.vars && typeof json.vars === 'object') {
-                fileVars = json.vars;
-            }
-        }
-    } catch (e) {}
-
-    const secret = String(process.env.JWT_SECRET || fileVars.JWT_SECRET || '').trim();
-    const adminsRaw = String(process.env.ADMIN_USERNAMES || fileVars.ADMIN_USERNAMES || 'devy-admin,admin');
+    const secret = String(process.env.JWT_SECRET || '').trim();
+    const adminsRaw = String(process.env.ADMIN_USERNAMES || 'devy-admin,admin');
     const admins = adminsRaw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-    const corsRaw = String(process.env.CORS_ORIGINS || process.env.CORS_ORIGIN || fileVars.CORS_ORIGINS || '');
+    const corsRaw = String(process.env.CORS_ORIGINS || process.env.CORS_ORIGIN || '');
     const configuredOrigins = corsRaw.split(',').map(s => s.trim()).filter(Boolean);
     const allowedOrigins = [...new Set([...DEFAULT_CORS_ORIGINS, ...configuredOrigins])];
 
@@ -44,14 +33,14 @@ function loadConfig() {
 }
 
 const startupCfg = loadConfig();
-if (!startupCfg.secret || startupCfg.secret.length < 16) {
-    console.error('[Ops] FATAL: JWT_SECRET environment variable is missing or shorter than 16 characters.');
+if (!startupCfg.secret || startupCfg.secret.length < 32) {
+    console.error('[Ops] FATAL: JWT_SECRET environment variable is missing or shorter than 32 characters.');
     process.exit(1);
 }
 
-// 纯原生 JWT 验签（常量时间比对 + 小写用户名白名单）
+// 纯原生 JWT 验签（常量时间比对 + 严格 HS256 头部校验 + 强制 exp + 小写用户名白名单）
 function verifyJwt(token, secret, admins) {
-    if (!token || !secret) return null;
+    if (!token || !secret || token.length > 4096) return null;
     const parts = token.split('.');
     if (parts.length !== 3) return null;
     const [headerB64, payloadB64, sigB64] = parts;
@@ -64,8 +53,12 @@ function verifyJwt(token, secret, admins) {
         return null;
     }
     try {
+        const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+        if (!header || header.alg !== 'HS256') return null;
         const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-        if (payload.exp && payload.exp * 1000 < Date.now()) return null;
+        if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp * 1000 < Date.now()) {
+            return null;
+        }
         const username = String(payload.username || payload.sub || '').trim().toLowerCase();
         if (!username || !admins.includes(username)) return null;
         return payload;
@@ -74,9 +67,9 @@ function verifyJwt(token, secret, admins) {
     }
 }
 
-function safeExec(cmd, fallback = '') {
+function safeExecFile(cmd, args, fallback = '') {
     try {
-        return execSync(cmd, { encoding: 'utf8', timeout: 5000 }).trim();
+        return execFileSync(cmd, args, { encoding: 'utf8', timeout: 5000 }).trim();
     } catch (e) {
         return fallback;
     }
@@ -92,7 +85,8 @@ function getSystemMetrics() {
     // 磁盘统计
     let disk = { total: '0G', used: '0G', avail: '0G', percent: '0%' };
     try {
-        const dfOut = safeExec("df -h / | tail -n 1");
+        const dfLines = safeExecFile('df', ['-h', '/']).split('\n');
+        const dfOut = dfLines[dfLines.length - 1] || '';
         const parts = dfOut.split(/\s+/);
         if (parts.length >= 5) {
             disk = { total: parts[1], used: parts[2], avail: parts[3], percent: parts[4] };
@@ -100,8 +94,8 @@ function getSystemMetrics() {
     } catch (e) {}
 
     // 目录大小统计
-    const dataSize = safeExec("du -sh /opt/question-site/data 2>/dev/null | cut -f1", "0M");
-    const backupSize = safeExec("du -sh /opt/question-site/backups 2>/dev/null | cut -f1", "0M");
+    const dataSize = safeExecFile('du', ['-sh', '/opt/question-site/data'], '0M').split(/\s+/)[0] || '0M';
+    const backupSize = safeExecFile('du', ['-sh', '/opt/question-site/backups'], '0M').split(/\s+/)[0] || '0M';
     
     // D1/SQLite 数据库文件尺寸（优先读取规范化的 /opt/question-site/data/app.db）
     let d1DbSize = "2.7M";
@@ -116,12 +110,14 @@ function getSystemMetrics() {
     } catch (e) {}
 
     // 服务状态
-    const apiStatus = safeExec("systemctl is-active question-site-api", "inactive");
-    const nginxStatus = safeExec("systemctl is-active nginx", "inactive");
+    const apiStatus = safeExecFile('systemctl', ['is-active', 'question-site-api'], 'inactive');
+    const nginxStatus = safeExecFile('systemctl', ['is-active', 'nginx'], 'inactive');
 
     // 端口监听
-    const openPortsRaw = safeExec("ss -tln | grep -E ':(80|443|8080|8787|8789)\\b' | awk '{print $4}'");
-    const openPorts = openPortsRaw.split('\n').map(s => s.trim()).filter(Boolean);
+    const openPorts = safeExecFile('ss', ['-tln'])
+        .split('\n')
+        .map(line => line.trim().split(/\s+/)[3] || '')
+        .filter(addr => /:(80|443|8080|8787|8789)$/.test(addr));
 
     // 备份列表（限制最多统计前 6 个近期备份目录尺寸，防止过多 du -sh 造成磁盘 I/O 阻塞）
     let backups = [];
@@ -148,10 +144,10 @@ function getSystemMetrics() {
     } catch (e) {}
 
     // 系统日志（API journalctl 最近 40 行）
-    const journalLogs = safeExec("journalctl -u question-site-api -n 40 --no-pager", "暂无日志");
+    const journalLogs = safeExecFile('journalctl', ['-u', 'question-site-api', '-n', '40', '--no-pager'], '暂无日志');
 
     // Nginx 访问日志（最近 30 行）
-    const nginxLogs = safeExec("tail -n 30 /var/log/nginx/quiz.access.log 2>/dev/null", "暂无日志");
+    const nginxLogs = safeExecFile('tail', ['-n', '30', '/var/log/nginx/quiz.access.log'], '暂无日志');
 
     return {
         timestamp: new Date().toISOString(),

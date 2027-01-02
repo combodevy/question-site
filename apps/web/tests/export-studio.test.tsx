@@ -102,7 +102,7 @@ describe('Multi-format & media-preserving bank export engine', () => {
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url.includes('/media/u/u1/enzyme_curve.png')) {
-          return new Response(new Blob([pngBytes as BlobPart], { type: 'image/png' }), {
+          return new Response(pngBytes.slice().buffer, {
             status: 200,
             headers: { 'Content-Type': 'image/png' },
           });
@@ -397,7 +397,7 @@ describe('Collapsible Settings rows & Export Studio UI', () => {
       'fetch',
       vi.fn(
         async () =>
-          new Response(new Blob([pngBytes as BlobPart], { type: 'image/png' }), {
+          new Response(pngBytes.slice().buffer, {
             status: 200,
             headers: { 'Content-Type': 'image/png' },
           }),

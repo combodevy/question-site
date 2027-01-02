@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import {
     AdminCreateUserSchema,
     AdminResetPasswordSchema,
@@ -7,6 +7,7 @@ import {
     countDueQuestions,
     normalizeQuestion,
     questionFingerprint,
+    sanitizeMediaListForStorage,
     type Question,
     validateStrictQuestion,
 } from '@qs/shared';
@@ -23,12 +24,42 @@ import {
     type V2QuestionRow,
 } from '../lib/v2-helpers.js';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
+import { checkRateLimit, clientIp } from '../middleware/rate-limit.js';
 import { removeUserMediaBucket } from './media.js';
 import type { AppEnv } from '../types.js';
 
+function recordAdminAudit(
+    c: Context<AppEnv>,
+    action: string,
+    details: Record<string, unknown>
+): void {
+    try {
+        const rawDb = c.get('rawDb');
+        const config = c.get('config');
+        const authUser = c.get('authUser');
+        const ip = clientIp(c.req.raw, { trustCfProxy: config.trustCfProxy });
+        const ua = (c.req.header('user-agent') || 'unknown').slice(0, 200);
+        rawDb
+            .prepare('INSERT INTO sync_logs (user_id, delta, status, error) VALUES (?, ?, ?, NULL)')
+            .run(
+                authUser.id,
+                JSON.stringify({ adminAction: action, actor: authUser.username, ...details, ip, ua }),
+                `admin:${action}`
+            );
+    } catch {
+        // non-fatal audit logging failure
+    }
+}
+
 export function createAdminRouter(): Hono<AppEnv> {
     const router = new Hono<AppEnv>();
-    router.use('*', requireAuth, requireAdmin);
+    router.use('*', requireAuth, requireAdmin, async (c, next) => {
+        const authUser = c.get('authUser');
+        if (!checkRateLimit(`admin:${authUser.id}`, 180, 60_000).ok) {
+            return c.json({ error: '管理接口请求过于频繁，请稍后再试' }, 429);
+        }
+        await next();
+    });
 
     // 0. OVERVIEW STATS
     router.get('/overview-stats', (c) => {
@@ -391,13 +422,19 @@ export function createAdminRouter(): Hono<AppEnv> {
     // 1.2 EXPORT FULL USER DATA (Classic + English + Science Lab)
     router.get('/user-export', (c) => {
         const rawDb = c.get('rawDb');
+        const authUser = c.get('authUser');
+        if (!checkRateLimit(`admin-export:${authUser.id}`, 20, 60_000).ok) {
+            return c.json({ error: '用户数据导出过于频繁，请稍后再试' }, 429);
+        }
         const targetUid = c.req.query('userId');
         if (!targetUid) return c.json({ error: 'Missing userId' }, 400);
 
         const user = rawDb
             .prepare('SELECT id, username, created_at FROM users WHERE id = ?')
-            .get(targetUid);
+            .get(targetUid) as { id: string; username: string; created_at: string } | undefined;
         if (!user) return c.json({ error: 'User not found' }, 404);
+
+        recordAdminAudit(c, 'user-export', { targetUserId: targetUid, targetUsername: user.username });
 
         const meta = rawDb
             .prepare('SELECT * FROM v2_user_sync_meta WHERE user_id = ?')
@@ -519,6 +556,8 @@ export function createAdminRouter(): Hono<AppEnv> {
             throw err;
         }
 
+        recordAdminAudit(c, 'create-user', { createdUserId: newUserId, username: queryName });
+
         return c.json(
             {
                 ok: true,
@@ -578,6 +617,8 @@ export function createAdminRouter(): Hono<AppEnv> {
             removeUserMediaBucket(config.mediaDir, uid);
         }
 
+        recordAdminAudit(c, 'delete-users', { deletedCount: deletedIds.length, deletedIds });
+
         return c.json({ ok: true, deletedCount: deletedIds.length }, 200);
     });
 
@@ -623,6 +664,8 @@ export function createAdminRouter(): Hono<AppEnv> {
                 )
                 .run(now, targetUid);
         })();
+
+        recordAdminAudit(c, 'reset-password', { targetUserId: targetUid });
 
         return c.json({ ok: true }, 200);
     });
@@ -787,6 +830,7 @@ export function createAdminRouter(): Hono<AppEnv> {
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, NULL, NULL, NULL, NULL, 0, 0, ?, ?)`
                     );
                     for (const q of toInsert) {
+                        const safeMedia = sanitizeMediaListForStorage(q.media);
                         insertStmt.run(
                             uid,
                             q.id,
@@ -797,7 +841,7 @@ export function createAdminRouter(): Hono<AppEnv> {
                             JSON.stringify(q.o || []),
                             q.a,
                             q.d || '',
-                            q.media ? JSON.stringify(q.media) : null,
+                            safeMedia ? JSON.stringify(safeMedia) : null,
                             q.psg ?? null,
                             typeof q.selfCheck === 'boolean' ? (q.selfCheck ? 1 : 0) : null,
                             typeof q._editedAt === 'number' ? q._editedAt : null,
@@ -819,6 +863,15 @@ export function createAdminRouter(): Hono<AppEnv> {
                 failCount += 1;
             }
         }
+
+        recordAdminAudit(c, 'push-broadcast', {
+            target,
+            bankName: safeName,
+            questionCount: template.length,
+            totalUsers: targetUserIds.length,
+            success: successCount,
+            failed: failCount,
+        });
 
         return c.json(
             {
@@ -1137,8 +1190,9 @@ export function createAdminRouter(): Hono<AppEnv> {
             const keptIds = new Set<string>();
             for (const q of validatedQuestions) {
                 keptIds.add(q.id);
+                const safeMedia = sanitizeMediaListForStorage(q.media);
                 const nextOptionsJson = JSON.stringify(q.o || []);
-                const nextMediaJson = q.media ? JSON.stringify(q.media) : null;
+                const nextMediaJson = safeMedia ? JSON.stringify(safeMedia) : null;
                 const nextPsg = q.psg ?? null;
                 const nextSelfCheck =
                     typeof q.selfCheck === 'boolean' ? (q.selfCheck ? 1 : 0) : null;
@@ -1222,6 +1276,15 @@ export function createAdminRouter(): Hono<AppEnv> {
                 txOutcome.status
             );
         }
+
+        recordAdminAudit(c, 'update-bank', {
+            targetUserId: targetUid,
+            setId: Number(setId),
+            bankName: trimmedName,
+            questionCount: validatedQuestions.length,
+            explicitDeleteCount: deleteIdSet.size,
+            version: txOutcome.version,
+        });
 
         return c.json({ ok: true, version: txOutcome.version, syncSeq: txOutcome.syncSeq }, 200);
     });

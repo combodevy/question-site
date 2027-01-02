@@ -10,30 +10,7 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230F766E' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z'/%3E%3C/svg%3E"
     />
-    <script>
-      (function () {
-        try {
-          var pref = localStorage.getItem('qs_theme');
-          var darkLegacy = localStorage.getItem('dark');
-          var isDark =
-            pref === 'dark' ||
-            (pref !== 'light' &&
-              (darkLegacy === '1' ||
-                (darkLegacy !== '0' &&
-                  window.matchMedia &&
-                  window.matchMedia('(prefers-color-scheme: dark)').matches)));
-          if (isDark) document.documentElement.classList.add('dark');
-          var pal = localStorage.getItem('qs_palette');
-          if (pal && /^(default|indigo|ocean|forest|parchment|amber|rose|violet|terracotta|graphite)$/.test(pal)) {
-            document.documentElement.setAttribute('data-palette', pal);
-          }
-          var qf = localStorage.getItem('qs_quiz_font');
-          if (qf && /^(sm|base|md|lg|xl)$/.test(qf)) {
-            document.documentElement.setAttribute('data-quiz-font', qf);
-          }
-        } catch (e) {}
-      })();
-    </script>
+    <script src="/theme-boot.js"></script>
   </head>
   <body class="bg-canvas text-ink antialiased selection:bg-accent-soft selection:text-accent">
     <div id="root"></div>

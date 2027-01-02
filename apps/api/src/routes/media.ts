@@ -74,6 +74,92 @@ export function detectImageFormat(bytes: Uint8Array): DetectedImageFormat | null
     return null;
 }
 
+const MAX_IMAGE_DIM_PX = 16384;
+const MAX_IMAGE_TOTAL_PIXELS = 40_000_000;
+
+/**
+ * Inspects binary image headers (PNG IHDR, GIF LSD, JPEG SOF, WebP VP8/VP8L/VP8X)
+ * to block pixel-flood / decompression-bomb images (e.g. 65535x65535 10KB bombs).
+ * Returns null if valid or header dimensions are omitted (minimal test fixtures).
+ */
+export function validateImageDimensions(
+    bytes: Uint8Array,
+    fmt: DetectedImageFormat
+): string | null {
+    let width: number | null = null;
+    let height: number | null = null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+    if (fmt.ext === 'png' && bytes.byteLength >= 24) {
+        // Check IHDR chunk signature at bytes 12..15
+        if (
+            bytes[12] === 0x49 &&
+            bytes[13] === 0x48 &&
+            bytes[14] === 0x44 &&
+            bytes[15] === 0x52
+        ) {
+            width = view.getUint32(16, false);
+            height = view.getUint32(20, false);
+        }
+    } else if (fmt.ext === 'gif' && bytes.byteLength >= 10) {
+        width = view.getUint16(6, true);
+        height = view.getUint16(8, true);
+    } else if (fmt.ext === 'jpg' && bytes.byteLength >= 12) {
+        let offset = 2;
+        while (offset + 8 < bytes.byteLength) {
+            if (bytes[offset] !== 0xff) {
+                offset += 1;
+                continue;
+            }
+            const marker = bytes[offset + 1];
+            offset += 2;
+            if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+            if (offset + 2 > bytes.byteLength) break;
+            const segLen = (bytes[offset] << 8) | bytes[offset + 1];
+            if (segLen < 2 || offset + segLen > bytes.byteLength) break;
+            if (
+                (marker >= 0xc0 && marker <= 0xc3) ||
+                (marker >= 0xc5 && marker <= 0xc7) ||
+                (marker >= 0xc9 && marker <= 0xcb) ||
+                (marker >= 0xcd && marker <= 0xcf)
+            ) {
+                if (offset + 7 <= bytes.byteLength) {
+                    height = (bytes[offset + 3] << 8) | bytes[offset + 4];
+                    width = (bytes[offset + 5] << 8) | bytes[offset + 6];
+                }
+                break;
+            }
+            offset += segLen;
+        }
+    } else if (fmt.ext === 'webp' && bytes.byteLength >= 30) {
+        const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+        if (chunk === 'VP8X') {
+            width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+            height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+        } else if (chunk === 'VP8 ') {
+            width = view.getUint16(26, true) & 0x3fff;
+            height = view.getUint16(28, true) & 0x3fff;
+        } else if (chunk === 'VP8L' && bytes.byteLength >= 25) {
+            const bits = view.getUint32(21, true);
+            width = (bits & 0x3fff) + 1;
+            height = ((bits >> 14) & 0x3fff) + 1;
+        }
+    }
+
+    if (width !== null && height !== null) {
+        if (
+            width <= 0 ||
+            height <= 0 ||
+            width > MAX_IMAGE_DIM_PX ||
+            height > MAX_IMAGE_DIM_PX ||
+            width * height > MAX_IMAGE_TOTAL_PIXELS
+        ) {
+            return `图片分辨率超出安全限制（${width}x${height}，最大 ${MAX_IMAGE_DIM_PX}px 且总像素不超过 4000 万）`;
+        }
+    }
+    return null;
+}
+
 const EXT_TO_MIME: Record<string, string> = {
     '.png': 'image/png',
     '.jpg': 'image/jpeg',
@@ -196,6 +282,11 @@ export function createMediaRouter(): Hono<AppEnv> {
             );
         }
 
+        const dimErr = validateImageDimensions(bytes, fmt);
+        if (dimErr) {
+            return c.json({ error: dimErr }, 400);
+        }
+
         const bucket = computeUserMediaBucket(authUser.id);
         const contentHash = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 32);
         const filename = `${contentHash}.${fmt.ext}`;
@@ -310,6 +401,9 @@ export function createMediaStaticFallbackRouter(): Hono<AppEnv> {
                 headers: {
                     'Content-Type': EXT_TO_MIME[ext] || 'application/octet-stream',
                     'Cache-Control': 'public, max-age=31536000, immutable',
+                    'Content-Disposition': 'inline',
+                    'Content-Security-Policy': "default-src 'none'; sandbox",
+                    'Cross-Origin-Resource-Policy': 'same-origin',
                     'X-Content-Type-Options': 'nosniff',
                 },
             });

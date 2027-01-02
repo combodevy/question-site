@@ -298,7 +298,31 @@ const SVG_FORBIDDEN_TAGS = new Set([
   'base',
   'handler',
   'listener',
+  'a',
+  'image',
+  'feimage',
+  'animate',
+  'animatetransform',
+  'animatemotion',
+  'set',
+  'discard',
+  'mpath',
 ]);
+const MAX_SVG_ELEMENTS = 2000;
+const MAX_SVG_DEPTH = 32;
+const MAX_SVG_USE_ELEMENTS = 20;
+
+function sanitizeSvgCssText(rawCss: string): string {
+  // Strip CSS backslash escapes, @import, legacy script expressions, and external url(...)
+  return rawCss
+    .replace(/\\[0-9a-fA-F]{1,6}\s?/g, '')
+    .replace(/@import[^;]*;?/gi, '')
+    .replace(/expression\s*\([^)]*\)/gi, '')
+    .replace(/behavior\s*:[^;"]*;?/gi, '')
+    .replace(/-moz-binding\s*:[^;"]*;?/gi, '')
+    .replace(/javascript\s*:/gi, '')
+    .replace(/url\s*\(\s*(['"]?)(?!#[\w-]+)\s*[^)]*\1\s*\)/gi, 'none');
+}
 
 function parseSvgNumericAttr(raw: string | null): number | null {
   if (!raw) return null;
@@ -310,13 +334,16 @@ function parseSvgNumericAttr(raw: string | null): number | null {
 
 /**
  * Strictly sanitizes an SVG markup string before client-side rasterization to PNG.
- * Removes scripts, event handlers, foreignObject, and any external URLs (SSRF/XSS guard).
+ * Removes scripts, SMIL animations, external image/use refs, event handlers, XXE/DOCTYPE,
+ * foreignObject, and any external URLs (SSRF/XSS/DoS guard).
  */
 export function sanitizeSvgForRaster(
   rawSvg: string,
 ): { svg: string; width: number; height: number } | null {
   const src = String(rawSvg ?? '').trim();
   if (!src || src.length > 512 * 1024 || !/<svg[\s>]/i.test(src)) return null;
+  // Block XML entity expansion (Billion Laughs), external DTDs, and xml-stylesheet PIs
+  if (/<!(?:DOCTYPE|ENTITY)\b|<\?xml-stylesheet\b/i.test(src)) return null;
   if (typeof DOMParser === 'undefined') return null;
 
   let doc: Document;
@@ -338,46 +365,68 @@ export function sanitizeSvgForRaster(
         continue;
       }
       if (name === 'href' || name === 'xlink:href' || name.endsWith(':href')) {
-        if (!val.startsWith('#')) {
+        if (!/^#[\w-]+$/.test(val)) {
           el.removeAttribute(attr.name);
         }
         continue;
       }
-      if (
-        name === 'style' &&
-        /(?:url\s*\(|@import|expression\s*\(|javascript\s*:)/i.test(val)
-      ) {
-        el.removeAttribute(attr.name);
+      if (name === 'style') {
+        const cleanedStyle = sanitizeSvgCssText(val);
+        if (cleanedStyle !== val) {
+          if (cleanedStyle.trim()) el.setAttribute(attr.name, cleanedStyle);
+          else el.removeAttribute(attr.name);
+        }
         continue;
       }
-      if (/(?:javascript\s*:|data\s*:)/i.test(val)) {
+      if (
+        /(?:javascript\s*:|vbscript\s*:|data\s*:|expression\s*\()/i.test(val) ||
+        /url\s*\(\s*(['"]?)(?!#[\w-]+)/i.test(val)
+      ) {
         el.removeAttribute(attr.name);
       }
     }
   };
 
-  const walk = (el: Element) => {
+  let elementCount = 0;
+  let useCount = 0;
+  let exceededLimits = false;
+
+  const walk = (el: Element, depth: number, insideDefs: boolean) => {
+    if (exceededLimits) return;
+    if (depth > MAX_SVG_DEPTH) {
+      el.remove();
+      return;
+    }
     for (const child of Array.from(el.children)) {
+      elementCount += 1;
+      if (elementCount > MAX_SVG_ELEMENTS) {
+        exceededLimits = true;
+        return;
+      }
       const tag = child.tagName.toLowerCase();
       if (SVG_FORBIDDEN_TAGS.has(tag)) {
         child.remove();
         continue;
       }
+      if (tag === 'use') {
+        useCount += 1;
+        // Block nested <use> inside <defs> (Billion Laughs SVG amplification) and cap total <use>
+        if (insideDefs || useCount > MAX_SVG_USE_ELEMENTS) {
+          child.remove();
+          continue;
+        }
+      }
       if (tag === 'style') {
-        const css = (child.textContent || '')
-          .replace(/@import[^;]*;?/gi, '')
-          .replace(/url\s*\([^)]*\)/gi, 'none')
-          .replace(/expression\s*\([^)]*\)/gi, '')
-          .replace(/javascript\s*:/gi, '');
-        child.textContent = css;
+        child.textContent = sanitizeSvgCssText(child.textContent || '');
       }
       sanitizeElementAttrs(child);
-      walk(child);
+      walk(child, depth + 1, insideDefs || tag === 'defs');
     }
   };
 
   sanitizeElementAttrs(root);
-  walk(root);
+  walk(root, 0, false);
+  if (exceededLimits) return null;
 
   let width = parseSvgNumericAttr(root.getAttribute('width'));
   let height = parseSvgNumericAttr(root.getAttribute('height'));

@@ -1704,10 +1704,28 @@ async function extractHtmlBankContent(
   };
 }
 
+const MAX_ZIP_FILE_BYTES = 100 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 1000;
 const MAX_ZIP_UNCOMPRESSED_BYTES = 120 * 1024 * 1024;
+const MAX_ZIP_TEXT_ENTRY_BYTES = 25 * 1024 * 1024;
 const MAX_ZIP_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_ZIP_SVG_BYTES = 512 * 1024;
+const MAX_DOCX_IMAGES = 300;
+const MAX_DOCX_SINGLE_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_PDF_PAGES = 500;
+
+export function isSafeZipEntryPath(rawPath: string): boolean {
+  if (!rawPath || rawPath.includes('\0') || /^[a-zA-Z]:/.test(rawPath)) return false;
+  const norm = rawPath.replace(/\\/g, '/');
+  const parts = norm.split('/');
+  return !parts.some((seg) => seg === '..');
+}
+
+function getZipEntryDeclaredSize(entry: unknown): number {
+  const rec = entry as { _data?: { uncompressedSize?: number } };
+  const sz = rec?._data?.uncompressedSize;
+  return typeof sz === 'number' && Number.isFinite(sz) && sz >= 0 ? sz : 0;
+}
 
 function registerZipImageLookup(
   map: Record<string, string>,
@@ -1757,12 +1775,18 @@ function readFileAsText(blob: Blob): Promise<string> {
 }
 
 async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
+  if (file.size > MAX_ZIP_FILE_BYTES) {
+    throw new Error('ZIP 文件体积超过 100MB 安全上限');
+  }
   const JSZipMod = await import('jszip');
   const JSZip = (JSZipMod.default || JSZipMod) as typeof JSZipMod.default;
   const zip = await JSZip.loadAsync(await readFileAsArrayBuffer(file));
 
   const allEntries = Object.values(zip.files).filter((entry) => {
     if (entry.dir) return false;
+    const rawEntryName =
+      (entry as unknown as { unsafeOriginalName?: string }).unsafeOriginalName || entry.name;
+    if (!isSafeZipEntryPath(rawEntryName) || !isSafeZipEntryPath(entry.name)) return false;
     const p = entry.name.replace(/\\/g, '/');
     if (p.startsWith('__MACOSX/') || p.includes('/__MACOSX/')) return false;
     const base = p.split('/').pop() || '';
@@ -1775,6 +1799,29 @@ async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
   }
 
   let totalBytes = 0;
+  const readBoundedBytes = async (
+    entry: (typeof allEntries)[number],
+    singleLimit: number,
+  ): Promise<Uint8Array> => {
+    const declared = getZipEntryDeclaredSize(entry);
+    if (declared > singleLimit || totalBytes + declared > MAX_ZIP_UNCOMPRESSED_BYTES) {
+      throw new Error('ZIP 解压后体积超过安全上限');
+    }
+    const bytes = await entry.async('uint8array');
+    if (bytes.byteLength > singleLimit) {
+      throw new Error('ZIP 内单个文件体积超过安全上限');
+    }
+    totalBytes += bytes.byteLength;
+    if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+      throw new Error('ZIP 解压后体积超过 120MB 安全上限');
+    }
+    return bytes;
+  };
+  const readBoundedText = async (entry: (typeof allEntries)[number]): Promise<string> => {
+    const bytes = await readBoundedBytes(entry, MAX_ZIP_TEXT_ENTRY_BYTES);
+    return new TextDecoder('utf-8').decode(bytes);
+  };
+
   const zipMediaByName: Record<string, string> = {};
   const zipPendingBlobs = new Map<string, Blob>();
   let skippedImages = 0;
@@ -1788,6 +1835,15 @@ async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
     const low = entry.name.toLowerCase();
     const imgMime = mimeFromImageFilename(low);
     if (imgMime) {
+      const declared = getZipEntryDeclaredSize(entry);
+      const maxForImg = imgMime === 'image/svg+xml' ? MAX_ZIP_SVG_BYTES : MAX_ZIP_IMAGE_BYTES;
+      if (declared > maxForImg) {
+        skippedImages += 1;
+        continue;
+      }
+      if (totalBytes + declared > MAX_ZIP_UNCOMPRESSED_BYTES) {
+        throw new Error('ZIP 解压后体积超过 120MB 安全上限');
+      }
       const bytes = await entry.async('uint8array');
       totalBytes += bytes.byteLength;
       if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
@@ -1841,7 +1897,7 @@ async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
     });
 
     if (chosen.length === 1) {
-      const text = await chosen[0].async('string');
+      const text = await readBoundedText(chosen[0]);
       return {
         kind: 'json',
         text,
@@ -1855,7 +1911,7 @@ async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
     // Multiple JSON files inside ZIP: merge all into a unified flat list
     const mergedList: unknown[] = [];
     for (const entry of chosen) {
-      const text = await entry.async('string');
+      const text = await readBoundedText(entry);
       const loose = parseLooseJson(text);
       if (loose.data && typeof loose.data === 'object') {
         const subSan = sanitizeImportedBank(loose.data, '导入题目', '未分类', {
@@ -1877,7 +1933,7 @@ async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
 
   // Priority 2: Word (.docx) inside ZIP
   if (docxEntries.length > 0) {
-    const bytes = await docxEntries[0].async('uint8array');
+    const bytes = await readBoundedBytes(docxEntries[0], MAX_ZIP_TEXT_ENTRY_BYTES);
     const docxFile = new File(
       [bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer],
       docxEntries[0].name.split('/').pop() || 'bank.docx',
@@ -1888,7 +1944,7 @@ async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
 
   // Priority 3: Self-contained HTML inside ZIP
   if (htmlEntries.length > 0) {
-    const html = await htmlEntries[0].async('string');
+    const html = await readBoundedText(htmlEntries[0]);
     return extractHtmlBankContent(html, zipMediaByName, zipPendingBlobs);
   }
 
@@ -1897,7 +1953,7 @@ async function extractZipBankFile(file: File): Promise<ExtractedFileResult> {
     textEntries.sort((a, b) => a.name.localeCompare(b.name));
     const parts: string[] = [];
     for (const entry of textEntries) {
-      parts.push(await entry.async('string'));
+      parts.push(await readBoundedText(entry));
     }
     return {
       kind: 'text',
@@ -1935,6 +1991,10 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
         { arrayBuffer },
         {
           convertImage: mammoth.images.imgElement(async (image) => {
+            if (images.length >= MAX_DOCX_IMAGES) {
+              skippedImages += 1;
+              return { src: '' };
+            }
             const rawMime = String(image.contentType || '').toLowerCase();
             const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
             const reader = image as unknown as {
@@ -1947,7 +2007,7 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
                 : typeof reader.read === 'function'
                   ? await reader.read('base64')
                   : '';
-            if (!b64) {
+            if (!b64 || b64.length > Math.ceil((MAX_DOCX_SINGLE_IMAGE_BYTES * 4) / 3)) {
               skippedImages += 1;
               return { src: '' };
             }
@@ -2003,7 +2063,8 @@ export async function extractTextFromFile(file: File): Promise<ExtractedFileResu
     const bytes = new Uint8Array(await readFileAsArrayBuffer(file));
     const doc = await pdfjs.getDocument({ data: bytes }).promise;
     const pages: string[] = [];
-    for (let i = 1; i <= doc.numPages; i++) {
+    const maxPages = Math.min(doc.numPages, MAX_PDF_PAGES);
+    for (let i = 1; i <= maxPages; i++) {
       const page = await doc.getPage(i);
       const content = await page.getTextContent();
       const lines: string[] = [];
@@ -2127,6 +2188,11 @@ export function openPrintableSheet(
 ): boolean {
   const win = window.open('', '_blank');
   if (!win) return false;
+  try {
+    win.opener = null;
+  } catch {
+    // ignore read-only opener
+  }
 
   const grouped: Record<string, Record<string, Question[]>> = {};
   for (const q of questions) {
@@ -2218,10 +2284,13 @@ export function openPrintableSheet(
   }
 
   const title = escapeHtml(opts.title || '题库打印卷');
+  const printScript =
+    "(function(){var p=document.getElementById('printBtn');if(p)p.addEventListener('click',function(){window.print();});var c=document.getElementById('closeBtn');if(c)c.addEventListener('click',function(){window.close();});var t=document.getElementById('toggleAnsBtn');if(t)t.addEventListener('click',function(){document.body.classList.toggle('hide-ans');t.textContent=document.body.classList.contains('hide-ans')?'\\u663e\\u793a\\u7b54\\u6848\\u4e0e\\u89e3\\u6790':'\\u9690\\u85cf\\u7b54\\u6848\\uff08\\u81ea\\u6d4b\\u6a21\\u5f0f\\uff09';});})();";
   const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: https:; script-src 'sha256-BlBvc6gJq+CRVSYukOaBWbEwhbGyH2JSxB1QacmcFBg='; base-uri 'none'; form-action 'none'; object-src 'none'" />
 <title>${title}</title>
 <style>
   @page { size: A4; margin: 16mm 14mm; }
@@ -2248,8 +2317,8 @@ export function openPrintableSheet(
 </head>
 <body>
   <div class="bar no-print">
-    <button onclick="window.print()">打印 / 另存为 PDF</button>
-    <button class="ghost" onclick="window.close()">关闭</button>
+    <button type="button" id="printBtn">打印 / 另存为 PDF</button>
+    <button type="button" class="ghost" id="closeBtn">关闭</button>
     <span style="font-size:12px;color:#64646e">共 ${n} 道题</span>
   </div>
   <div class="sheet">
@@ -2257,6 +2326,7 @@ export function openPrintableSheet(
     <div class="meta">共 ${n} 题 | 生成于 ${new Date().toISOString().slice(0, 10)}</div>
     ${parts.join('\n')}
   </div>
+  <script>${printScript}</script>
 </body>
 </html>`;
 

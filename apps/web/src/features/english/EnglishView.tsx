@@ -2114,7 +2114,7 @@ export const EnglishView: React.FC<{
                     <a
                       href={`https://dict.youdao.com/result?word=${encodeURIComponent(wordLookup.word)}&lang=en`}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="inline-flex items-center gap-0.5 text-accent hover:underline font-medium"
                     >
                       {bi('有道', 'Youdao')}
@@ -2123,7 +2123,7 @@ export const EnglishView: React.FC<{
                     <a
                       href={`https://www.collinsdictionary.com/dictionary/english/${encodeURIComponent(wordLookup.word)}`}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="inline-flex items-center gap-0.5 text-ink-muted hover:text-ink hover:underline"
                     >
                       Collins
@@ -2132,7 +2132,7 @@ export const EnglishView: React.FC<{
                     <a
                       href={`https://dictionary.cambridge.org/dictionary/english-chinese-simplified/${encodeURIComponent(wordLookup.word)}`}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="hidden sm:inline-flex items-center gap-0.5 text-ink-muted hover:text-ink hover:underline"
                     >
                       {bi('剑桥', 'Cambridge')}

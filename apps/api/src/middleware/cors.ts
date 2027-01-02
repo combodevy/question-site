@@ -27,12 +27,26 @@ export function isOriginAllowed(origin: string, config: AppConfig): boolean {
     return false;
 }
 
+const STATE_CHANGING_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
+
+function isSensitiveApiPath(pathname: string): boolean {
+    return (
+        pathname.startsWith('/api/auth/') ||
+        pathname.startsWith('/api/admin/') ||
+        pathname.startsWith('/api/sync/') ||
+        pathname.startsWith('/api/lab/') ||
+        pathname === '/api/user-backups' ||
+        pathname === '/api/sync-logs'
+    );
+}
+
 export function securityAndCorsMiddleware(): MiddlewareHandler<AppEnv> {
     return async (c, next) => {
         const config = c.get('config');
-        const requestOrigin = c.req.header('origin') || '';
+        const requestOrigin = (c.req.header('origin') || '').trim();
+        const originAllowed = isOriginAllowed(requestOrigin, config);
 
-        c.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        c.header('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
         c.header(
             'Access-Control-Allow-Headers',
             'Content-Type, Content-Encoding, Authorization, If-None-Match'
@@ -43,8 +57,19 @@ export function securityAndCorsMiddleware(): MiddlewareHandler<AppEnv> {
         c.header('X-Content-Type-Options', 'nosniff');
         c.header('Referrer-Policy', 'no-referrer');
         c.header('X-Frame-Options', 'DENY');
+        c.header('X-Permitted-Cross-Domain-Policies', 'none');
+        c.header('Cross-Origin-Opener-Policy', 'same-origin');
+        c.header(
+            'Permissions-Policy',
+            'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
+        );
 
-        if (isOriginAllowed(requestOrigin, config)) {
+        if (isSensitiveApiPath(c.req.path)) {
+            c.header('Cache-Control', 'no-store, private');
+            c.header('Pragma', 'no-cache');
+        }
+
+        if (originAllowed) {
             c.header('Access-Control-Allow-Origin', requestOrigin);
             c.header('Access-Control-Allow-Credentials', 'true');
         } else if (!requestOrigin) {
@@ -53,6 +78,19 @@ export function securityAndCorsMiddleware(): MiddlewareHandler<AppEnv> {
 
         if (c.req.method === 'OPTIONS') {
             return c.body(null, 204);
+        }
+
+        // Active Cross-Origin / Cross-Site CSRF Defense for all state-changing endpoints:
+        // Blocks untrusted Origin headers (including compromised sibling subdomains) and
+        // unwhitelisted cross-site browser fetches before hitting auth/sync/admin handlers.
+        if (STATE_CHANGING_METHODS.has(c.req.method)) {
+            if (requestOrigin && !originAllowed) {
+                return c.json({ error: 'Forbidden: Untrusted Origin' }, 403);
+            }
+            const fetchSite = (c.req.header('sec-fetch-site') || '').trim().toLowerCase();
+            if (fetchSite === 'cross-site' && !originAllowed) {
+                return c.json({ error: 'Forbidden: Cross-site request blocked' }, 403);
+            }
         }
 
         await next();

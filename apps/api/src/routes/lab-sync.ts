@@ -389,6 +389,10 @@ export function createLabSyncRouter(): Hono<AppEnv> {
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
 
+        if (!checkRateLimit('lab-sync-pull:' + authUser.id, 240, 60 * 1000).ok) {
+            return c.json({ error: '拉取精练同步过于频繁，请稍后再试' }, 429);
+        }
+
         const cursorRaw = parseInt(c.req.query('cursor') || '0', 10);
         const cursor = Number.isFinite(cursorRaw) && cursorRaw > 0 ? cursorRaw : 0;
 

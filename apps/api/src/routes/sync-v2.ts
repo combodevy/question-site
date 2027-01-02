@@ -3,6 +3,7 @@ import {
     SyncPushRequestSchema,
     isSafeKey,
     normalizeQuestion,
+    sanitizeMediaListForStorage,
 } from '@qs/shared';
 import { MAX_JSON_BYTES, readJsonBody } from '../lib/crypto.js';
 import {
@@ -131,6 +132,7 @@ export function createSyncV2Router(): Hono<AppEnv> {
                         results.push({ opId: m.opId, op: m.op, status: 'invalid' });
                         continue;
                     }
+                    const safeMedia = sanitizeMediaListForStorage(norm.media);
 
                     const nextQVersion = existing ? existing.version + 1 : 1;
                     rawDb
@@ -172,7 +174,7 @@ export function createSyncV2Router(): Hono<AppEnv> {
                             JSON.stringify(norm.o || []),
                             norm.a,
                             norm.d || '',
-                            norm.media ? JSON.stringify(norm.media) : null,
+                            safeMedia ? JSON.stringify(safeMedia) : null,
                             norm.psg ?? null,
                             typeof norm.selfCheck === 'boolean' ? (norm.selfCheck ? 1 : 0) : null,
                             typeof norm._editedAt === 'number' ? norm._editedAt : now,
@@ -639,6 +641,10 @@ export function createSyncV2Router(): Hono<AppEnv> {
     router.get('/pull', async (c) => {
         const rawDb = c.get('rawDb');
         const authUser = c.get('authUser');
+
+        if (!checkRateLimit('sync-pull:' + authUser.id, 240, 60 * 1000).ok) {
+            return c.json({ error: '拉取同步过于频繁，请稍后再试' }, 429);
+        }
 
         const cursorRaw = parseInt(c.req.query('cursor') || '0', 10);
         const cursor = Number.isFinite(cursorRaw) && cursorRaw > 0 ? cursorRaw : 0;

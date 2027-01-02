@@ -99,6 +99,7 @@ export const v2RefreshTokens = sqliteTable(
             .notNull()
             .references(() => users.id, { onDelete: 'cascade' }),
         tokenHash: text('token_hash').notNull().unique(),
+        familyId: text('family_id'),
         userAgent: text('user_agent'),
         ip: text('ip'),
         expiresAt: integer('expires_at').notNull(),
@@ -107,6 +108,7 @@ export const v2RefreshTokens = sqliteTable(
     },
     (table) => ({
         userIdx: index('idx_v2_refresh_tokens_user').on(table.userId),
+        familyIdx: index('idx_v2_refresh_tokens_family').on(table.userId, table.familyId),
     })
 );
 

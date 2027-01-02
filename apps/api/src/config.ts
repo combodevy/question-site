@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 const DEFAULT_ORIGINS = [
     'https://quiz.devy.cc.cd',
+    'https://quiz.combodevy.cv',
     'https://question-site-front.pages.dev',
     'https://question-site-mirror.pages.dev',
     'https://question-site-mirror2.pages.dev',
@@ -9,9 +10,19 @@ const DEFAULT_ORIGINS = [
     'http://127.0.0.1:8788',
 ];
 
+const WEAK_SECRETS = new Set([
+    'change-me',
+    'changeme',
+    'secret',
+    'default',
+    'password',
+    'question-site-secret',
+    'jwt-secret-placeholder',
+]);
+
 const EnvSchema = z.object({
     JWT_SECRET: z
-        .string({ required_error: 'JWT_SECRET is required' })
+        .string()
         .trim()
         .min(16, 'JWT_SECRET must be at least 16 characters'),
     DB_PATH: z.string().trim().min(1).default('/opt/question-site/data/app.db'),
@@ -44,6 +55,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         throw new Error(`Invalid server configuration: ${msg}`);
     }
     const v = parsed.data;
+    const isProduction = v.NODE_ENV === 'production';
+    if (isProduction) {
+        if (v.JWT_SECRET.length < 32) {
+            throw new Error(
+                'Invalid server configuration: JWT_SECRET must be at least 32 characters in production'
+            );
+        }
+        if (WEAK_SECRETS.has(v.JWT_SECRET.toLowerCase())) {
+            throw new Error(
+                'Invalid server configuration: JWT_SECRET cannot be a default or placeholder value'
+            );
+        }
+    }
     const adminUsernames = v.ADMIN_USERNAMES.split(',')
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean);
@@ -63,7 +87,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         host: v.HOST,
         adminUsernames: adminUsernames.length > 0 ? adminUsernames : ['admin'],
         allowedOrigins: [...new Set([...DEFAULT_ORIGINS, ...extraOrigins])],
-        isProduction: v.NODE_ENV === 'production',
+        isProduction,
         trustCfProxy: v.TRUST_CF_PROXY === '1' || v.TRUST_CF_PROXY?.toLowerCase() === 'true',
     };
 }
