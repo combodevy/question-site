@@ -7,17 +7,17 @@ import {
   FileText,
   FlaskConical,
   Globe,
-  LayoutDashboard,
+  Home,
   Library,
   Moon,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
+  Play,
   Shield,
-  SlidersHorizontal,
   Sun,
   Target,
-  UserCircle2,
+  User,
 } from 'lucide-react';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useSyncStore } from '@/store/useSyncStore';
@@ -34,6 +34,7 @@ import { BackToTop } from '@/components/ui/BackToTop';
 import { RollingNumber } from '@/components/ui/RollingNumber';
 import { AppearanceModal } from '@/components/ui/AppearanceControls';
 import { AccountSwitcherModal } from '@/components/layout/AccountSwitcherModal';
+import { MobileDock, type MobileDockItem } from '@/components/layout/MobileDock';
 
 export type NavTab = 'dashboard' | 'setup' | 'library' | 'analytics' | 'english' | 'profile';
 
@@ -144,7 +145,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
       key: 'dashboard',
       label: bi('概览', 'Overview'),
       shortLabel: bi('概览', 'Home'),
-      icon: LayoutDashboard,
+      icon: Home,
     },
     {
       key: 'library',
@@ -164,7 +165,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
       key: 'setup',
       label: bi('练习配置', 'Practice'),
       shortLabel: bi('练习', 'Practice'),
-      icon: SlidersHorizontal,
+      icon: Play,
       badge:
         dueCount > 0
           ? {
@@ -203,7 +204,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
     key: 'profile',
     label: bi('账户与同步', 'Account & Sync'),
     shortLabel: bi('我的', 'Account'),
-    icon: UserCircle2,
+    icon: User,
     badge: hasSyncAlert
       ? {
           text: sessionExpired ? bi('已过期', 'Expired') : bi('同步失败', 'Error'),
@@ -213,18 +214,12 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
       : undefined,
   };
 
-  const mobileNavItems: Array<{
-    key: NavTab;
-    shortLabel: string;
-    label: string;
-    icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
-    alert?: boolean;
-  }> = [
-    { key: 'dashboard', shortLabel: bi('概览', 'Home'), label: bi('概览', 'Overview'), icon: LayoutDashboard },
+  const mobileNavItems: MobileDockItem[] = [
+    { key: 'dashboard', shortLabel: bi('概览', 'Home'), label: bi('概览', 'Overview'), icon: Home },
     { key: 'library', shortLabel: bi('题库', 'Bank'), label: bi('题库管理', 'Library'), icon: Library },
-    { key: 'setup', shortLabel: bi('练习', 'Practice'), label: bi('练习配置', 'Practice'), icon: SlidersHorizontal },
+    { key: 'setup', shortLabel: bi('练习', 'Practice'), label: bi('练习配置', 'Practice'), icon: Play },
     { key: 'analytics', shortLabel: bi('分析', 'Stats'), label: bi('学习分析', 'Analytics'), icon: BarChart3 },
-    { key: 'profile', shortLabel: bi('我的', 'Account'), label: bi('账户与同步', 'Account & Sync'), icon: UserCircle2, alert: hasSyncAlert },
+    { key: 'profile', shortLabel: bi('我的', 'Account'), label: bi('账户与同步', 'Account & Sync'), icon: User, alert: hasSyncAlert },
   ];
 
   const isDarkActive = resolveIsDark(theme);
@@ -790,7 +785,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
         className={`flex-1 min-h-0 flex flex-col min-w-0 ${
           wideMode
             ? 'overflow-hidden md:overflow-visible pb-0'
-            : 'pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-8'
+            : 'pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-8'
         } transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           sidebarCollapsed ? 'md:pl-[68px]' : 'md:pl-[200px] lg:pl-[244px]'
         }`}
@@ -820,44 +815,14 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
         </main>
       </div>
 
-      {/* Mobile Bottom Dock (5 classic native tabs; hidden during immersive mobile English exam) */}
+      {/* Mobile Floating Expanding-Capsule Bottom Dock (hidden during immersive mobile English exam) */}
       {!wideMode && (
-      <nav
-        aria-label={bi('底部导航', 'Bottom navigation')}
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur border-t border-line shadow-[0_-2px_10px_rgba(0,0,0,0.06)] grid grid-cols-5 px-1 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
-      >
-        {mobileNavItems.map((item) => {
-          const active = activeTab === item.key;
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              aria-current={active ? 'page' : undefined}
-              aria-label={item.label}
-              onClick={() => onSelectTab(item.key)}
-              className={`sidebar-focus relative flex flex-col items-center justify-center py-1.5 rounded-lg text-[10px] font-medium transition-transform duration-[120ms] active:scale-95 ${
-                active ? 'text-accent font-semibold' : 'text-[#6B7280] dark:text-[#94A3B8]'
-              }`}
-            >
-              {active && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-0 w-5 h-0.5 rounded-full bg-accent"
-                />
-              )}
-              <Icon className="w-5 h-5" strokeWidth={active ? 2 : 1.75} />
-              <span className="mt-0.5 truncate max-w-full px-0.5">{item.shortLabel}</span>
-              {item.alert && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1.5 right-3 w-2 h-2 rounded-full bg-red-600 dark:bg-red-400"
-                />
-              )}
-            </button>
-          );
-        })}
-      </nav>
+        <MobileDock
+          items={mobileNavItems}
+          activeKey={activeTab}
+          onSelect={(key) => onSelectTab(key as NavTab)}
+          ariaLabel={bi('底部导航', 'Bottom navigation')}
+        />
       )}
 
       {!wideMode && <BackToTop />}

@@ -2217,7 +2217,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {/* Floating Bottom Batch Action Bar (iOS frosted glass with integrated top shortcut hint) */}
       {batchBarMounted && (
         <div
-          className={`fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-5 left-0 right-0 z-40 flex justify-center px-2 sm:px-3 md:pr-20 pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          className={`fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] md:bottom-5 left-0 right-0 z-40 flex justify-center px-2 sm:px-3 md:pr-20 pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             sidebarCollapsed ? 'md:left-[68px]' : 'md:left-[200px] lg:left-[244px]'
           }`}
         >

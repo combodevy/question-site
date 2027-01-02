@@ -1072,6 +1072,108 @@ html {
   animation: qsCascaderColIn 150ms var(--ease-spring);
 }
 
+/* Floating Expanding-Capsule Mobile Dock (Theme-Adaptive Multi-Palette) */
+.mobile-dock-shell {
+  background: linear-gradient(
+    180deg,
+    rgb(var(--surface-rgb) / 0.92) 0%,
+    rgb(var(--canvas-rgb) / 0.84) 100%
+  );
+  -webkit-backdrop-filter: saturate(195%) blur(22px);
+  backdrop-filter: saturate(195%) blur(22px);
+  border: 1px solid rgb(var(--border-rgb) / 0.9);
+  box-shadow:
+    0 14px 32px -12px rgb(var(--accent-rgb) / 0.22),
+    0 6px 16px -6px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88);
+}
+
+.dark .mobile-dock-shell {
+  background: linear-gradient(
+    180deg,
+    rgb(var(--surface-2-rgb) / 0.88) 0%,
+    rgb(var(--surface-rgb) / 0.82) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    0 16px 36px -10px rgba(0, 0, 0, 0.72),
+    0 4px 14px -4px rgb(var(--accent-rgb) / 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.13);
+}
+
+.mobile-dock-pill {
+  background-color: var(--accent);
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0) 56%,
+    rgba(0, 0, 0, 0.08) 100%
+  );
+  box-shadow:
+    0 8px 18px -6px rgb(var(--accent-rgb) / 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  transition:
+    transform 370ms cubic-bezier(0.22, 1.15, 0.36, 1),
+    opacity 180ms ease,
+    background-color 220ms ease,
+    box-shadow 220ms ease;
+  will-change: transform;
+}
+
+.dark .mobile-dock-pill {
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.2) 0%,
+    rgba(255, 255, 255, 0) 62%,
+    rgba(0, 0, 0, 0.1) 100%
+  );
+  box-shadow:
+    0 8px 20px -5px rgb(var(--accent-rgb) / 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.mobile-dock-tab {
+  transition:
+    flex-basis 340ms cubic-bezier(0.22, 1.08, 0.36, 1) 18ms,
+    color 180ms ease,
+    transform 140ms var(--ease-spring);
+}
+
+.mobile-dock-label {
+  transition:
+    max-width 310ms cubic-bezier(0.22, 1.06, 0.36, 1) 45ms,
+    opacity 200ms ease 55ms,
+    transform 260ms var(--ease-spring) 45ms,
+    margin-left 260ms var(--ease-spring) 45ms;
+}
+
+.mobile-dock-label-hidden {
+  transition:
+    max-width 180ms ease,
+    opacity 100ms ease,
+    transform 160ms ease,
+    margin-left 160ms ease;
+}
+
+@keyframes qsDockIconPop {
+  0% {
+    transform: scale(0.88);
+  }
+  48% {
+    transform: scale(1.13);
+  }
+  78% {
+    transform: scale(0.97);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.mobile-dock-icon-pop {
+  animation: qsDockIconPop 360ms var(--ease-spring);
+}
+
 .switch-track:active .switch-thumb {
   width: 21px;
 }

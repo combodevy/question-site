@@ -6,14 +6,14 @@ import {
   ChevronsUpDown,
   FlaskConical,
   Globe,
-  LayoutDashboard,
+  Home,
   Library,
   Moon,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
+  Play,
   Settings2,
-  SlidersHorizontal,
   Sun,
 } from 'lucide-react';
 import { useLabAuthStore } from '@/lab/useLabAuthStore';
@@ -24,6 +24,7 @@ import { formatCompactCount, isEditableEventTarget } from '@/lib/sidebar';
 import { Button } from '@/components/ui/Button';
 import { BackToTop } from '@/components/ui/BackToTop';
 import { AppearanceModal } from '@/components/ui/AppearanceControls';
+import { MobileDock, type MobileDockItem } from '@/components/layout/MobileDock';
 import { LabReauthModal } from '@/lab/LabAuthGate';
 import { LabAccountSwitcherModal } from '@/lab/LabAccountSwitcherModal';
 
@@ -98,8 +99,8 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
     badgeTooltip?: string;
     alert?: boolean;
   }> = [
-    { key: 'overview', label: bi('精练概览', 'Overview'), shortLabel: bi('概览', 'Home'), icon: LayoutDashboard },
-    { key: 'setup', label: bi('练习配置', 'Practice'), shortLabel: bi('练习', 'Setup'), icon: SlidersHorizontal },
+    { key: 'overview', label: bi('精练概览', 'Overview'), shortLabel: bi('概览', 'Home'), icon: Home },
+    { key: 'setup', label: bi('练习配置', 'Practice'), shortLabel: bi('练习', 'Practice'), icon: Play },
     {
       key: 'mistakes',
       label: bi('重点错题', 'Mistakes'),
@@ -470,7 +471,7 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
 
       {/* Main Workspace */}
       <div
-        className={`flex-1 flex flex-col min-w-0 pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-8 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`flex-1 flex flex-col min-w-0 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-8 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           collapsed ? 'md:pl-[68px]' : 'md:pl-[200px] lg:pl-[244px]'
         }`}
       >
@@ -493,54 +494,23 @@ export const LabShellLayout: React.FC<LabShellLayoutProps> = ({
         </main>
       </div>
 
-      {/* Mobile Bottom Dock */}
-      <nav
-        aria-label={bi('底部导航', 'Bottom navigation')}
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur border-t border-line shadow-[0_-2px_10px_rgba(0,0,0,0.06)] grid grid-cols-5 px-1 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
-      >
-        {navItems.map((item) => {
-          const active = activeTab === item.key;
-          const Icon = item.icon;
-          const mobileBadge = item.badgeCount ? formatCompactCount(item.badgeCount) : null;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              aria-current={active ? 'page' : undefined}
-              aria-label={item.label}
-              onClick={() => onSelectTab(item.key)}
-              className={`sidebar-focus relative flex flex-col items-center justify-center py-1.5 rounded-lg text-[10px] font-medium transition-transform duration-[120ms] active:scale-95 ${
-                active ? 'text-accent font-semibold' : 'text-[#6B7280] dark:text-[#94A3B8]'
-              }`}
-            >
-              {active && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-0 w-5 h-0.5 rounded-full bg-accent"
-                />
-              )}
-              <span className="relative inline-flex">
-                <Icon className="w-5 h-5" strokeWidth={active ? 2 : 1.75} />
-                {item.alert && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-red-600 dark:bg-red-400 ring-2 ring-surface"
-                  />
-                )}
-                {!item.alert && mobileBadge && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute -top-1.5 -right-2.5 px-1 min-w-[16px] h-4 rounded-full bg-accent text-accent-fg text-[9px] font-semibold tabular-nums inline-flex items-center justify-center leading-none ring-1 ring-surface"
-                  >
-                    {mobileBadge}
-                  </span>
-                )}
-              </span>
-              <span className="mt-0.5 truncate max-w-full px-0.5">{item.shortLabel}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Mobile Floating Expanding-Capsule Bottom Dock (consistent with Classic shell) */}
+      <MobileDock
+        testId="lab-mobile-dock"
+        ariaLabel={bi('底部导航', 'Bottom navigation')}
+        activeKey={activeTab}
+        onSelect={(key) => onSelectTab(key as LabNavTab)}
+        items={navItems.map(
+          (item): MobileDockItem => ({
+            key: item.key,
+            shortLabel: item.shortLabel,
+            label: item.label,
+            icon: item.icon,
+            alert: item.alert,
+            badge: item.badgeCount ? formatCompactCount(item.badgeCount) : null,
+          }),
+        )}
+      />
 
       <BackToTop />
       <AppearanceModal open={appearanceOpen} onClose={() => setAppearanceOpen(false)} isLabContext />

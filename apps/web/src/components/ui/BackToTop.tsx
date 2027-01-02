@@ -24,7 +24,7 @@ export const BackToTop: React.FC<{ threshold?: number; compactBottom?: boolean }
   const show = visible && !batchBarActive;
   const bottomCls = compactBottom
     ? 'bottom-[calc(1.25rem+env(safe-area-inset-bottom))] right-3.5 md:bottom-7 md:right-7'
-    : 'bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-3.5 md:bottom-7 md:right-7';
+    : 'bottom-[calc(5.25rem+env(safe-area-inset-bottom))] right-3.5 md:bottom-7 md:right-7';
 
   return (
     <button
