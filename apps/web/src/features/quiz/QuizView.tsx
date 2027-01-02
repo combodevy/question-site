@@ -37,6 +37,7 @@ import { RollingNumber } from '@/components/ui/RollingNumber';
 import { MediaContent } from '@/components/ui/MediaContent';
 import { Modal } from '@/components/ui/Modal';
 import { TrueFalseMark } from '@/components/ui/TrueFalseMark';
+import { QuizToolsMenu } from '@/components/ui/QuizToolsMenu';
 import { lockBodyScroll } from '@/lib/scrollLock';
 import { useHorizontalSwipe } from '@/hooks/useHorizontalSwipe';
 
@@ -114,6 +115,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
   } = useQuizStore();
 
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [psgOpenMobile, setPsgOpenMobile] = useState(false);
   const [psgFontSize, setPsgFontSize] = useState(15);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -258,10 +260,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
   // Cancel pending auto-advance when user opens modals/sheets or toggles off auto-next
   useEffect(() => {
-    if (sheetOpen || anyModalOpen || !autoNextOnCorrect) {
+    if (sheetOpen || toolsMenuOpen || anyModalOpen || !autoNextOnCorrect) {
       clearAutoNext();
     }
-  }, [sheetOpen, anyModalOpen, autoNextOnCorrect, clearAutoNext]);
+  }, [sheetOpen, toolsMenuOpen, anyModalOpen, autoNextOnCorrect, clearAutoNext]);
 
   useEffect(() => {
     if (!psgOpenMobile) return;
@@ -269,7 +271,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
   }, [psgOpenMobile]);
 
   const swipeHandlers = useHorizontalSwipe({
-    enabled: !finished && !sheetOpen && !psgOpenMobile && !anyModalOpen,
+    enabled: !finished && !sheetOpen && !toolsMenuOpen && !psgOpenMobile && !anyModalOpen,
     onSwipeLeft: () => {
       if (idx < queue.length - 1) goToIndex(idx + 1);
     },
@@ -691,10 +693,67 @@ export const QuizView: React.FC<QuizViewProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 flex-shrink-0">
-            {/* Always-visible live timer (both mobile and desktop) */}
+            {/* Mobile: Combined Timer + Combo-Style Tools Dropdown Trigger */}
+            <QuizToolsMenu
+              className="sm:hidden"
+              testId="quiz-live-timer"
+              sheetTestId="quiz-mobile-tools-sheet"
+              label={
+                isAnswered
+                  ? `${Math.round((saved?.durationMs || 0) / 100) / 10}s`
+                  : formatQuizTimer(elapsedSec)
+              }
+              title={bi('题目操作', 'Question Tools')}
+              subtitle={
+                isAnswered
+                  ? `${Math.round((saved?.durationMs || 0) / 100) / 10}s`
+                  : formatQuizTimer(elapsedSec)
+              }
+              ariaLabel={bi('计时与题目菜单', 'Timer and question menu')}
+              muted={isAnswered}
+              hasIndicator={isStarred}
+              onOpenChange={setToolsMenuOpen}
+              items={[
+                {
+                  key: 'star',
+                  label: isStarred ? bi('已收藏本题', 'Starred') : bi('收藏本题', 'Star Question'),
+                  hint: bi('加入收藏夹方便后续专项巩固', 'Bookmark for focused review'),
+                  icon: <Star className={isStarred ? 'fill-current' : ''} />,
+                  active: isStarred,
+                  tone: 'amber',
+                  badgeText: isStarred ? bi('已藏', 'Saved') : undefined,
+                  onSelect: toggleStar,
+                },
+                {
+                  key: 'autonext',
+                  label: autoNextOnCorrect ? bi('自动切题', 'Auto Next') : bi('手动切题', 'Manual Next'),
+                  hint: bi('答对后自动平滑跳转下一题', 'Advance automatically after correct answer'),
+                  icon: <Zap />,
+                  active: autoNextOnCorrect,
+                  tone: 'accent',
+                  badgeText: autoNextOnCorrect ? bi('已开启', 'ON') : bi('已关闭', 'OFF'),
+                  onSelect: () => setAutoNextOnCorrect(!autoNextOnCorrect),
+                },
+                {
+                  key: 'history',
+                  label: bi('历史作答', 'Attempt History'),
+                  hint: bi('查看本题过往做题轨迹与掌握曲线', 'Inspect past attempts and mastery'),
+                  icon: <History />,
+                  onSelect: () => onInspectQuestion(q),
+                },
+                {
+                  key: 'edit',
+                  label: bi('编辑题目', 'Edit Question'),
+                  hint: bi('快速勘误题干、选项、答案或解析', 'Fix stem, options, answer, or notes'),
+                  icon: <Edit3 />,
+                  onSelect: () => onEditQuestion(q),
+                },
+              ]}
+            />
+
+            {/* Desktop: Timer Pill + Inline Action Buttons */}
             <span
-              data-testid="quiz-live-timer"
-              className={`inline-flex items-center gap-1.5 px-2.5 h-8 rounded-xl border text-xs font-mono font-medium tabular-nums whitespace-nowrap flex-shrink-0 ${
+              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 h-8 rounded-xl border text-xs font-mono font-medium tabular-nums whitespace-nowrap flex-shrink-0 ${
                 isAnswered
                   ? 'bg-surface-muted/70 border-line text-ink-muted'
                   : 'bg-surface border-line text-ink shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
@@ -709,7 +768,6 @@ export const QuizView: React.FC<QuizViewProps> = ({
               </span>
             </span>
 
-            {/* Desktop Action Buttons */}
             <div className="hidden sm:flex items-center gap-1.5">
               <Button
                 variant="outline"
@@ -762,53 +820,6 @@ export const QuizView: React.FC<QuizViewProps> = ({
         {/* Slim progress hairline */}
         <div className="h-1.5 w-full rounded-full bg-surface-muted overflow-hidden">
           <div className="h-full bg-accent transition-all duration-500 ease-out" style={{ width: `${pct}%` }} />
-        </div>
-
-        {/* Mobile Ergonomic Quick Tools Strip (clear full-size icons + readable labels) */}
-        <div
-          data-testid="quiz-mobile-tools"
-          className="sm:hidden grid grid-cols-4 gap-1.5"
-        >
-          <button
-            type="button"
-            onClick={toggleStar}
-            className={`h-9 px-1.5 rounded-xl border text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-all active:scale-95 whitespace-nowrap ${
-              isStarred
-                ? 'border-amber-400/60 bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                : 'border-line bg-surface text-ink-muted hover:text-ink'
-            }`}
-          >
-            <Star className={`w-4 h-4 flex-shrink-0 ${isStarred ? 'fill-current' : ''}`} />
-            <span>{isStarred ? bi('已藏', 'Saved') : bi('收藏', 'Star')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setAutoNextOnCorrect(!autoNextOnCorrect)}
-            className={`h-9 px-1.5 rounded-xl border text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-all active:scale-95 whitespace-nowrap ${
-              autoNextOnCorrect
-                ? 'border-accent/50 bg-accent-soft text-accent'
-                : 'border-line bg-surface text-ink-muted hover:text-ink'
-            }`}
-          >
-            <Zap className="w-4 h-4 flex-shrink-0" />
-            <span>{autoNextOnCorrect ? bi('自动切', 'Auto') : bi('手动切', 'Manual')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onInspectQuestion(q)}
-            className="h-9 px-1.5 rounded-xl border border-line bg-surface text-ink-muted hover:text-ink text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-all active:scale-95 whitespace-nowrap"
-          >
-            <History className="w-4 h-4 flex-shrink-0" />
-            <span>{bi('题史', 'Stats')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onEditQuestion(q)}
-            className="h-9 px-1.5 rounded-xl border border-line bg-surface text-ink-muted hover:text-ink text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-all active:scale-95 whitespace-nowrap"
-          >
-            <Edit3 className="w-4 h-4 flex-shrink-0" />
-            <span>{bi('编辑', 'Edit')}</span>
-          </button>
         </div>
       </div>
 

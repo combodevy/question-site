@@ -15,6 +15,7 @@ import { questionContentKey, samplePracticeQuestions } from '../src/lib/sampler'
 import { readPaperAttemptHistory } from '../src/lib/englishUtils';
 import { CustomSelect, computeSelectPopoverPosition } from '../src/components/ui/CustomSelect';
 import { Button } from '../src/components/ui/Button';
+import { QuizToolsMenu } from '../src/components/ui/QuizToolsMenu';
 import { Modal } from '../src/components/ui/Modal';
 import { useBi } from '../src/i18n/useBi';
 import { EnglishView, matchClozeBlankOffsets } from '../src/features/english/EnglishView';
@@ -459,6 +460,45 @@ describe('Full deep audit web regressions', () => {
     expect(buttons[1].className).toContain('p-0');
     expect(buttons[1].className).not.toContain('px-3');
     expect(buttons[1].className).toContain('w-8 h-8');
+    unmount();
+  });
+
+  it('QuizToolsMenu opens Combo-styled bottom sheet on click and triggers selected action', () => {
+    const onStar = vi.fn();
+    const onEdit = vi.fn();
+    const { unmount } = mount(
+      <div className="lab-theme">
+        <QuizToolsMenu
+          testId="timer-menu-btn"
+          sheetTestId="timer-menu-sheet"
+          label="00:12"
+          title="题目操作"
+          ariaLabel="计时与题目菜单"
+          items={[
+            { key: 'star', label: '收藏本题', icon: <span />, active: true, tone: 'amber', onSelect: onStar },
+            { key: 'edit', label: '编辑题目', icon: <span />, onSelect: onEdit },
+          ]}
+        />
+      </div>,
+    );
+    const trigger = document.querySelector('[data-testid="timer-menu-btn"]') as HTMLButtonElement;
+    expect(trigger).not.toBeNull();
+    expect(trigger.textContent).toContain('00:12');
+
+    act(() => {
+      trigger.click();
+    });
+
+    const sheet = document.body.querySelector('[data-testid="timer-menu-sheet"]');
+    expect(sheet).not.toBeNull();
+    expect(sheet?.parentElement?.className).toContain('lab-theme');
+
+    const editBtn = document.body.querySelector('[data-testid="quiz-tools-item-edit"]') as HTMLButtonElement;
+    expect(editBtn).not.toBeNull();
+    act(() => {
+      editBtn.click();
+    });
+    expect(onEdit).toHaveBeenCalledTimes(1);
     unmount();
   });
 });

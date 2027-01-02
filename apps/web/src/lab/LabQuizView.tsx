@@ -48,6 +48,7 @@ import { RollingNumber } from '@/components/ui/RollingNumber';
 import { MediaContent } from '@/components/ui/MediaContent';
 import { Modal } from '@/components/ui/Modal';
 import { TrueFalseMark } from '@/components/ui/TrueFalseMark';
+import { QuizToolsMenu } from '@/components/ui/QuizToolsMenu';
 import { useAnimatedPresence } from '@/hooks/useAnimatedPresence';
 import { lockBodyScroll } from '@/lib/scrollLock';
 import { useHorizontalSwipe } from '@/hooks/useHorizontalSwipe';
@@ -191,6 +192,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
   } = useLabQuizStore();
 
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [delayedExitOpen, setDelayedExitOpen] = useState(false);
   const [psgOpenMobile, setPsgOpenMobile] = useState(false);
   const { mounted: psgMobileMounted, phase: psgMobilePhase } = useAnimatedPresence(psgOpenMobile, 210);
@@ -244,7 +246,7 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
   }, [psgOpenMobile]);
 
   const swipeHandlers = useHorizontalSwipe({
-    enabled: !finished && !sheetOpen && !delayedExitOpen && !psgOpenMobile && !anyModalOpen,
+    enabled: !finished && !sheetOpen && !toolsMenuOpen && !delayedExitOpen && !psgOpenMobile && !anyModalOpen,
     onSwipeLeft: () => {
       if (idx < queue.length - 1) setIndex(idx + 1);
     },
@@ -979,11 +981,87 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
           </div>
 
           <div className="flex items-center gap-1.5 flex-shrink-0">
-            {/* Always-visible live timer on both mobile & desktop (toggleable in-session) */}
+            {/* Mobile: Combined Timer + Combo-Style Tools Dropdown Trigger */}
+            <QuizToolsMenu
+              className="sm:hidden"
+              testId="lab-live-timer"
+              sheetTestId="lab-mobile-tools-sheet"
+              label={
+                showLiveTimer
+                  ? isAnswered
+                    ? `${Math.round((saved?.durationMs || 0) / 100) / 10}s`
+                    : formatLabTimer(elapsedSec)
+                  : bi('工具', 'Tools')
+              }
+              title={bi('精练工具', 'Practice Tools')}
+              subtitle={
+                showLiveTimer
+                  ? isAnswered
+                    ? `${Math.round((saved?.durationMs || 0) / 100) / 10}s`
+                    : formatLabTimer(elapsedSec)
+                  : undefined
+              }
+              ariaLabel={bi('计时与精练菜单', 'Timer and lab tools menu')}
+              muted={isAnswered}
+              hasIndicator={isStarred}
+              onOpenChange={setToolsMenuOpen}
+              items={[
+                {
+                  key: 'star',
+                  label: isStarred ? bi('已收藏本题', 'Starred') : bi('收藏本题', 'Star Question'),
+                  hint: bi('加入本模式收藏夹便于重点巩固', 'Bookmark in this practice mode'),
+                  icon: <Star className={isStarred ? 'fill-current' : ''} />,
+                  active: isStarred,
+                  tone: 'amber',
+                  badgeText: isStarred ? bi('已藏', 'Saved') : undefined,
+                  onSelect: toggleStar,
+                },
+                {
+                  key: 'hint',
+                  label:
+                    hintsUsed === 0
+                      ? bi('查看提示 1', 'Show Hint 1')
+                      : hintsUsed === 1
+                        ? bi('查看提示 2', 'Show Hint 2')
+                        : bi('解题提示已用完', 'All Hints Used'),
+                  hint: bi('卡壳时分步排除错误选项或查看思路线索', 'Step-by-step scaffold hints'),
+                  icon: <Lightbulb />,
+                  disabled: isAnswered || hintsUsed >= 2,
+                  tone: 'amber',
+                  badgeText: hintsUsed > 0 ? `${hintsUsed}/2` : undefined,
+                  onSelect: handleRequestHint,
+                },
+                {
+                  key: 'timer',
+                  label: showLiveTimer ? bi('隐藏实时计时', 'Hide Live Timer') : bi('显示实时计时', 'Show Live Timer'),
+                  hint: bi('按需开关顶部单题读秒显示', 'Toggle live timer display in header'),
+                  icon: <Clock />,
+                  active: showLiveTimer,
+                  tone: 'accent',
+                  badgeText: showLiveTimer ? bi('已显示', 'ON') : bi('已隐藏', 'OFF'),
+                  onSelect: () => setTimerOverride(!showLiveTimer),
+                },
+                ...(settings.delayedFeedback
+                  ? [
+                      {
+                        key: 'submit-exam',
+                        label: bi('交卷并查看精析', 'Submit & Grade All'),
+                        hint: bi(`当前已作答 ${answeredCount} / ${queue.length} 题`, `${answeredCount} / ${queue.length} answered`),
+                        icon: <Check />,
+                        active: true,
+                        tone: 'accent' as const,
+                        disabled: submittingDelayed,
+                        onSelect: () => void handleFinishSession(),
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+
+            {/* Desktop: Timer Pill + Inline Action Buttons */}
             {showLiveTimer && (
               <span
-                data-testid="lab-live-timer"
-                className={`inline-flex items-center gap-1.5 px-2.5 h-8 rounded-xl border text-xs font-mono font-medium tabular-nums whitespace-nowrap flex-shrink-0 ${
+                className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 h-8 rounded-xl border text-xs font-mono font-medium tabular-nums whitespace-nowrap flex-shrink-0 ${
                   isAnswered
                     ? 'bg-surface-muted/70 border-line text-ink-muted'
                     : 'bg-surface border-line text-ink shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
@@ -999,7 +1077,6 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
               </span>
             )}
 
-            {/* Desktop Action Buttons */}
             <div className="hidden sm:flex items-center gap-1.5">
               {!isAnswered && hintsUsed < 2 && (
                 <Button
@@ -1050,64 +1127,6 @@ export const LabQuizView: React.FC<LabQuizViewProps> = ({ data, stats, anyModalO
         {/* Slim progress hairline */}
         <div className="h-1.5 w-full rounded-full bg-surface-muted overflow-hidden">
           <div className="h-full bg-accent transition-all duration-500 ease-out" style={{ width: `${pct}%` }} />
-        </div>
-
-        {/* Mobile Ergonomic Quick Tools Strip */}
-        <div
-          data-testid="lab-mobile-tools"
-          className="sm:hidden grid grid-cols-3 gap-1.5"
-        >
-          <button
-            type="button"
-            onClick={toggleStar}
-            className={`h-9 px-2 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all active:scale-95 whitespace-nowrap ${
-              isStarred
-                ? 'border-amber-400/60 bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                : 'border-line bg-surface text-ink-muted hover:text-ink'
-            }`}
-          >
-            <Star className={`w-4 h-4 flex-shrink-0 ${isStarred ? 'fill-current' : ''}`} />
-            <span>{isStarred ? bi('已收藏', 'Saved') : bi('收藏', 'Star')}</span>
-          </button>
-          <button
-            type="button"
-            disabled={isAnswered || hintsUsed >= 2}
-            onClick={handleRequestHint}
-            className="h-9 px-2 rounded-xl border border-line bg-surface text-ink-muted hover:text-ink disabled:opacity-45 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all active:scale-95 whitespace-nowrap"
-          >
-            <Lightbulb className="w-4 h-4 text-amber-500 flex-shrink-0" />
-            <span>
-              {hintsUsed === 0
-                ? bi('提示 1', 'Hint 1')
-                : hintsUsed === 1
-                  ? bi('提示 2', 'Hint 2')
-                  : bi('已提示', 'Used')}
-            </span>
-          </button>
-          {settings.delayedFeedback ? (
-            <button
-              type="button"
-              disabled={submittingDelayed}
-              onClick={() => void handleFinishSession()}
-              className="h-9 px-2 rounded-xl bg-accent text-accent-fg disabled:opacity-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-95 whitespace-nowrap shadow-sm"
-            >
-              <Check className="w-4 h-4 flex-shrink-0" />
-              <span>{bi('交卷', 'Grade')}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setTimerOverride(!showLiveTimer)}
-              className={`h-9 px-2 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all active:scale-95 whitespace-nowrap ${
-                showLiveTimer
-                  ? 'border-accent/50 bg-accent-soft text-accent'
-                  : 'border-line bg-surface text-ink-muted hover:text-ink'
-              }`}
-            >
-              <Clock className="w-4 h-4 flex-shrink-0" />
-              <span>{showLiveTimer ? bi('藏计时', 'Hide Timer') : bi('显计时', 'Show Timer')}</span>
-            </button>
-          )}
         </div>
       </div>
 
