@@ -78,6 +78,10 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { ComboSelect } from '@/components/ui/ComboSelect';
+import {
+  SubjectChapterCascader,
+  type CascaderSubjectNode,
+} from '@/components/ui/SubjectChapterCascader';
 import { RollingNumber } from '@/components/ui/RollingNumber';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { MediaContent } from '@/components/ui/MediaContent';
@@ -371,12 +375,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const subjects = useMemo(() => stats.subjectTree.map((s) => s.sub), [stats.subjectTree]);
 
   useEffect(() => {
-    if (loadedPrefKey !== prefKey || stats.subjectTree.length === 0) return;
+    if (loadedPrefKey !== prefKey || tab === 'trash' || stats.subjectTree.length === 0) return;
     if (subFilter !== 'all' && !subjects.includes(subFilter)) {
       setSubFilter('all');
       setChapFilter('all');
     }
-  }, [subjects, subFilter, stats.subjectTree.length, loadedPrefKey, prefKey]);
+  }, [subjects, subFilter, stats.subjectTree.length, loadedPrefKey, prefKey, tab]);
 
   const chapters = useMemo(() => {
     if (subFilter === 'all') {
@@ -388,11 +392,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [stats.subjectTree, subFilter]);
 
   useEffect(() => {
-    if (loadedPrefKey !== prefKey || stats.subjectTree.length === 0) return;
+    if (loadedPrefKey !== prefKey || tab === 'trash' || stats.subjectTree.length === 0) return;
     if (chapFilter !== 'all' && !chapters.includes(chapFilter)) {
       setChapFilter('all');
     }
-  }, [chapters, chapFilter, stats.subjectTree.length, loadedPrefKey, prefKey]);
+  }, [chapters, chapFilter, stats.subjectTree.length, loadedPrefKey, prefKey, tab]);
 
   const perfMap = useMemo(() => computeQuestionPerfMap(data.history), [data.history]);
 
@@ -410,6 +414,53 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (tab === 'starred') return data.questions.filter((q) => stats.starredIds.has(q.id));
     return data.questions;
   }, [tab, data.questions, data.trashQuestions, stats]);
+
+  // Build cascading Subject -> Chapter tree with live counts for the active tab
+  const cascaderNodes = useMemo<CascaderSubjectNode[]>(() => {
+    if (tab === 'all') {
+      return stats.subjectTree.map((s) => ({
+        sub: s.sub,
+        count: s.total,
+        chapters: s.chapters.map((c) => ({ chap: c.chap, count: c.total })),
+      }));
+    }
+    const subMap = new Map<string, { count: number; chaps: Map<string, number> }>();
+    for (const q of baseList) {
+      let entry = subMap.get(q.sub);
+      if (!entry) {
+        entry = { count: 0, chaps: new Map() };
+        subMap.set(q.sub, entry);
+      }
+      entry.count += 1;
+      entry.chaps.set(q.chap, (entry.chaps.get(q.chap) || 0) + 1);
+    }
+    if (tab !== 'trash') {
+      // Preserve full subject tree structure (with 0-count items hidden unless currently selected)
+      const nodes: CascaderSubjectNode[] = [];
+      for (const s of stats.subjectTree) {
+        const hit = subMap.get(s.sub);
+        if (!hit && subFilter !== s.sub) continue;
+        const chaps = s.chapters
+          .filter((c) => (hit?.chaps.get(c.chap) || 0) > 0 || (subFilter === s.sub && chapFilter === c.chap))
+          .map((c) => ({ chap: c.chap, count: hit?.chaps.get(c.chap) || 0 }));
+        nodes.push({
+          sub: s.sub,
+          count: hit?.count || 0,
+          chapters: chaps,
+        });
+      }
+      return nodes;
+    }
+    return Array.from(subMap.entries())
+      .sort(([a], [b]) => naturalCompare(a, b))
+      .map(([sub, entry]) => ({
+        sub,
+        count: entry.count,
+        chapters: Array.from(entry.chaps.entries())
+          .sort(([a], [b]) => naturalCompare(a, b))
+          .map(([chap, count]) => ({ chap, count })),
+      }));
+  }, [tab, stats.subjectTree, baseList, subFilter, chapFilter]);
 
   const filteredList = useMemo(() => {
     const qLower = query.trim();
@@ -1496,33 +1547,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
 
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
-            {/* Subject */}
-            <CustomSelect
+            {/* Cascading Subject -> Chapter Filter */}
+            <SubjectChapterCascader
               mobileFullWidth
-              ariaLabel={bi('科目筛选', 'Filter by subject')}
-              value={subFilter}
-              highlightWhenNot="all"
-              onChange={(v) => {
-                setSubFilter(v);
-                setChapFilter('all');
+              ariaLabel={bi('科目与章节筛选', 'Filter by subject and chapter')}
+              allSubjectsLabel={bi('全部科目 / 章节', 'All Subjects')}
+              subject={subFilter}
+              chapter={chapFilter}
+              nodes={cascaderNodes}
+              totalCount={baseList.length}
+              onChange={(nextSub, nextChap) => {
+                setSubFilter(nextSub);
+                setChapFilter(nextChap);
               }}
-              options={[
-                { value: 'all', label: bi('全部科目', 'All Subjects') },
-                ...subjects.map((s) => ({ value: s, label: s })),
-              ]}
-            />
-
-            {/* Chapter */}
-            <CustomSelect
-              mobileFullWidth
-              ariaLabel={bi('章节筛选', 'Filter by chapter')}
-              value={chapFilter}
-              highlightWhenNot="all"
-              onChange={setChapFilter}
-              options={[
-                { value: 'all', label: bi('全部章节', 'All Chapters') },
-                ...chapters.map((c) => ({ value: c, label: c })),
-              ]}
             />
 
             {/* Type */}
@@ -1561,7 +1598,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             {/* Custom Grouped Sort Dropdown */}
             <CustomSelect
               mobileFullWidth
-              className="col-span-2 sm:col-span-1"
               testId="library-sort-trigger"
               dropdownTestId="library-sort-dropdown"
               optionTestIdPrefix="library-sort-opt-"

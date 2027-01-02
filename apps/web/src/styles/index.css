@@ -1057,6 +1057,21 @@ html {
   animation: qsDropdownOut 150ms var(--ease-exit) forwards;
 }
 
+@keyframes qsCascaderColIn {
+  from {
+    opacity: 0;
+    transform: translate3d(-6px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.anim-cascader-col-in {
+  animation: qsCascaderColIn 150ms var(--ease-spring);
+}
+
 .switch-track:active .switch-thumb {
   width: 21px;
 }
