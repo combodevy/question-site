@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Minus, Monitor, Moon, Palette, Plus, Sun, Type } from 'lucide-react';
+import { Check, ChevronDown, Minus, Monitor, Moon, Palette, Plus, Sun, Type } from 'lucide-react';
 import type { ColorPaletteId, ThemeMode } from '@qs/shared';
 import {
   COLOR_PALETTE_MAP,
@@ -172,32 +172,96 @@ export const ThemeSwatchGrid: React.FC<ThemeSwatchGridProps> = ({
 
 export interface ThemePaletteSettingRowProps {
   isLabContext?: boolean;
+  collapsible?: boolean;
+  defaultExpanded?: boolean;
 }
 
 /**
- * Clean single horizontal row for Settings views:
- * Left shows label + active (or hovered) palette name; Right shows 10 jewel split-tone orbs.
+ * Clean Settings row for the 10 dual-mode color themes.
+ * When `collapsible` is enabled (Settings pages), collapses into a single compact
+ * summary row showing the active dual-tone orb + name and expands smoothly on click.
  */
 export const ThemePaletteSettingRow: React.FC<ThemePaletteSettingRowProps> = ({
   isLabContext = false,
+  collapsible = false,
+  defaultExpanded = false,
 }) => {
   const { bi, lang } = useBi();
-  const { palette } = useUiStore();
+  const { theme, palette } = useUiStore();
+  const isDark = resolveIsDark(theme);
   const [hoveredId, setHoveredId] = useState<ColorPaletteId | null>(null);
+  const [expanded, setExpanded] = useState(defaultExpanded);
+
+  const activeMeta = COLOR_PALETTE_MAP[palette] || COLOR_PALETTE_MAP.default;
+  const activeSw = getPaletteSwatch(activeMeta.id, isDark, isLabContext);
   const displayMeta = COLOR_PALETTE_MAP[hoveredId ?? palette] || COLOR_PALETTE_MAP.default;
   const displayName = lang === 'en' ? displayMeta.nameEn : displayMeta.nameZh;
+  const displayDesc = lang === 'en' ? displayMeta.descEn : displayMeta.descZh;
+
+  if (!collapsible) {
+    return (
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-baseline gap-2 min-w-0">
+          <span className="text-sm font-medium text-ink">{bi('主题配色', 'Color Theme')}</span>
+          <span className="text-xs text-ink-muted truncate transition-colors">{displayName}</span>
+        </div>
+        <ThemeSwatchGrid
+          isLabContext={isLabContext}
+          variant="orbs"
+          onHoverPalette={setHoveredId}
+        />
+      </div>
+    );
+  }
 
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-      <div className="flex items-baseline gap-2 min-w-0">
+    <div data-testid="settings-palette-section">
+      <button
+        type="button"
+        data-testid="settings-palette-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full flex items-center justify-between gap-3 text-left group cursor-pointer rounded-xl -mx-2 px-2 py-1 hover:bg-surface-muted/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
         <span className="text-sm font-medium text-ink">{bi('主题配色', 'Color Theme')}</span>
-        <span className="text-xs text-ink-muted truncate transition-colors">{displayName}</span>
+        <span className="inline-flex items-center gap-2 min-w-0">
+          <PaletteOrb
+            canvas={activeSw.canvas}
+            accent={activeSw.accent}
+            border={activeSw.border}
+            accentFg={activeSw.accentFg}
+            size="sm"
+          />
+          <span className="text-xs text-ink-muted truncate group-hover:text-ink transition-colors">
+            {displayName}
+          </span>
+          <ChevronDown
+            className={`w-4 h-4 text-ink-muted flex-shrink-0 transition-transform duration-200 ${
+              expanded ? 'rotate-180 text-accent' : ''
+            }`}
+          />
+        </span>
+      </button>
+
+      <div
+        className={`grid transition-[grid-template-rows,opacity] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          expanded ? 'grid-rows-[1fr] opacity-100 mt-3' : 'grid-rows-[0fr] opacity-0 mt-0'
+        }`}
+      >
+        <div className="overflow-hidden">
+          <div className="px-3 py-3 rounded-xl bg-canvas/70 border border-line/70 space-y-2.5">
+            <ThemeSwatchGrid
+              isLabContext={isLabContext}
+              variant="orbs"
+              onHoverPalette={setHoveredId}
+            />
+            <div className="flex items-center justify-between text-[11px] text-ink-muted pt-0.5">
+              <span className="font-medium text-ink/85">{displayName}</span>
+              <span className="truncate">{displayDesc}</span>
+            </div>
+          </div>
+        </div>
       </div>
-      <ThemeSwatchGrid
-        isLabContext={isLabContext}
-        variant="orbs"
-        onHoverPalette={setHoveredId}
-      />
     </div>
   );
 };
@@ -525,42 +589,46 @@ export const QuizFontDesktopPopover: React.FC = () => {
   );
 };
 
+export interface QuizFontSettingsBlockProps {
+  collapsible?: boolean;
+  defaultExpanded?: boolean;
+}
+
 /**
  * Minimalist Settings row for Quiz Font Size (used in ProfileView & LabSettingsView):
- * Clean horizontal row + quiet single-line live typography sample with zero box clutter.
+ * Supports smooth accordion collapse so Settings pages remain calm and compact.
  */
-export const QuizFontSettingsBlock: React.FC = () => {
+export const QuizFontSettingsBlock: React.FC<QuizFontSettingsBlockProps> = ({
+  collapsible = false,
+  defaultExpanded = false,
+}) => {
   const { bi, lang } = useBi();
   const { quizFontSize, setQuizFontSize } = useUiStore();
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const currentMeta = QUIZ_FONT_TIER_MAP[quizFontSize];
+  const currentLabel = lang === 'en' ? currentMeta.labelEn : currentMeta.labelZh;
 
-  return (
-    <div className="space-y-2.5" data-testid="settings-quiz-font-section">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div className="flex items-baseline gap-2">
-          <span className="text-sm font-medium text-ink">{bi('刷题字号', 'Quiz Text Size')}</span>
-          <span className="text-xs text-ink-muted tabular-nums">{currentMeta.scaleLabel}</span>
-        </div>
-        <div className="grid grid-cols-5 sm:inline-flex p-1 rounded-xl bg-surface-muted border border-line gap-0.5">
-          {QUIZ_FONT_TIERS.map((tier) => {
-            const active = quizFontSize === tier.id;
-            return (
-              <button
-                key={tier.id}
-                type="button"
-                data-testid={`settings-font-${tier.id}`}
-                onClick={() => setQuizFontSize(tier.id)}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-surface text-ink font-semibold shadow-sm'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                {lang === 'en' ? tier.labelEn : tier.labelZh}
-              </button>
-            );
-          })}
-        </div>
+  const controlsBody = (
+    <div className="space-y-2.5">
+      <div className="grid grid-cols-5 sm:inline-flex p-1 rounded-xl bg-surface-muted border border-line gap-0.5 w-full sm:w-auto">
+        {QUIZ_FONT_TIERS.map((tier) => {
+          const active = quizFontSize === tier.id;
+          return (
+            <button
+              key={tier.id}
+              type="button"
+              data-testid={`settings-font-${tier.id}`}
+              onClick={() => setQuizFontSize(tier.id)}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                active
+                  ? 'bg-surface text-ink font-semibold shadow-sm'
+                  : 'text-ink-muted hover:text-ink'
+              }`}
+            >
+              {lang === 'en' ? tier.labelEn : tier.labelZh}
+            </button>
+          );
+        })}
       </div>
 
       {/* Quiet 1-line live scaling sample */}
@@ -571,6 +639,84 @@ export const QuizFontSettingsBlock: React.FC = () => {
             'Preview: Active recall with spaced repetition strengthens long-term retention.',
           )}
         </span>
+      </div>
+    </div>
+  );
+
+  if (!collapsible) {
+    return (
+      <div className="space-y-2.5" data-testid="settings-quiz-font-section">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-baseline gap-2">
+            <span className="text-sm font-medium text-ink">{bi('刷题字号', 'Quiz Text Size')}</span>
+            <span className="text-xs text-ink-muted tabular-nums">{currentMeta.scaleLabel}</span>
+          </div>
+          <div className="grid grid-cols-5 sm:inline-flex p-1 rounded-xl bg-surface-muted border border-line gap-0.5">
+            {QUIZ_FONT_TIERS.map((tier) => {
+              const active = quizFontSize === tier.id;
+              return (
+                <button
+                  key={tier.id}
+                  type="button"
+                  data-testid={`settings-font-${tier.id}`}
+                  onClick={() => setQuizFontSize(tier.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-surface text-ink font-semibold shadow-sm'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {lang === 'en' ? tier.labelEn : tier.labelZh}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="px-3.5 py-2.5 rounded-xl bg-canvas/75 text-ink/90 transition-all">
+          <span className="quiz-text-option">
+            {bi(
+              '示例预览：主动提取结合间隔重复，有助于高效巩固长期记忆。',
+              'Preview: Active recall with spaced repetition strengthens long-term retention.',
+            )}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div data-testid="settings-quiz-font-section">
+      <button
+        type="button"
+        data-testid="settings-quiz-font-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full flex items-center justify-between gap-3 text-left group cursor-pointer rounded-xl -mx-2 px-2 py-1 hover:bg-surface-muted/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        <span className="text-sm font-medium text-ink">{bi('刷题字号', 'Quiz Text Size')}</span>
+        <span className="inline-flex items-center gap-2 min-w-0">
+          <span className="text-xs text-ink-muted tabular-nums group-hover:text-ink transition-colors">
+            {currentLabel} {currentMeta.scaleLabel}
+          </span>
+          <ChevronDown
+            className={`w-4 h-4 text-ink-muted flex-shrink-0 transition-transform duration-200 ${
+              expanded ? 'rotate-180 text-accent' : ''
+            }`}
+          />
+        </span>
+      </button>
+
+      <div
+        className={`grid transition-[grid-template-rows,opacity] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          expanded ? 'grid-rows-[1fr] opacity-100 mt-3' : 'grid-rows-[0fr] opacity-0 mt-0'
+        }`}
+      >
+        <div className="overflow-hidden">
+          <div className="px-3 py-3 rounded-xl bg-canvas/70 border border-line/70">
+            {controlsBody}
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Download,
   Eye,
   EyeOff,
   Play,
@@ -11,6 +12,8 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
+import type { LabQuestion } from '@/lab/db';
+import type { ExportScopePreset } from '@/features/library/PrintExportModal';
 import type { LiveLabSnapshot, LabStats } from '@/lab/hooks';
 import { getLabSyncEngine } from '@/lab/syncEngine';
 import { useLabAuthStore } from '@/lab/useLabAuthStore';
@@ -30,6 +33,7 @@ import { QuestionPreviewBlock } from '@/components/ui/QuestionPreviewBlock';
 interface LabMistakesViewProps {
   data: LiveLabSnapshot;
   stats: LabStats;
+  onOpenExport?: (preset: ExportScopePreset, filtered: LabQuestion[]) => void;
 }
 
 type TrackFilter = 'all' | 'hyper' | 'guess' | 'starred';
@@ -37,7 +41,11 @@ type TrackFilter = 'all' | 'hyper' | 'guess' | 'starred';
 const INITIAL_BATCH = 30;
 const BATCH_STEP = 30;
 
-export const LabMistakesView: React.FC<LabMistakesViewProps> = ({ data, stats }) => {
+export const LabMistakesView: React.FC<LabMistakesViewProps> = ({
+  data,
+  stats,
+  onOpenExport,
+}) => {
   const { bi } = useBi();
   const user = useLabAuthStore((s) => s.user);
   const startSession = useLabQuizStore((s) => s.startSession);
@@ -170,6 +178,30 @@ export const LabMistakesView: React.FC<LabMistakesViewProps> = ({ data, stats })
             {showAnswers ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
             {showAnswers ? bi('隐藏答案', 'Hide Answers') : bi('显示答案', 'Show Answers')}
           </Button>
+          {onOpenExport && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={filtered.length === 0}
+              data-testid="lab-mistakes-export-btn"
+              onClick={() =>
+                onOpenExport(
+                  {
+                    kind: 'filtered',
+                    questions: filtered,
+                    label:
+                      track === 'starred'
+                        ? bi('精练收藏夹', 'Lab_Starred')
+                        : bi('精练重点错题', 'Lab_Mistakes'),
+                  },
+                  filtered,
+                )
+              }
+            >
+              <Download className="w-3.5 h-3.5" />
+              {bi('导出', 'Export')}
+            </Button>
+          )}
           <Button
             variant="primary"
             size="sm"

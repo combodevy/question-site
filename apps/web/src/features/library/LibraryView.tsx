@@ -72,7 +72,7 @@ import {
   type LibrarySortKey,
   type MasteryFilter,
 } from '@/lib/libraryUtils';
-import { exportBankJson } from '@/lib/parsers';
+import type { ExportScopePreset } from '@/features/library/PrintExportModal';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -99,7 +99,10 @@ interface LibraryViewProps {
   onInspectQuestion: (q: LocalQuestion) => void;
   onOpenImport: () => void;
   onOpenBankManager: () => void;
-  onOpenPrintExport: () => void;
+  onOpenPrintExport: (
+    preset?: ExportScopePreset,
+    ctx?: { selected?: LocalQuestion[]; filtered?: LocalQuestion[] },
+  ) => void;
 }
 
 const INITIAL_BATCH = 30;
@@ -1366,9 +1369,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  data-testid="lib-more-export-btn"
                   onClick={() => {
                     setMoreOpen(false);
-                    onOpenPrintExport();
+                    const isFiltered =
+                      tab !== 'trash' &&
+                      filteredList.length > 0 &&
+                      filteredList.length < data.questions.length;
+                    onOpenPrintExport(
+                      isFiltered
+                        ? { kind: 'filtered', questions: filteredList }
+                        : { kind: 'all' },
+                      {
+                        selected: tab !== 'trash' ? selectedQuestions : [],
+                        filtered: tab !== 'trash' ? filteredList : [],
+                      },
+                    );
                   }}
                   className="w-full px-3 py-2 text-left text-xs font-medium text-ink hover:bg-surface-muted flex items-center gap-2 transition-colors cursor-pointer"
                 >
@@ -2364,7 +2380,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     <FolderInput className="w-3.5 h-3.5" />
                     {bi('换章节', 'Move')}
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => exportBankJson(selectedQuestions)} className="whitespace-nowrap">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="batch-export-btn"
+                    onClick={() =>
+                      onOpenPrintExport(
+                        { kind: 'selected', questions: selectedQuestions },
+                        { selected: selectedQuestions, filtered: filteredList },
+                      )
+                    }
+                    className="whitespace-nowrap"
+                  >
                     <Download className="w-3.5 h-3.5" />
                     {bi('导出', 'Export')}
                   </Button>

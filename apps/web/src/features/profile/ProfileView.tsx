@@ -18,7 +18,7 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { useSyncStore } from '@/store/useSyncStore';
 import { useUiStore, type DefaultLimitPref, type ThemeMode } from '@/store/useUiStore';
 import { authApi, setStoredToken, syncApi, type BackupSummary, type SyncLogEntry } from '@/lib/api';
-import { exportBankJson } from '@/lib/parsers';
+import type { ExportScopePreset } from '@/features/library/PrintExportModal';
 import {
   getSyncEngine,
   validateBackupRestorePayload,
@@ -38,10 +38,12 @@ export const ProfileView: React.FC<{
   data: LiveStudySnapshot;
   stats: StudyStats;
   onNavigate?: (tab: NavTab) => void;
+  onOpenExport?: (preset?: ExportScopePreset) => void;
 }> = ({
   data,
   stats,
   onNavigate,
+  onOpenExport,
 }) => {
   const { bi, lang } = useBi();
   const { user, logout, refreshMe } = useAuthStore();
@@ -568,12 +570,12 @@ export const ProfileView: React.FC<{
             </div>
           </div>
 
-          <div className="py-4">
-            <ThemePaletteSettingRow />
+          <div className="py-3.5">
+            <ThemePaletteSettingRow collapsible />
           </div>
 
-          <div className="py-4">
-            <QuizFontSettingsBlock />
+          <div className="py-3.5">
+            <QuizFontSettingsBlock collapsible />
           </div>
 
           <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -704,9 +706,14 @@ export const ProfileView: React.FC<{
               <RefreshCw className={`w-3.5 h-3.5 ${sync.status === 'syncing' ? 'animate-spin' : ''}`} />
               {bi('立即同步', 'Sync Now')}
             </Button>
-            <Button size="sm" variant="outline" onClick={() => exportBankJson(data.questions)}>
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="profile-export-bank-btn"
+              onClick={() => onOpenExport?.({ kind: 'all' })}
+            >
               <Download className="w-3.5 h-3.5" />
-              {bi('导出 JSON', 'Export JSON')}
+              {bi('导出题库', 'Export Bank')}
             </Button>
             <Button size="sm" variant="outline" onClick={() => void handleCreateBackup('bank')}>
               <Archive className="w-3.5 h-3.5" />

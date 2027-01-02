@@ -18,7 +18,8 @@ import { QuestionEditorModal } from '@/features/library/QuestionEditorModal';
 import { QuestionInsightDrawer } from '@/features/library/QuestionInsightDrawer';
 import { ImportCenterModal } from '@/features/library/ImportCenterModal';
 import { BankManagerModal } from '@/features/library/BankManagerModal';
-import { PrintExportModal } from '@/features/library/PrintExportModal';
+import { PrintExportModal, type ExportScopePreset } from '@/features/library/PrintExportModal';
+import type { QuestionStudyMeta } from '@/lib/exportBank';
 import { AnalyticsView } from '@/features/analytics/AnalyticsView';
 import { EnglishView } from '@/features/english/EnglishView';
 import { ProfileView } from '@/features/profile/ProfileView';
@@ -57,7 +58,24 @@ const AuthenticatedApp: React.FC = () => {
   const [inspectQ, setInspectQ] = useState<LocalQuestion | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [bankMgrOpen, setBankMgrOpen] = useState(false);
-  const [printOpen, setPrintOpen] = useState(false);
+  const [exportState, setExportState] = useState<{
+    open: boolean;
+    preset: ExportScopePreset | null;
+    selected?: LocalQuestion[];
+    filtered?: LocalQuestion[];
+  }>({ open: false, preset: null });
+
+  const openExportStudio = (
+    preset?: ExportScopePreset,
+    ctx?: { selected?: LocalQuestion[]; filtered?: LocalQuestion[] },
+  ) => {
+    setExportState({
+      open: true,
+      preset: preset || null,
+      selected: ctx?.selected,
+      filtered: ctx?.filtered,
+    });
+  };
 
   const selectTab = (tab: NavTab) => {
     setInspectQ(null);
@@ -85,8 +103,24 @@ const AuthenticatedApp: React.FC = () => {
     return m;
   }, [stats.subjectTree]);
 
+  const studyMetaMap = useMemo(() => {
+    const m = new Map<string, QuestionStudyMeta>();
+    for (const h of data.history) {
+      const cur = m.get(h.id) || { wrongCount: 0, correctCount: 0, starred: false };
+      if (h.r) cur.correctCount = (cur.correctCount || 0) + 1;
+      else cur.wrongCount = (cur.wrongCount || 0) + 1;
+      m.set(h.id, cur);
+    }
+    for (const qid of stats.starredIds) {
+      const cur = m.get(qid) || { wrongCount: 0, correctCount: 0, starred: false };
+      cur.starred = true;
+      m.set(qid, cur);
+    }
+    return m;
+  }, [data.history, stats.starredIds]);
+
   const anyModalOpen =
-    editorState.open || Boolean(inspectQ) || importOpen || bankMgrOpen || printOpen;
+    editorState.open || Boolean(inspectQ) || importOpen || bankMgrOpen || exportState.open;
 
   return (
     <ShellLayout
@@ -143,7 +177,7 @@ const AuthenticatedApp: React.FC = () => {
               onInspectQuestion={(q) => setInspectQ(q)}
               onOpenImport={() => setImportOpen(true)}
               onOpenBankManager={() => setBankMgrOpen(true)}
-              onOpenPrintExport={() => setPrintOpen(true)}
+              onOpenPrintExport={(preset, ctx) => openExportStudio(preset, ctx)}
             />
           )}
           {activeTab === 'analytics' && (
@@ -157,7 +191,12 @@ const AuthenticatedApp: React.FC = () => {
             <EnglishView data={data} onExamModeChange={setEnglishExamActive} />
           )}
           {activeTab === 'profile' && (
-            <ProfileView data={data} stats={stats} onNavigate={selectTab} />
+            <ProfileView
+              data={data}
+              stats={stats}
+              onNavigate={selectTab}
+              onOpenExport={(preset) => openExportStudio(preset)}
+            />
           )}
         </div>
       )}
@@ -195,14 +234,25 @@ const AuthenticatedApp: React.FC = () => {
         onCreateQuestionIn={(sub, chap) => {
           setEditorState({ open: true, question: null, presetSub: sub, presetChap: chap });
         }}
+        onOpenExport={(preset) => {
+          setBankMgrOpen(false);
+          openExportStudio(preset);
+        }}
         onClose={() => setBankMgrOpen(false)}
       />
 
       <PrintExportModal
-        open={printOpen}
+        open={exportState.open}
         questions={data.questions}
         subjects={stats.subjectTree.map((s) => s.sub)}
-        onClose={() => setPrintOpen(false)}
+        chaptersBySubject={chaptersBySubject}
+        selectedQuestions={exportState.selected}
+        filteredQuestions={exportState.filtered}
+        mistakeIds={stats.visibleMistakeIds}
+        starredIds={stats.starredIds}
+        studyMetaMap={studyMetaMap}
+        initialPreset={exportState.preset}
+        onClose={() => setExportState((prev) => ({ ...prev, open: false }))}
       />
     </ShellLayout>
   );

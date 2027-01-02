@@ -1,11 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useLabAuthStore } from '@/lab/useLabAuthStore';
 import { useLabQuizStore } from '@/lab/useLabQuizStore';
 import { useLiveLabData, useLabStats } from '@/lab/hooks';
 import { syncApi } from '@/lib/api';
+import { naturalCompare } from '@/lib/text';
+import type { QuestionStudyMeta } from '@/lib/exportBank';
 import { ToastHost } from '@/components/ui/ToastHost';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { PrintExportModal, type ExportScopePreset } from '@/features/library/PrintExportModal';
 import { LabAuthGate } from '@/lab/LabAuthGate';
 import { LabShellLayout, type LabNavTab } from '@/lab/LabShellLayout';
 import { LabOverviewView } from '@/lab/LabOverviewView';
@@ -35,6 +38,45 @@ const AuthenticatedLabApp: React.FC = () => {
   }, [user?.id, setQuizUserId]);
 
   const [activeTab, setActiveTab] = useState<LabNavTab>(readInitialLabTab);
+  const [exportState, setExportState] = useState<{
+    open: boolean;
+    preset: ExportScopePreset | null;
+    filtered?: typeof data.questions;
+  }>({ open: false, preset: null });
+
+  const openExportStudio = (
+    preset?: ExportScopePreset,
+    ctx?: { filtered?: typeof data.questions },
+  ) => {
+    setExportState({ open: true, preset: preset || null, filtered: ctx?.filtered });
+  };
+
+  const chaptersBySubject = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const s of stats.subjectTree) {
+      m.set(
+        s.sub,
+        s.chapters.map((c) => c.chap).sort(naturalCompare),
+      );
+    }
+    return m;
+  }, [stats.subjectTree]);
+
+  const studyMetaMap = useMemo(() => {
+    const m = new Map<string, QuestionStudyMeta>();
+    for (const h of data.history) {
+      const cur = m.get(h.id) || { wrongCount: 0, correctCount: 0, starred: false };
+      if (h.r) cur.correctCount = (cur.correctCount || 0) + 1;
+      else cur.wrongCount = (cur.wrongCount || 0) + 1;
+      m.set(h.id, cur);
+    }
+    for (const qid of stats.starredIds) {
+      const cur = m.get(qid) || { wrongCount: 0, correctCount: 0, starred: false };
+      cur.starred = true;
+      m.set(qid, cur);
+    }
+    return m;
+  }, [data.history, stats.starredIds]);
 
   const selectTab = (tab: LabNavTab) => {
     setActiveTab(tab);
@@ -66,11 +108,37 @@ const AuthenticatedLabApp: React.FC = () => {
             <LabOverviewView data={data} stats={stats} onNavigate={selectTab} />
           )}
           {activeTab === 'setup' && <LabSetupView data={data} stats={stats} />}
-          {activeTab === 'mistakes' && <LabMistakesView data={data} stats={stats} />}
+          {activeTab === 'mistakes' && (
+            <LabMistakesView
+              data={data}
+              stats={stats}
+              onOpenExport={(preset, filtered) => openExportStudio(preset, { filtered })}
+            />
+          )}
           {activeTab === 'analytics' && <LabAnalyticsView data={data} stats={stats} />}
-          {activeTab === 'settings' && <LabSettingsView data={data} stats={stats} />}
+          {activeTab === 'settings' && (
+            <LabSettingsView
+              data={data}
+              stats={stats}
+              onOpenExport={(preset) => openExportStudio(preset)}
+            />
+          )}
         </div>
       )}
+
+      <PrintExportModal
+        open={exportState.open}
+        questions={data.questions}
+        subjects={stats.subjectTree.map((s) => s.sub)}
+        chaptersBySubject={chaptersBySubject}
+        filteredQuestions={exportState.filtered}
+        mistakeIds={stats.visibleMistakeIds}
+        starredIds={stats.starredIds}
+        studyMetaMap={studyMetaMap}
+        initialPreset={exportState.preset}
+        isLabContext
+        onClose={() => setExportState((prev) => ({ ...prev, open: false }))}
+      />
     </LabShellLayout>
   );
 };

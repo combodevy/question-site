@@ -21,13 +21,19 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { QuizFontSettingsBlock, ThemePaletteSettingRow } from '@/components/ui/AppearanceControls';
+import type { ExportScopePreset } from '@/features/library/PrintExportModal';
 
 interface LabSettingsViewProps {
   data: LiveLabSnapshot;
   stats: LabStats;
+  onOpenExport?: (preset?: ExportScopePreset) => void;
 }
 
-export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats }) => {
+export const LabSettingsView: React.FC<LabSettingsViewProps> = ({
+  data,
+  stats,
+  onOpenExport,
+}) => {
   const { bi } = useBi();
   const sync = useLabSyncStore();
   const { theme, setTheme, confirm, pushToast } = useUiStore();
@@ -201,11 +207,11 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
           </div>
 
           <div className="py-3.5">
-            <ThemePaletteSettingRow isLabContext />
+            <ThemePaletteSettingRow isLabContext collapsible />
           </div>
 
           <div className="pt-3.5">
-            <QuizFontSettingsBlock />
+            <QuizFontSettingsBlock collapsible />
           </div>
         </div>
       </Card>
@@ -259,10 +265,23 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
             <Database className="w-4 h-4 text-accent" />
             <h2 className="text-sm font-semibold text-ink">{bi('同步与数据状态', 'Sync & Storage Status')}</h2>
           </div>
-          <Button variant="outline" size="sm" loading={syncingNow} onClick={handleManualSync}>
-            <RefreshCw className="w-3.5 h-3.5" />
-            {bi('立即同步', 'Sync Now')}
-          </Button>
+          <div className="flex items-center gap-2">
+            {onOpenExport && (
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="lab-settings-export-btn"
+                onClick={() => onOpenExport({ kind: 'all' })}
+              >
+                <Download className="w-3.5 h-3.5" />
+                {bi('导出题库', 'Export Bank')}
+              </Button>
+            )}
+            <Button variant="outline" size="sm" loading={syncingNow} onClick={handleManualSync}>
+              <RefreshCw className="w-3.5 h-3.5" />
+              {bi('立即同步', 'Sync Now')}
+            </Button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">

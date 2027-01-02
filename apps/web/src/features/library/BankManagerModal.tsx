@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { isSafeKey } from '@qs/shared';
-import { BookOpen, Edit2, ExternalLink, FolderPlus, Plus, Trash2 } from 'lucide-react';
+import { BookOpen, Download, Edit2, ExternalLink, FolderPlus, Plus, Trash2 } from 'lucide-react';
+import type { ExportScopePreset } from '@/features/library/PrintExportModal';
 import type { LiveStudySnapshot, StudyStats } from '@/sync/hooks';
 import { getSyncEngine } from '@/sync/engine';
 import { useUiStore } from '@/store/useUiStore';
@@ -14,6 +15,7 @@ interface BankManagerModalProps {
   stats: StudyStats;
   onJumpFilter: (sub: string, chap?: string) => void;
   onCreateQuestionIn: (sub: string, chap: string) => void;
+  onOpenExport?: (preset: ExportScopePreset) => void;
   onClose: () => void;
 }
 
@@ -23,6 +25,7 @@ export const BankManagerModal: React.FC<BankManagerModalProps> = ({
   stats,
   onJumpFilter,
   onCreateQuestionIn,
+  onOpenExport,
   onClose,
 }) => {
   const { bi } = useBi();
@@ -205,6 +208,16 @@ export const BankManagerModal: React.FC<BankManagerModalProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
+                    {onOpenExport && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => onOpenExport({ kind: 'subject', sub: s.sub })}
+                        title={bi('导出本科目', 'Export Subject')}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="ghost"
@@ -259,6 +272,18 @@ export const BankManagerModal: React.FC<BankManagerModalProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 flex-shrink-0">
+                    {onOpenExport && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          onOpenExport({ kind: 'subject', sub: currentSub, chap: c.chap })
+                        }
+                        title={bi('导出本章节', 'Export Chapter')}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="ghost"
