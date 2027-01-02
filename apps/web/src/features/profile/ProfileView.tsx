@@ -538,7 +538,7 @@ export const ProfileView: React.FC<{
           <span className="w-8 h-8 rounded-lg bg-accent-soft text-accent inline-flex items-center justify-center">
             <SlidersHorizontal className="w-4 h-4" />
           </span>
-          <h2 className="text-base font-semibold text-ink">{bi('显示与刷题偏好', 'Preferences')}</h2>
+          <h2 className="text-base font-semibold text-ink">{bi('偏好', 'Preferences')}</h2>
         </div>
 
         <div className="divide-y divide-line">

@@ -84,7 +84,7 @@ export const ThemeSwatchGrid: React.FC<ThemeSwatchGridProps> = ({
       <div
         role="radiogroup"
         aria-label={bi('主题配色', 'Color Palette')}
-        className="grid grid-cols-5 w-fit sm:flex sm:flex-wrap items-center gap-x-3 gap-y-2.5 sm:gap-2"
+        className="grid grid-cols-5 w-full justify-items-center sm:w-auto sm:flex sm:flex-wrap items-center gap-y-3 sm:gap-2"
         onMouseLeave={() => onHoverPalette?.(null)}
       >
         {COLOR_PALETTES.map((item) => {

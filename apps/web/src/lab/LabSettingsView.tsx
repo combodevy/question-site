@@ -170,7 +170,7 @@ export const LabSettingsView: React.FC<LabSettingsViewProps> = ({ data, stats })
       <Card className="anim-stagger card-hover" style={{ '--stagger-i': 0 } as React.CSSProperties}>
         <div className="flex items-center gap-2 pb-3 border-b border-line">
           <Palette className="w-4 h-4 text-accent" />
-          <h2 className="text-sm font-semibold text-ink">{bi('外观与阅读偏好', 'Appearance & Reading')}</h2>
+          <h2 className="text-sm font-semibold text-ink">{bi('偏好', 'Preferences')}</h2>
         </div>
 
         <div className="divide-y divide-line">

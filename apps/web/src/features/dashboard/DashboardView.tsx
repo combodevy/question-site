@@ -213,17 +213,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink">
-            {bi('学习概览', 'Study Overview')}
-          </h1>
-          {data.bankName && (
-            <p className="text-xs sm:text-sm text-ink-muted mt-0.5">
-              {bi(`当前题库：${data.bankName}`, `Active bank: ${data.bankName}`)}
-            </p>
-          )}
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink">
+          {bi('概览', 'Overview')}
+        </h1>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={onOpenImport}>
             <Upload className="w-3.5 h-3.5" />
